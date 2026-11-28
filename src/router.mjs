@@ -5,16 +5,26 @@ import {
   recordMidTurnCreditExhaustion,
   saveBatonStore,
 } from "./baton.mjs";
-import { PROVIDERS, defaultCommandRunner } from "./providers.mjs";
+import { PROVIDERS, defaultCommandRunner, detectBinary } from "./providers.mjs";
 import { computeCooldownUntil, isAuthError, isHeartbeatPrompt, isQuotaError } from "./quota.mjs";
 import {
   findActiveTimeWindow,
   getProviderCooldown,
   loadConfig,
   loadState,
+  normalizeChain,
   recordTurnSavings,
   saveState,
 } from "./state.mjs";
+
+function resolveChainEntries(rawConfig) {
+  if (rawConfig.chainEntries) return rawConfig.chainEntries;
+  const normalized = normalizeChain({
+    chain: rawConfig.chain || ["claude", "codex", "agy"],
+    failover: rawConfig.failover,
+  });
+  return normalized.chain;
+}
 
 /**
  * Executes a prompt across the configured subscription CLI chain (`claude` -> `codex` -> `agy`)
@@ -22,13 +32,12 @@ import {
  *
  * Features:
  *  - 0ms fast-skip for providers currently in a 5-hour or weekly quota cooldown.
- *  - Shared Context & Session Pass-Down (`src/baton.mjs`):
- *      * When Provider A runs out of credit mid-turn, records partial output + git worktree changes
- *        and passes the baton to Provider B so work continues without losing state.
- *      * Tracks per-provider turn watermarks so when Provider A recovers after cooldown, it receives
- *        the delta turns completed by Provider B/C (zero split-brain amnesia).
- *  - Quota-reservation & quiet-window guardrails for background OpenClaw heartbeats.
- *  - Clean `NO_REPLY` auto-pause on heartbeats or reset-time notice when all providers are exhausted.
+ *  - Per-entry state keying by `entry.key` (`provider:model`) so e.g. `claude:opus`
+ *    cooldown does not block `claude:sonnet`.
+ *  - Optional entries whose CLI binary is not on PATH are skipped (status: skipped_optional).
+ *  - `failover:false` on an entry (or top-level config) stops the chain after that entry's error.
+ *  - Shared Context & Session Pass-Down (`src/baton.mjs`).
+ *  - Single common exit: state and baton are persisted once after the loop, never mid-loop.
  *
  * @param {string} prompt
  * @param {{
@@ -39,6 +48,7 @@ import {
  *   sessionKey?: string,
  *   now?: Date,
  *   runner?: Function,
+ *   detectBinary?: Function,
  *   onlyProvider?: string,
  * }} [opts]
  */
@@ -46,10 +56,12 @@ export function routePrompt(prompt, opts = {}) {
   const now = opts.now || new Date();
   const stateDir = opts.stateDir;
   const config = opts.config || loadConfig(stateDir);
+  const topLevelFailover = config.failover !== undefined ? config.failover : true;
   const state = opts.state || loadState(stateDir);
   const batonStore = opts.batonStore || loadBatonStore(stateDir);
   const sessionKey = opts.sessionKey || "main";
   const runner = opts.runner || defaultCommandRunner;
+  const checkBinary = opts.detectBinary || detectBinary;
   const heartbeat = isHeartbeatPrompt(prompt);
 
   // 1. Check quiet windows & quota-reservation windows for background heartbeats
@@ -76,23 +88,46 @@ export function routePrompt(prompt, opts = {}) {
     }
   }
 
-  const chain = opts.onlyProvider ? [opts.onlyProvider] : config.chain || ["claude", "codex", "agy"];
-  const attempts = [];
+  const allEntries = resolveChainEntries(config);
+  const chain = opts.onlyProvider
+    ? (() => {
+        const match = allEntries.find(e => e.provider === opts.onlyProvider || e.key === opts.onlyProvider);
+        return [match ?? { key: opts.onlyProvider, provider: opts.onlyProvider, model: undefined, optional: false, failover: undefined, args: undefined }];
+      })()
+    : allEntries;
 
-  for (const providerId of chain) {
+  const attempts = [];
+  let successResult = null;
+  let stateDirty = false;
+  let batonDirty = false;
+  let stoppedByFailover = false;
+
+  for (const entry of chain) {
+    const { key: entryKey, provider: providerId } = entry;
     const provider = PROVIDERS[providerId];
+
     if (!provider) {
-      attempts.push({ provider: providerId, status: "unknown_provider" });
+      attempts.push({ provider: providerId, key: entryKey, status: "unknown_provider" });
       continue;
     }
 
-    // 2. Fast-skip providers currently in active quota cooldown (0ms overhead)
-    const cd = getProviderCooldown(state, providerId, now);
+    // 2. Skip optional entries whose CLI binary is not on PATH
+    if (entry.optional) {
+      const binCheck = checkBinary(provider.binary);
+      if (!binCheck.installed) {
+        attempts.push({ provider: providerId, key: entryKey, status: "skipped_optional" });
+        continue;
+      }
+    }
+
+    // 3. Fast-skip entries currently in active quota cooldown (keyed by entry.key)
+    const cd = getProviderCooldown(state, entryKey, now);
     if (cd.coolingDown) {
-      const pState = state.providers?.[providerId] || {};
+      const pState = state.providers?.[entryKey] || {};
       const authExpired = pState.status === "auth_expired";
       attempts.push({
         provider: providerId,
+        key: entryKey,
         status: authExpired ? "auth_expired" : "skipped_cooldown",
         cooldownUntil: cd.until,
         remainingMinutes: cd.remainingMinutes,
@@ -101,7 +136,7 @@ export function routePrompt(prompt, opts = {}) {
       continue;
     }
 
-    // 3. Inject Shared Session Baton (delta turns missed by this provider + any mid-turn credit handoff)
+    // 4. Inject Shared Session Baton
     const baton =
       !heartbeat && config.enableSessionBaton !== false
         ? injectSessionBaton(batonStore, {
@@ -111,10 +146,14 @@ export function routePrompt(prompt, opts = {}) {
           })
         : { prompt, handoffInjected: false, header: null };
 
-    // 4. Build and execute the headless CLI command
+    // 5. Build and execute the headless CLI command, forwarding entry.model and entry.args
+    // Entry-level values take precedence over provider-level options
+    const provOpts = config.providerOptions?.[providerId] || {};
     const cmdSpec = provider.buildCommand(baton.prompt, {
       workspace: config.workspace,
-      ...(config.providerOptions?.[providerId] || {}),
+      ...provOpts,
+      ...(entry.model !== undefined ? { model: entry.model } : {}),
+      ...(entry.args !== undefined ? { extraArgs: entry.args } : {}),
     });
 
     const result = runner({
@@ -124,44 +163,48 @@ export function routePrompt(prompt, opts = {}) {
 
     const combinedOutput = [result.stdout, result.stderr, result.error].filter(Boolean).join("\n");
 
-    // 5a. Check for auth/credential failure -> 6h cooldown, remediation hint
+    // Effective failover: entry-level overrides top-level config.failover
+    const effectiveFailover = entry.failover !== undefined ? entry.failover : topLevelFailover;
+
+    // 6a. Auth/credential failure → 6h cooldown, remediation hint
     if ((result.exitCode !== 0 || result.error) && isAuthError(combinedOutput)) {
       const until = new Date(now.getTime() + 6 * 3600_000);
-      state.providers[providerId] = {
-        ...(state.providers[providerId] || {}),
+      state.providers[entryKey] = {
+        ...(state.providers[entryKey] || {}),
         status: "auth_expired",
         cooldownUntil: until.toISOString(),
         lastErrorAt: now.toISOString(),
         lastError: combinedOutput.slice(-400),
         remediation: `openclaw models auth login --provider ${providerId} --force`,
       };
-      if (stateDir || !opts.state) {
-        saveState(state, stateDir);
-      }
+      stateDirty = true;
       attempts.push({
         provider: providerId,
+        key: entryKey,
         status: "auth_expired",
         cooldownUntil: until.toISOString(),
         remediation: `openclaw models auth login --provider ${providerId} --force`,
+        error: combinedOutput.slice(-200),
       });
+      if (effectiveFailover === false) { stoppedByFailover = true; break; }
       continue;
     }
 
-    // 5b. Check for subscription quota / rate-limit exhaustion
+    // 6b. Subscription quota / rate-limit exhaustion
     if (isQuotaError(combinedOutput)) {
       const until = computeCooldownUntil(combinedOutput, {
         now,
         defaultMinutes: config.defaultCooldownMinutes ?? 60,
         bufferMinutes: config.cooldownBufferMinutes ?? 5,
       });
-      state.providers[providerId] = {
+      state.providers[entryKey] = {
         status: "cooldown",
         cooldownUntil: until.toISOString(),
         lastLimitAt: now.toISOString(),
         lastError: combinedOutput.slice(-400),
       };
+      stateDirty = true;
 
-      // Record mid-turn credit exhaustion baton (partial progress + modified files in workspace)
       if (!heartbeat && config.enableSessionBaton !== false) {
         recordMidTurnCreditExhaustion(batonStore, {
           sessionKey,
@@ -171,55 +214,51 @@ export function routePrompt(prompt, opts = {}) {
           cwd: config.workspace,
           now,
         });
-        if (stateDir || !opts.batonStore) {
-          saveBatonStore(batonStore, stateDir);
-        }
+        batonDirty = true;
       }
 
-      if (stateDir || !opts.state) {
-        saveState(state, stateDir);
-      }
       attempts.push({
         provider: providerId,
+        key: entryKey,
         status: "quota_exhausted",
         cooldownUntil: until.toISOString(),
         latencyMs: result.latencyMs,
         handoffRecorded: !heartbeat,
+        error: combinedOutput.slice(-200),
       });
+      if (effectiveFailover === false) { stoppedByFailover = true; break; }
       continue;
     }
 
-    // 6. Non-quota execution failure -> record and fail over to next CLI
+    // 6c. Non-quota execution failure → record and fail over (or stop if failover:false)
     if (result.exitCode !== 0 || !result.stdout) {
-      state.providers[providerId] = {
-        ...(state.providers[providerId] || {}),
+      state.providers[entryKey] = {
+        ...(state.providers[entryKey] || {}),
         status: "error",
         lastErrorAt: now.toISOString(),
         lastError: combinedOutput.slice(-400) || `exit code ${result.exitCode}`,
       };
-      if (stateDir || !opts.state) {
-        saveState(state, stateDir);
-      }
+      stateDirty = true;
       attempts.push({
         provider: providerId,
+        key: entryKey,
         status: "exec_error",
         exitCode: result.exitCode,
         error: combinedOutput.slice(-200),
       });
+      if (effectiveFailover === false) { stoppedByFailover = true; break; }
       continue;
     }
 
-    // 7. Success! Clear any stale cooldown, record completed turn in Shared Session Baton, and return
-    state.providers[providerId] = {
+    // 7. Success — clear stale cooldown, record completed turn, collect result
+    state.providers[entryKey] = {
       status: "healthy",
       cooldownUntil: null,
       lastSuccessAt: now.toISOString(),
       lastLatencyMs: result.latencyMs,
     };
-    state.lastActiveProvider = providerId;
-    if (stateDir || !opts.state) {
-      saveState(state, stateDir);
-    }
+    state.lastActiveProvider = entryKey;
+    stateDirty = true;
 
     if (!heartbeat && config.enableSessionBaton !== false && result.stdout !== "NO_REPLY") {
       recordCompletedTurn(batonStore, {
@@ -229,9 +268,7 @@ export function routePrompt(prompt, opts = {}) {
         response: result.stdout,
         now,
       });
-      if (stateDir || !opts.batonStore) {
-        saveBatonStore(batonStore, stateDir);
-      }
+      batonDirty = true;
     }
 
     recordTurnSavings(state, providerId, {
@@ -242,22 +279,53 @@ export function routePrompt(prompt, opts = {}) {
 
     attempts.push({
       provider: providerId,
+      key: entryKey,
       status: "ok",
       latencyMs: result.latencyMs,
       handoffInjected: baton.handoffInjected,
     });
 
-    return {
+    successResult = {
       ok: true,
       provider: providerId,
+      key: entryKey,
       output: result.stdout,
       latencyMs: result.latencyMs,
       handoffInjected: baton.handoffInjected,
       attempts,
     };
+    break;
   }
 
-  // 8. All configured subscription CLIs are in cooldown or unavailable
+  // 8. Single common exit: persist state and baton once after the loop
+  if (stateDirty && (stateDir || !opts.state)) {
+    saveState(state, stateDir);
+  }
+  if (batonDirty && (stateDir || !opts.batonStore)) {
+    saveBatonStore(batonStore, stateDir);
+  }
+
+  if (successResult) {
+    return successResult;
+  }
+
+  // 9a. Chain stopped by failover:false — return the failing entry's error directly
+  if (stoppedByFailover) {
+    const last = attempts[attempts.length - 1];
+    let output = last?.error || `Provider ${last?.provider ?? "unknown"} failed (failover disabled)`;
+    if (last?.cooldownUntil) output += `\nCooldown until: ${last.cooldownUntil}`;
+    if (last?.remediation) output += `\nFix: ${last.remediation}`;
+    return {
+      ok: false,
+      provider: last?.provider ?? null,
+      key: last?.key ?? null,
+      output,
+      stoppedByFailover: true,
+      attempts,
+    };
+  }
+
+  // 9b. All configured entries exhausted
   if (heartbeat && config.pauseHeartbeatsWhenAllCoolingDown !== false) {
     return {
       ok: true,
@@ -268,39 +336,42 @@ export function routePrompt(prompt, opts = {}) {
     };
   }
 
-  const authExpiredIds = chain.filter(
-    (id) => state.providers?.[id]?.status === "auth_expired"
-  );
+  const authExpiredKeys = chain
+    .map((e) => e.key)
+    .filter((k) => state.providers?.[k]?.status === "auth_expired");
+
   const quotaCooldowns = chain
-    .filter((id) => !authExpiredIds.includes(id))
-    .map((id) => ({ id, ...getProviderCooldown(state, id, now) }))
+    .filter((e) => !authExpiredKeys.includes(e.key))
+    .map((e) => ({ id: e.key, ...getProviderCooldown(state, e.key, now) }))
     .filter((c) => c.coolingDown && c.until)
     .sort((a, b) => new Date(a.until).getTime() - new Date(b.until).getTime());
 
   const earliest = quotaCooldowns[0];
-  const authLines = authExpiredIds
-    .map((id) => {
-      const rem = state.providers[id]?.remediation;
-      return rem ? `  ${id}: auth expired, run \`${rem}\`` : `  ${id}: auth expired`;
+  const authLines = authExpiredKeys
+    .map((k) => {
+      const rem = state.providers[k]?.remediation;
+      return rem ? `  ${k}: auth expired, run \`${rem}\`` : `  ${k}: auth expired`;
     })
     .join("\n");
 
+  const chainLabel = chain.map((e) => e.key).join(" -> ");
+
   let resetMsg;
-  if (authExpiredIds.length > 0 && quotaCooldowns.length === 0) {
-    resetMsg = `All configured subscription CLIs (${chain.join(" -> ")}) have expired credentials:\n${authLines}`;
+  if (authExpiredKeys.length > 0 && quotaCooldowns.length === 0) {
+    resetMsg = `All configured subscription CLIs (${chainLabel}) have expired credentials:\n${authLines}`;
   } else if (earliest) {
-    const authNote = authExpiredIds.length > 0 ? `\nAuth expired:\n${authLines}` : "";
-    resetMsg = `All configured subscription CLIs (${chain.join(" -> ")}) are currently in quota cooldown. Earliest reset: ${earliest.id} at ${earliest.until} (~${earliest.remainingMinutes} min).${authNote}`;
+    const authNote = authExpiredKeys.length > 0 ? `\nAuth expired:\n${authLines}` : "";
+    resetMsg = `All configured subscription CLIs (${chainLabel}) are currently in quota cooldown. Earliest reset: ${earliest.id} at ${earliest.until} (~${earliest.remainingMinutes} min).${authNote}`;
   } else {
-    const authNote = authExpiredIds.length > 0 ? `\nAuth expired:\n${authLines}` : "";
-    resetMsg = `All configured subscription CLIs (${chain.join(" -> ")}) failed to respond. Run \`clawsub doctor\` to check CLI login state.${authNote}`;
+    const authNote = authExpiredKeys.length > 0 ? `\nAuth expired:\n${authLines}` : "";
+    resetMsg = `All configured subscription CLIs (${chainLabel}) failed to respond. Run \`clawsub doctor\` to check CLI login state.${authNote}`;
   }
 
   return {
     ok: false,
     provider: null,
     output: resetMsg,
-    allCoolingDown: quotaCooldowns.length > 0 || authExpiredIds.length > 0,
+    allCoolingDown: quotaCooldowns.length > 0 || authExpiredKeys.length > 0,
     attempts,
   };
 }

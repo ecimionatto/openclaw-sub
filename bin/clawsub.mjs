@@ -427,10 +427,47 @@ function cmdStatus(flags) {
 }
 
 function cmdDoctor(flags) {
-  const report = runDoctor();
+  const stateDir = getDefaultStateDir();
+  const config = loadConfig(stateDir);
+
+  // Treat a provider as optional only if ALL its chainEntries are optional
+  const chainEntries = config.chainEntries || [];
+  const providerEntryCount = new Map();
+  const providerOptionalCount = new Map();
+  for (const e of chainEntries) {
+    providerEntryCount.set(e.provider, (providerEntryCount.get(e.provider) || 0) + 1);
+    if (e.optional) providerOptionalCount.set(e.provider, (providerOptionalCount.get(e.provider) || 0) + 1);
+  }
+  const optionalProviderIds = new Set(
+    [...providerEntryCount.keys()].filter(
+      (id) => (providerOptionalCount.get(id) || 0) === providerEntryCount.get(id)
+    )
+  );
+
+  const report = runDoctor({ stateDir });
+
+  // Downgrade only the missing-binary case for optional providers
+  const optionalNotInstalled = new Set(
+    report.providers.filter((p) => optionalProviderIds.has(p.id) && !p.installed).map((p) => p.id)
+  );
+  // If every provider in the chain is optional and not installed, the "no authenticated CLIs" aggregate
+  // issue is also optional-only — downgrade it alongside the per-provider missing messages.
+  const allProvidersOptionalAndMissing =
+    report.providers.length > 0 && report.providers.every((p) => optionalNotInstalled.has(p.id));
+  const isOptionalMissingIssue = (issue) => {
+    if (allProvidersOptionalAndMissing && issue.includes("No authenticated subscription CLIs found")) return true;
+    return [...optionalNotInstalled].some((id) => {
+      const name = PROVIDERS[id]?.name;
+      return name && issue.includes(name);
+    });
+  };
+  const requiredIssues = report.issues.filter((issue) => !isOptionalMissingIssue(issue));
+  const optionalInfos = report.issues.filter(isOptionalMissingIssue);
+
   if (flags.json) {
-    console.log(JSON.stringify(report, null, 2));
-    process.exit(report.ok ? 0 : 1);
+    const ok = requiredIssues.length === 0;
+    console.log(JSON.stringify({ ...report, ok, issues: requiredIssues }, null, 2));
+    process.exit(ok ? 0 : 1);
   }
 
   console.log(`🩺 clawsub doctor (v${CLAWSUB_VERSION})\n`);
@@ -440,17 +477,30 @@ function cmdDoctor(flags) {
     }`
   );
   for (const p of report.providers) {
-    console.log(
-      `Provider [${p.id}]: ${p.installed ? `✓ ${p.version}` : "✗ missing"} · ${
-        p.authenticated ? "✓ authenticated" : "✗ not logged in"
-      } · ${p.headlessSafe ? "✓ headless-safe" : "⚠ check headless settings"}`
-    );
+    const isOptional = optionalProviderIds.has(p.id);
+    const optTag = isOptional ? " (optional)" : "";
+    if (!p.installed && isOptional) {
+      console.log(`Provider [${p.id}]${optTag}: ℹ not installed — optional CLI, skipped automatically`);
+    } else {
+      console.log(
+        `Provider [${p.id}]${optTag}: ${p.installed ? `✓ ${p.version}` : "✗ missing"} · ${
+          p.authenticated ? "✓ authenticated" : "✗ not logged in"
+        } · ${p.headlessSafe ? "✓ headless-safe" : "⚠ check headless settings"}`
+      );
+    }
   }
 
-  if (report.issues.length > 0) {
+  if (requiredIssues.length > 0) {
     console.log("\nIssues:");
-    for (const issue of report.issues) {
+    for (const issue of requiredIssues) {
       console.log(`  ✗ ${issue}`);
+    }
+  }
+
+  if (optionalInfos.length > 0) {
+    console.log("\nInfo (optional CLIs):");
+    for (const info of optionalInfos) {
+      console.log(`  ℹ ${info}`);
     }
   }
 
@@ -461,7 +511,7 @@ function cmdDoctor(flags) {
     }
   }
 
-  if (report.ok) {
+  if (requiredIssues.length === 0) {
     console.log("\n✅ All checks passed!");
   } else {
     process.exitCode = 1;
