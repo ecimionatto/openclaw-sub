@@ -11,6 +11,7 @@ import {
   computeCooldownUntil,
   computeSavings,
   findActiveTimeWindow,
+  formatShortStatus,
   generateOpenClawIntegration,
   getInstalledVersions,
   getProviderCooldown,
@@ -2088,4 +2089,84 @@ test("cmdDoctor: mixed required+optional chain exits 1 when required CLI missing
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("formatShortStatus: all providers ready, lastActive is first", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const config = { chain: ["claude", "codex", "agy"] };
+  const state = { lastActiveProvider: "claude", providers: {} };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=claude · ready=codex,agy");
+});
+
+test("formatShortStatus: lastActive prefers the named ready provider", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const config = { chain: ["claude", "codex", "agy"] };
+  const state = { lastActiveProvider: "agy", providers: {} };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=agy · ready=claude,codex");
+});
+
+test("formatShortStatus: partial cooldown shows cooling with minutes and remaining ready", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const cooldownUntil = new Date(now.getTime() + 42 * 60_000).toISOString();
+  const config = { chain: ["claude", "codex", "agy"] };
+  const state = {
+    lastActiveProvider: "codex",
+    providers: { claude: { cooldownUntil } },
+  };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=codex · cooling=claude(42m) · ready=agy");
+});
+
+test("formatShortStatus: cooldown over 60 minutes formats as XhYm", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const cooldownUntil = new Date(now.getTime() + 65 * 60_000).toISOString();
+  const config = { chain: ["claude", "codex"] };
+  const state = {
+    lastActiveProvider: "codex",
+    providers: { claude: { cooldownUntil } },
+  };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=codex · cooling=claude(1h5m)");
+});
+
+test("formatShortStatus: auth_expired provider appears in auth_expired segment", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const config = { chain: ["claude", "codex", "agy"] };
+  const state = {
+    lastActiveProvider: "codex",
+    providers: { claude: { status: "auth_expired" } },
+  };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=codex · ready=agy · auth_expired=claude");
+});
+
+test("formatShortStatus: all cooling shows only cooling segment", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const until1 = new Date(now.getTime() + 20 * 60_000).toISOString();
+  const until2 = new Date(now.getTime() + 90 * 60_000).toISOString();
+  const config = { chain: ["claude", "codex"] };
+  const state = {
+    lastActiveProvider: "claude",
+    providers: {
+      claude: { cooldownUntil: until1 },
+      codex: { cooldownUntil: until2 },
+    },
+  };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "cooling=claude(20m),codex(1h30m)");
+});
+
+test("formatShortStatus: works with chainEntries (normalized config)", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const config = {
+    chainEntries: [
+      { provider: "claude", key: "claude" },
+      { provider: "codex", key: "codex" },
+    ],
+  };
+  const state = { lastActiveProvider: null, providers: {} };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=claude · ready=codex");
 });
