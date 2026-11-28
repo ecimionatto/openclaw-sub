@@ -425,7 +425,13 @@ function cmdStatus(flags) {
 }
 
 function cmdDoctor(flags) {
-  const report = runDoctor();
+  const stateDir = getDefaultStateDir();
+  const config = loadConfig(stateDir);
+  const optionalProviderIds = new Set(
+    (config.chain || []).filter((e) => typeof e === "object" && e.optional).map((e) => e.provider)
+  );
+
+  const report = runDoctor({ stateDir });
   if (flags.json) {
     console.log(JSON.stringify(report, null, 2));
     process.exit(report.ok ? 0 : 1);
@@ -438,17 +444,36 @@ function cmdDoctor(flags) {
     }`
   );
   for (const p of report.providers) {
-    console.log(
-      `Provider [${p.id}]: ${p.installed ? `✓ ${p.version}` : "✗ missing"} · ${
-        p.authenticated ? "✓ authenticated" : "✗ not logged in"
-      } · ${p.headlessSafe ? "✓ headless-safe" : "⚠ check headless settings"}`
-    );
+    const isOptional = optionalProviderIds.has(p.id);
+    const optTag = isOptional ? " (optional)" : "";
+    if (!p.installed && isOptional) {
+      console.log(`Provider [${p.id}]${optTag}: ℹ not installed — optional CLI, skipped automatically`);
+    } else {
+      console.log(
+        `Provider [${p.id}]${optTag}: ${p.installed ? `✓ ${p.version}` : "✗ missing"} · ${
+          p.authenticated ? "✓ authenticated" : "✗ not logged in"
+        } · ${p.headlessSafe ? "✓ headless-safe" : "⚠ check headless settings"}`
+      );
+    }
   }
 
-  if (report.issues.length > 0) {
+  // Split issues: optional-provider issues are info, required-provider issues are errors
+  const optionalNames = [...optionalProviderIds].map((id) => PROVIDERS[id]?.name).filter(Boolean);
+  const isOptionalIssue = (issue) => optionalNames.some((name) => issue.includes(name));
+  const requiredIssues = report.issues.filter((issue) => !isOptionalIssue(issue));
+  const optionalInfos = report.issues.filter(isOptionalIssue);
+
+  if (requiredIssues.length > 0) {
     console.log("\nIssues:");
-    for (const issue of report.issues) {
+    for (const issue of requiredIssues) {
       console.log(`  ✗ ${issue}`);
+    }
+  }
+
+  if (optionalInfos.length > 0) {
+    console.log("\nInfo (optional CLIs):");
+    for (const info of optionalInfos) {
+      console.log(`  ℹ ${info}`);
     }
   }
 
@@ -459,9 +484,10 @@ function cmdDoctor(flags) {
     }
   }
 
-  if (report.ok) {
+  const hasRequiredIssues = requiredIssues.length > 0;
+  if (!hasRequiredIssues && report.ok) {
     console.log("\n✅ All checks passed!");
-  } else {
+  } else if (hasRequiredIssues) {
     process.exitCode = 1;
   }
 }
