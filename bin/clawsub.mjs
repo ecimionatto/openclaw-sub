@@ -587,7 +587,10 @@ function cmdUninstall(flags) {
   for (const f of result.removed) {
     console.log(`  ${dryRun ? "(would remove)" : "✓ removed"} ${f}`);
   }
-  if (result.restored.length === 0 && result.removed.length === 0) {
+  if (result.noBackupMessage) {
+    console.log(`  ⚠️  ${result.noBackupMessage}`);
+  }
+  if (result.restored.length === 0 && result.removed.length === 0 && !result.noBackupMessage) {
     console.log("  Nothing to remove.");
   }
   if (!dryRun) console.log("\nDone. clawsub artifacts removed.");

@@ -8,12 +8,6 @@ import { getVersionHistoryPath } from "./versions.mjs";
 
 export const CLAWSUB_BACKUP_SUFFIX = ".clawsub-backup-";
 
-// The actual paths writeOpenClawJson merges into ~/.openclaw/openclaw.json
-export const CLAWSUB_OPENCLAW_PATHS = [
-  ["plugins", "entries", "anthropic", "config", "sessionCatalog", "enabled"],
-  ["plugins", "entries", "codex", "config", "sessionCatalog", "enabled"],
-];
-
 export function findOldestOpenClawBackup(dir) {
   const resolvedDir = dir || getDefaultStateDir();
   let files;
@@ -55,20 +49,6 @@ function isSameRealPath(a, b) {
   }
 }
 
-function removeAtPath(obj, segments) {
-  if (!segments.length || obj === null || typeof obj !== "object") return obj;
-  const [head, ...rest] = segments;
-  if (!(head in obj)) return obj;
-  if (rest.length === 0) {
-    const copy = { ...obj };
-    delete copy[head];
-    return copy;
-  }
-  const updated = removeAtPath(obj[head], rest);
-  if (updated === obj[head]) return obj;
-  return { ...obj, [head]: updated };
-}
-
 function removeClawsubSkillDir(dir, dryRun) {
   const skillMdPath = path.join(dir, "SKILL.md");
   if (!isClawsubSkillMd(skillMdPath)) return false;
@@ -103,6 +83,7 @@ export function uninstall(opts = {}) {
   const ocDir = path.join(homeDir, ".openclaw");
   const ocJsonPath = path.join(ocDir, "openclaw.json");
   const ocBackupPath = findOldestOpenClawBackup(ocDir);
+  let noBackupMessage = null;
 
   if (ocBackupPath) {
     if (!dryRun) fs.copyFileSync(ocBackupPath, ocJsonPath);
@@ -116,23 +97,11 @@ export function uninstall(opts = {}) {
       }
     } catch {}
   } else {
-    let ocContent = null;
-    try {
-      ocContent = JSON.parse(fs.readFileSync(ocJsonPath, "utf8"));
-    } catch {}
-    if (ocContent !== null) {
-      let cleaned = ocContent;
-      let changed = false;
-      for (const keyPath of CLAWSUB_OPENCLAW_PATHS) {
-        const updated = removeAtPath(cleaned, keyPath);
-        if (updated !== cleaned) { cleaned = updated; changed = true; }
-      }
-      if (changed) {
-        if (!dryRun)
-          fs.writeFileSync(ocJsonPath, JSON.stringify(cleaned, null, 2) + "\n", "utf8");
-        removed.push(ocJsonPath + " (clawsub paths)");
-      }
-    }
+    noBackupMessage =
+      "No pre-clawsub backup found; openclaw.json left unchanged." +
+      " To remove clawsub settings manually, unset:" +
+      " plugins.entries.anthropic.config.sessionCatalog.enabled," +
+      " plugins.entries.codex.config.sessionCatalog.enabled";
   }
 
   const ownedFiles = [
@@ -184,5 +153,5 @@ export function uninstall(opts = {}) {
     if (removeClawsubSkillDir(dir, dryRun)) removed.push(dir);
   }
 
-  return { dryRun, restored, removed };
+  return { dryRun, restored, removed, noBackupMessage };
 }
