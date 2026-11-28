@@ -33,10 +33,10 @@ node -e "
   || fail "claude status not auth_expired in state"
 
 # Run 2: claude must NOT be re-invoked (stays in auth_expired)
-OUT2=$("$CLAWSUB" run "hello scenario 4b" 2>&1) || true
+OUT2=$("$CLAWSUB" run "hello scenario 4b" 2>&1) || fail "run 2 exited non-zero: $OUT2"
 
 # Assert claude invoked exactly once across both runs
-CLAUDE_COUNT=$(grep -c "^claude " "$STUB_LOG" 2>/dev/null || echo 0)
+CLAUDE_COUNT=$(grep -c "^claude " "$STUB_LOG" 2>/dev/null || true)
 [ "$CLAUDE_COUNT" -eq 1 ] \
   && pass "claude invoked exactly once across both runs" \
   || fail "claude invocation count: $CLAUDE_COUNT (expected 1)"
