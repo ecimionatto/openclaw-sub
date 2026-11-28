@@ -2181,12 +2181,34 @@ test("formatShortStatus: key distinct from provider uses key as label", () => {
       { provider: "agy", key: "ag" },
     ],
   };
+  // State is keyed by entry.key (as the router writes it), not by entry.provider
   const state = {
-    lastActiveProvider: "codex",
-    providers: { claude: { cooldownUntil } },
+    lastActiveProvider: "cx",
+    providers: { ai: { cooldownUntil } },
   };
   const result = formatShortStatus(state, config, { now });
   assert.equal(result, "active=cx · cooling=ai(30m) · ready=cx,ag");
+});
+
+test("formatShortStatus: two entries sharing a provider are keyed independently", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const cooldownUntil = new Date(now.getTime() + 45 * 60_000).toISOString();
+  const config = {
+    chainEntries: [
+      { provider: "claude", key: "claude:opus" },
+      { provider: "claude", key: "claude:sonnet" },
+    ],
+  };
+  // Router writes state keyed by entry.key; only opus is cooling
+  const state = {
+    lastActiveProvider: "claude:sonnet",
+    providers: {
+      "claude:opus": { cooldownUntil },
+      "claude:sonnet": {},
+    },
+  };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=claude:sonnet · cooling=claude:opus(45m) · ready=claude:sonnet");
 });
 
 test("formatShortStatus: single ready provider still emits ready segment", () => {
@@ -2197,50 +2219,54 @@ test("formatShortStatus: single ready provider still emits ready segment", () =>
   assert.equal(result, "active=claude · ready=claude");
 });
 
-test("clawsub status --short emits single-line output", () => {
+test("clawsub status --short emits single-line output with cooling provider", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-short-"));
   try {
+    const cooldownUntil = new Date(Date.now() + 65 * 60_000).toISOString();
     fs.writeFileSync(
       path.join(tmpDir, "clawsub.json"),
       JSON.stringify({ chain: ["claude", "codex"] })
     );
+    // State keyed by entry.key (== provider when chain is a plain string array)
     fs.writeFileSync(
       path.join(tmpDir, "clawsub-state.json"),
-      JSON.stringify({ providers: {}, lastActiveProvider: "claude" })
+      JSON.stringify({ providers: { claude: { cooldownUntil } }, lastActiveProvider: "codex" })
     );
     const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [binPath, "status", "--short"], {
       env: { ...process.env, CLAWSUB_HOME: tmpDir },
       encoding: "utf8",
     });
+    assert.equal(result.status, 0, `exit code must be 0; stderr: ${result.stderr}`);
     const lines = result.stdout.trim().split("\n");
     assert.equal(lines.length, 1, `--short must emit exactly one line; stdout: ${result.stdout}`);
-    assert.ok(result.stdout.includes("active="), `output must contain active=; stdout: ${result.stdout}`);
-    assert.ok(result.stdout.includes("ready="), `output must contain ready=; stdout: ${result.stdout}`);
+    assert.equal(lines[0], "active=codex · cooling=claude(1h5m) · ready=codex");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test("clawsub status --short --json emits JSON with short field", () => {
+test("clawsub status --short --json emits JSON with short field containing cooling provider", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-shortjson-"));
   try {
+    const cooldownUntil = new Date(Date.now() + 65 * 60_000).toISOString();
     fs.writeFileSync(
       path.join(tmpDir, "clawsub.json"),
       JSON.stringify({ chain: ["claude", "codex"] })
     );
     fs.writeFileSync(
       path.join(tmpDir, "clawsub-state.json"),
-      JSON.stringify({ providers: {}, lastActiveProvider: "claude" })
+      JSON.stringify({ providers: { claude: { cooldownUntil } }, lastActiveProvider: "codex" })
     );
     const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [binPath, "status", "--short", "--json"], {
       env: { ...process.env, CLAWSUB_HOME: tmpDir },
       encoding: "utf8",
     });
+    assert.equal(result.status, 0, `exit code must be 0; stderr: ${result.stderr}`);
     const parsed = JSON.parse(result.stdout);
-    assert.ok(typeof parsed.short === "string", `JSON must have string 'short' field; output: ${result.stdout}`);
-    assert.ok(parsed.short.includes("active="), `short field must contain active=; short: ${parsed.short}`);
+    assert.equal(typeof parsed.short, "string", `JSON must have string 'short' field; output: ${result.stdout}`);
+    assert.equal(parsed.short, "active=codex · cooling=claude(1h5m) · ready=codex");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
