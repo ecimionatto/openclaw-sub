@@ -39,11 +39,6 @@ echo "$OUT" | grep -qE "[0-9]+\.[0-9]+\.[0-9]+" || fail "--version output has no
 echo "==> 2. clawsub version (alias)"
 "$CLAWSUB" version >/dev/null 2>&1 && pass "version command exited 0" || fail "version command failed"
 
-# Pre-create openclaw.json with an agy-cli plugin path so that after init merges
-# sessionCatalog settings, `clawsub doctor` passes the agy-cli load-path check.
-mkdir -p "$HOME/.openclaw" "$HOME/.local/share/agy-cli"
-printf '{\n  "plugins": {\n    "load": {\n      "paths": [\n        "~/.local/share/agy-cli"\n      ]\n    }\n  }\n}\n' > "$HOME/.openclaw/openclaw.json"
-
 echo "==> 3. clawsub init --chain claude,codex,agy"
 "$CLAWSUB" init --chain claude,codex,agy 2>&1
 CONFIG_FILE="$CLAWSUB_HOME/clawsub.json"

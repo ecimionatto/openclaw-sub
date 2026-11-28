@@ -209,6 +209,8 @@ function cmdInit(flags) {
       console.log(`  ✓ Backup written:   ${ocWrite.backupPath}`);
     }
     console.log(`  ✓ openclaw.json:    ${ocWrite.jsonPath} (clawsub keys merged)`);
+  } else if (ocWrite.warning) {
+    console.warn(`  ⚠ openclaw.json:    ${ocWrite.warning}`);
   } else {
     console.log(`  ✓ openclaw.json:    ${ocWrite.jsonPath} (already up-to-date, no-op)`);
   }

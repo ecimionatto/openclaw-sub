@@ -145,37 +145,57 @@ export function writeOpenClawJson(homeDir) {
     if (err.code !== "ENOENT") throw err;
   }
 
-  if (existingRaw !== null) {
-    if (existing === null || typeof existing !== "object" || Array.isArray(existing)) {
-      throw new Error("openclaw.json root must be an object; not modified");
-    }
+  if (existingRaw === null) {
+    const manualKeys =
+      `plugins.entries.anthropic.config.sessionCatalog.enabled = false` +
+      ` and plugins.entries.codex.config.sessionCatalog.enabled = false`;
+    return {
+      changed: false,
+      jsonPath,
+      backupPath: null,
+      warning: `No openclaw.json found at ${jsonPath}. Manually set ${manualKeys} once you create it.`,
+    };
+  }
+
+  if (existing === null || typeof existing !== "object" || Array.isArray(existing)) {
+    throw new Error("openclaw.json root must be an object; not modified");
   }
 
   const merged = deepMerge(existing, CLAWSUB_PATCH);
   const mergedStr = JSON.stringify(merged, null, 2) + "\n";
-  const existingNormalized = existingRaw !== null ? JSON.stringify(existing, null, 2) + "\n" : null;
+  const existingNormalized = JSON.stringify(existing, null, 2) + "\n";
 
-  if (existingRaw !== null && mergedStr === existingNormalized) {
-    return { changed: false, jsonPath, backupPath: null };
+  if (mergedStr === existingNormalized) {
+    return { changed: false, jsonPath, backupPath: null, warning: null };
   }
 
-  if (existingRaw !== null && existingRaw !== existingNormalized) {
-    throw new Error(
-      `openclaw.json has non-standard formatting or values that cannot be round-tripped safely. ` +
-      `Manually set plugins.entries.anthropic.config.sessionCatalog.enabled = false ` +
-      `and plugins.entries.codex.config.sessionCatalog.enabled = false, then re-run. Path: ${jsonPath}`
-    );
+  if (existingRaw !== existingNormalized) {
+    const manualKeys =
+      `plugins.entries.anthropic.config.sessionCatalog.enabled = false` +
+      ` and plugins.entries.codex.config.sessionCatalog.enabled = false`;
+    return {
+      changed: false,
+      jsonPath,
+      backupPath: null,
+      warning:
+        `openclaw.json has non-standard formatting that cannot be round-tripped safely. ` +
+        `Manually set ${manualKeys} in ${jsonPath}.`,
+    };
   }
 
-  let backupPath = null;
-  if (existingRaw !== null) {
-    backupPath = path.join(ocDir, `openclaw.json.bak.${Date.now()}`);
-    fs.copyFileSync(jsonPath, backupPath, fs.constants.COPYFILE_EXCL);
-  }
+  const backupPath = path.join(ocDir, `openclaw.json.bak.${Date.now()}`);
+  fs.copyFileSync(jsonPath, backupPath, fs.constants.COPYFILE_EXCL);
 
   fs.mkdirSync(ocDir, { recursive: true });
-  fs.writeFileSync(jsonPath, mergedStr, "utf8");
-  return { changed: true, jsonPath, backupPath };
+  const tmpPath = `${jsonPath}.tmp.${process.pid}`;
+  try {
+    fs.writeFileSync(tmpPath, mergedStr, "utf8");
+    fs.renameSync(tmpPath, jsonPath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+  return { changed: true, jsonPath, backupPath, warning: null };
 }
 
 /**

@@ -15,14 +15,13 @@ function makeTmpHome() {
   return dir;
 }
 
-test("writeOpenClawJson: creates openclaw.json with clawsub keys when absent", () => {
+test("writeOpenClawJson: absent file returns warning, does not create file", () => {
   const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
   const result = writeOpenClawJson(homeDir);
-  assert.equal(result.changed, true);
-  assert.equal(result.backupPath, null, "no backup when file was absent");
-  const written = JSON.parse(fs.readFileSync(result.jsonPath, "utf8"));
-  assert.equal(written.plugins.entries.anthropic.config.sessionCatalog.enabled, false);
-  assert.equal(written.plugins.entries.codex.config.sessionCatalog.enabled, false);
+  assert.equal(result.changed, false, "changed is false when file absent");
+  assert.ok(result.warning, "warning is set when file absent");
+  assert.equal(fs.existsSync(jsonPath), false, "file must not be created when absent");
 });
 
 test("writeOpenClawJson: preserves user keys while fixing sessionCatalog", () => {
@@ -57,12 +56,15 @@ test("writeOpenClawJson: preserves user keys while fixing sessionCatalog", () =>
 
 test("writeOpenClawJson: second run is a no-op (file unchanged, no backup)", () => {
   const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  fs.writeFileSync(jsonPath, JSON.stringify({ userKey: "keep" }, null, 2) + "\n", "utf8");
+
   const result1 = writeOpenClawJson(homeDir);
-  assert.equal(result1.changed, true);
+  assert.equal(result1.changed, true, "first run merges keys");
 
   const statBefore = fs.statSync(result1.jsonPath);
   const result2 = writeOpenClawJson(homeDir);
-  assert.equal(result2.changed, false);
+  assert.equal(result2.changed, false, "second run is no-op");
   assert.equal(result2.backupPath, null, "no backup on no-op");
   const statAfter = fs.statSync(result1.jsonPath);
   assert.equal(statBefore.mtimeMs, statAfter.mtimeMs, "file not touched on second run");
@@ -102,29 +104,29 @@ test("writeOpenClawJson: backup preserves source file mode (0600)", () => {
   assert.equal(backupMode, 0o600, "backup must preserve 0600 permissions");
 });
 
-test("writeOpenClawJson: throws on non-standard formatting (custom indent)", () => {
+test("writeOpenClawJson: non-standard formatting returns warning, file untouched", () => {
   const homeDir = makeTmpHome();
   const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
-  fs.writeFileSync(jsonPath, JSON.stringify({ custom: "fmt" }, null, 4) + "\n", "utf8");
+  const original = JSON.stringify({ custom: "fmt" }, null, 4) + "\n";
+  fs.writeFileSync(jsonPath, original, "utf8");
 
-  assert.throws(
-    () => writeOpenClawJson(homeDir),
-    /non-standard formatting/,
-    "should throw on 4-space indent"
-  );
-  assert.equal(fs.readFileSync(jsonPath, "utf8"), JSON.stringify({ custom: "fmt" }, null, 4) + "\n", "file not modified");
+  const result = writeOpenClawJson(homeDir);
+  assert.equal(result.changed, false, "changed is false for non-standard formatting");
+  assert.ok(result.warning, "warning is set for non-standard formatting");
+  assert.match(result.warning, /non-standard formatting/, "warning mentions non-standard formatting");
+  assert.equal(fs.readFileSync(jsonPath, "utf8"), original, "file not modified");
 });
 
-test("writeOpenClawJson: throws on large integer (non-round-trippable)", () => {
+test("writeOpenClawJson: large integer (non-round-trippable) returns warning, file untouched", () => {
   const homeDir = makeTmpHome();
   const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
-  fs.writeFileSync(jsonPath, '{\n  "id": 99999999999999999\n}\n', "utf8");
+  const original = '{\n  "id": 99999999999999999\n}\n';
+  fs.writeFileSync(jsonPath, original, "utf8");
 
-  assert.throws(
-    () => writeOpenClawJson(homeDir),
-    /non-standard formatting/,
-    "should throw when large integer loses precision on parse"
-  );
+  const result = writeOpenClawJson(homeDir);
+  assert.equal(result.changed, false, "changed is false for large integer");
+  assert.ok(result.warning, "warning is set for large integer");
+  assert.equal(fs.readFileSync(jsonPath, "utf8"), original, "file not modified");
 });
 
 test("writeOpenClawJson: throws when owned-path parent is a non-plain-object", () => {
@@ -208,8 +210,57 @@ test("cmdInit: running init twice with pre-seeded openclaw.json preserves user k
   const backupsAfterFirst = fs.readdirSync(ocDir).filter((f) => f.includes(".bak."));
   assert.equal(backupsAfterFirst.length, 1, "exactly one backup after first init");
 
+  const contentsAfterFirst = fs.readFileSync(jsonPath, "utf8");
+
   execFileSync(process.execPath, [clawsubBin, "init", "--chain", "claude"], { env, stdio: "pipe" });
 
   const backupsAfterSecond = fs.readdirSync(ocDir).filter((f) => f.includes(".bak."));
   assert.equal(backupsAfterSecond.length, 1, "no new backup on second init (no-op)");
+
+  const contentsAfterSecond = fs.readFileSync(jsonPath, "utf8");
+  assert.equal(contentsAfterSecond, contentsAfterFirst, "second init leaves openclaw.json byte-identical");
+});
+
+test("writeOpenClawJson: non-standard formatting returns warning, does not fail", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  const fourSpaceIndent = JSON.stringify(
+    { userKey: "keep" },
+    null,
+    4
+  ) + "\n";
+  fs.writeFileSync(jsonPath, fourSpaceIndent, "utf8");
+
+  const result = writeOpenClawJson(homeDir);
+  assert.equal(result.changed, false, "changed is false for non-standard formatting");
+  assert.ok(result.warning, "warning is set for non-standard formatting");
+  assert.equal(fs.readFileSync(jsonPath, "utf8"), fourSpaceIndent, "file is left untouched");
+});
+
+test("writeOpenClawJson: absent file returns warning, does not create file", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+
+  const result = writeOpenClawJson(homeDir);
+  assert.equal(result.changed, false, "changed is false when file absent");
+  assert.ok(result.warning, "warning is set when file absent");
+  assert.equal(fs.existsSync(jsonPath), false, "openclaw.json not created");
+});
+
+test("writeOpenClawJson: null root throws, file unchanged", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  fs.writeFileSync(jsonPath, "null\n", "utf8");
+
+  assert.throws(() => writeOpenClawJson(homeDir), /root must be an object/, "throws for null root");
+  assert.equal(fs.readFileSync(jsonPath, "utf8"), "null\n", "file unchanged");
+});
+
+test("writeOpenClawJson: primitive root throws, file unchanged", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  fs.writeFileSync(jsonPath, '"a string"\n', "utf8");
+
+  assert.throws(() => writeOpenClawJson(homeDir), /root must be an object/, "throws for primitive root");
+  assert.equal(fs.readFileSync(jsonPath, "utf8"), '"a string"\n', "file unchanged");
 });
