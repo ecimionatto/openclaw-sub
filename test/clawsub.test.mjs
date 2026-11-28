@@ -1946,13 +1946,20 @@ test("cmdDoctor: missing required CLI exits 1 in text mode", () => {
       path.join(tmpDir, "clawsub.json"),
       JSON.stringify({ chain: ["ollama"], workspace: tmpDir })
     );
+    const mockBinDir = path.join(tmpDir, "bin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\necho 'openclaw 1.0.0'\nexit 0\n", { mode: 0o755 });
     const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [binPath, "doctor"], {
-      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir },
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: `${mockBinDir}:/usr/bin:/bin` },
       encoding: "utf8",
     });
     assert.equal(result.status, 1, "must exit 1 when required CLI is missing");
-    assert.ok(result.stdout.includes("ollama") || result.stderr.includes("ollama"), "must mention the missing provider");
+    assert.ok(result.stdout.includes("Issues:"), `must have Issues section; stdout: ${result.stdout}`);
+    assert.ok(
+      result.stdout.includes("Issues:") && result.stdout.split("Issues:")[1]?.includes("ollama"),
+      `Issues section must mention the missing provider 'ollama'; stdout: ${result.stdout}`
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1986,15 +1993,19 @@ test("cmdDoctor --json: missing required CLI exits 1 with ok:false in JSON outpu
       path.join(tmpDir, "clawsub.json"),
       JSON.stringify({ chain: ["ollama"], workspace: tmpDir })
     );
+    const mockBinDir = path.join(tmpDir, "bin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\necho 'openclaw 1.0.0'\nexit 0\n", { mode: 0o755 });
     const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [binPath, "doctor", "--json"], {
-      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir },
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: `${mockBinDir}:/usr/bin:/bin` },
       encoding: "utf8",
     });
     assert.equal(result.status, 1, "must exit 1 when required CLI is missing");
     const json = JSON.parse(result.stdout);
     assert.equal(json.ok, false, "JSON ok must be false");
     assert.ok(Array.isArray(json.issues) && json.issues.length > 0, "JSON issues must be non-empty");
+    assert.ok(json.issues.some((i) => i.includes("ollama")), `issues must mention the missing provider 'ollama'; issues: ${JSON.stringify(json.issues)}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -2025,26 +2036,47 @@ test("cmdDoctor --json: missing optional CLI exits 0 with ok:true in JSON output
 });
 
 test("cmdDoctor: mixed required+optional chain exits 1 when required CLI missing", () => {
+  // Same provider (claude) with two models: opus=required, sonnet=optional.
+  // If the code mistakenly treats any-entry-optional as making the whole provider optional,
+  // it would exit 0 — this test catches that regression.
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-doctor-mixed-"));
   try {
     fs.writeFileSync(
       path.join(tmpDir, "clawsub.json"),
       JSON.stringify({
         chain: [
-          { provider: "ollama", optional: false },
-          { provider: "agy", optional: true },
+          { provider: "claude", model: "opus", optional: false },
+          { provider: "claude", model: "sonnet", optional: true },
         ],
         workspace: tmpDir,
       })
     );
+    const mockBinDir = path.join(tmpDir, "bin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\necho 'openclaw 1.0.0'\nexit 0\n", { mode: 0o755 });
     const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
-    const result = spawnSync(process.execPath, [binPath, "doctor", "--json"], {
-      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir },
+
+    // JSON mode
+    const jsonResult = spawnSync(process.execPath, [binPath, "doctor", "--json"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: `${mockBinDir}:/usr/bin:/bin` },
       encoding: "utf8",
     });
-    assert.equal(result.status, 1, "must exit 1 when required CLI is missing even if optional CLI is also missing");
-    const json = JSON.parse(result.stdout);
-    assert.equal(json.ok, false);
+    assert.equal(jsonResult.status, 1, "must exit 1 when required entry is missing even if optional entry exists");
+    const json = JSON.parse(jsonResult.stdout);
+    assert.equal(json.ok, false, "JSON ok must be false");
+    assert.ok(json.issues.some((i) => i.includes("claude")), `issues must mention the missing 'claude' CLI; issues: ${JSON.stringify(json.issues)}`);
+
+    // Text mode
+    const textResult = spawnSync(process.execPath, [binPath, "doctor"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: `${mockBinDir}:/usr/bin:/bin` },
+      encoding: "utf8",
+    });
+    assert.equal(textResult.status, 1, "text mode must exit 1 when required entry is missing");
+    assert.ok(textResult.stdout.includes("Issues:"), `must have Issues section; stdout: ${textResult.stdout}`);
+    assert.ok(
+      textResult.stdout.split("Issues:")[1]?.includes("claude"),
+      `Issues section must mention the missing 'claude' CLI; stdout: ${textResult.stdout}`
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

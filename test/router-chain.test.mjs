@@ -397,7 +397,7 @@ test("onlyProvider uses configured model, args and failover from matching entry"
 
   const result = routePrompt("hello", {
     config: {
-      ...baseConfig([{ provider: "claude", model: "opus", optional: false, failover: false }]),
+      ...baseConfig([{ provider: "claude", model: "opus", args: ["--dangerously-skip-permissions"], optional: false, failover: false }]),
     },
     state: { providers: {} },
     batonStore: {},
@@ -410,6 +410,22 @@ test("onlyProvider uses configured model, args and failover from matching entry"
   const idx = captured[0].args.indexOf("--model");
   assert.ok(idx >= 0, `--model not in args: ${JSON.stringify(captured[0].args)}`);
   assert.equal(captured[0].args[idx + 1], "opus");
+  assert.ok(captured[0].args.includes("--dangerously-skip-permissions"), `entry.args not forwarded: ${JSON.stringify(captured[0].args)}`);
+});
+
+test("onlyProvider with failover:false stops and sets stoppedByFailover on runner failure", () => {
+  const result = routePrompt("hello", {
+    config: {
+      ...baseConfig([{ provider: "claude", model: "opus", optional: false, failover: false }]),
+    },
+    state: { providers: {} },
+    batonStore: {},
+    runner: errRunner,
+    onlyProvider: "claude",
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.stoppedByFailover, true);
 });
 
 test("onlyProvider respects per-entry cooldown keyed by provider:model", () => {
