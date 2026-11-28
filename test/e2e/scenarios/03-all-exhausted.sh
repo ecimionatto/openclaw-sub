@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 # Scenario 3: all providers exhausted -> clear error with reset ETA; each CLI invoked once
-# KNOWN_BLOCKER=CS-30 (router does not yet format a user-friendly exhausted-all message with ETA)
-export KNOWN_BLOCKER=CS-30
 set -euo pipefail
 pass() { echo "  PASS: $1"; }
 fail() { echo "  FAIL: $1"; exit 1; }
