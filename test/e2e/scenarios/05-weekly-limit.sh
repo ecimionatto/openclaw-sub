@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Scenario 5: weekly limit message -> state cooldownUntil is set to next Mon 3:20am America/New_York
-# KNOWN_BLOCKER=CS-TBD (parseResetTime does not yet parse timezone-qualified weekly reset messages)
-export KNOWN_BLOCKER=CS-TBD
+# KNOWN_BLOCKER=CS-34 (parseResetTime does not yet parse timezone-qualified weekly reset messages)
+export TZ=UTC
+export KNOWN_BLOCKER=CS-34
 set -euo pipefail
 pass() { echo "  PASS: $1"; }
 fail() { echo "  FAIL: $1"; exit 1; }
@@ -40,7 +41,7 @@ node -e "
 EXPECTED_ISO=$(node -e "
   const now = new Date();
   // Find the next UTC timestamp where the NY local time is Monday 3:20am
-  for (let i = 1; i <= 8; i++) {
+  for (let i = 0; i <= 7; i++) {
     const d = new Date(now.getTime() + i * 24 * 3600000);
     const wd = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short' }).format(d);
     if (wd !== 'Mon') continue;
@@ -54,7 +55,7 @@ EXPECTED_ISO=$(node -e "
       const tp = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(c);
       const ch = parseInt(tp.find(p => p.type === 'hour').value);
       const cm = parseInt(tp.find(p => p.type === 'minute').value);
-      if (ch === 3 && cm === 20) { console.log(c.toISOString()); process.exit(0); }
+      if (ch === 3 && cm === 20 && c > now) { console.log(c.toISOString()); process.exit(0); }
     }
   }
   process.exit(1);
@@ -67,4 +68,4 @@ ACTUAL_ISO=$(node -e "
 
 [ "$ACTUAL_ISO" = "$EXPECTED_ISO" ] \
   && pass "cooldownUntil is exact next Monday 3:20am America/New_York ($EXPECTED_ISO)" \
-  || expect_fail "cooldownUntil ($ACTUAL_ISO) != expected next Monday 3:20am America/New_York ($EXPECTED_ISO) — CS-TBD timezone-aware parseResetTime not implemented"
+  || expect_fail "cooldownUntil ($ACTUAL_ISO) != expected next Monday 3:20am America/New_York ($EXPECTED_ISO) — CS-34 timezone-aware parseResetTime not implemented"

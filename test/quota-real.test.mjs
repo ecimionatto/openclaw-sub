@@ -24,7 +24,7 @@ describe("quota: real CLI error strings", () => {
     assert.ok(isQuotaError(msg), "isQuotaError should return true");
   });
 
-  it("parses reset time from fixture 1 (3:20pm America/New_York)", { todo: "TODO(timezone-parser): parseResetTime does not yet convert timezone-qualified times to UTC" }, () => {
+  it("parses reset time from fixture 1 (3:20pm America/New_York)", { todo: "TODO(CS-34): parseResetTime does not yet convert timezone-qualified times to UTC" }, () => {
     const msg = loadFixture("claude-5h-limit-1.txt");
     const now = new Date("2026-11-28T12:00:00Z");
     const result = parseResetTime(msg, now);
@@ -33,7 +33,7 @@ describe("quota: real CLI error strings", () => {
     assert.equal(result.toISOString(), "2026-11-28T20:20:00.000Z", "3:20pm EST → 20:20 UTC");
   });
 
-  it("parses reset time from fixture 2 (2:20pm America/New_York)", { todo: "TODO(timezone-parser): parseResetTime does not yet convert timezone-qualified times to UTC" }, () => {
+  it("parses reset time from fixture 2 (2:20pm America/New_York)", { todo: "TODO(CS-34): parseResetTime does not yet convert timezone-qualified times to UTC" }, () => {
     const msg = loadFixture("claude-5h-limit-2.txt");
     const now = new Date("2026-11-28T12:00:00Z");
     const result = parseResetTime(msg, now);
@@ -42,7 +42,7 @@ describe("quota: real CLI error strings", () => {
     assert.equal(result.toISOString(), "2026-11-28T19:20:00.000Z", "2:20pm EST → 19:20 UTC");
   });
 
-  it("two fixtures produce different reset times", { todo: "TODO(timezone-parser): depends on timezone-aware parseResetTime" }, () => {
+  it("two fixtures produce different reset times", { todo: "TODO(CS-34): depends on timezone-aware parseResetTime" }, () => {
     const msg1 = loadFixture("claude-5h-limit-1.txt");
     const msg2 = loadFixture("claude-5h-limit-2.txt");
     const now = new Date("2026-11-28T12:00:00Z");
