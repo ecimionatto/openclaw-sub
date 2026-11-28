@@ -92,6 +92,119 @@ export function readOpenClawJson(homeDir) {
 const SESSION_CATALOG_PROVIDERS = ["anthropic", "codex"];
 
 /**
+ * Deep-merges `patch` into `base`, returning a new object.
+ * Arrays are replaced, not merged.
+ * @param {object} base
+ * @param {object} patch
+ * @returns {object}
+ */
+function deepMerge(base, patch) {
+  const isPlainObj = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+  const out = { ...base };
+  for (const [k, v] of Object.entries(patch)) {
+    if (isPlainObj(v)) {
+      if (k in base && !isPlainObj(base[k])) {
+        throw new Error(
+          `openclaw.json: expected plain object at "${k}" but found ${Array.isArray(base[k]) ? "array" : typeof base[k]}; cannot safely merge.`
+        );
+      }
+      out[k] = deepMerge(isPlainObj(base[k]) ? base[k] : {}, v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+const CLAWSUB_PATCH = {
+  plugins: {
+    entries: {
+      anthropic: { config: { sessionCatalog: { enabled: false } } },
+      codex: { config: { sessionCatalog: { enabled: false } } },
+    },
+  },
+};
+
+/**
+ * Reads ~/.openclaw/openclaw.json, deep-merges clawsub-owned keys (sessionCatalog settings),
+ * writes a timestamped backup if the file changes, then writes the merged result.
+ * Second call is a no-op if the file already has the correct values.
+ * @param {string} [homeDir]
+ * @returns {{ changed: boolean, jsonPath: string, backupPath: string|null }}
+ */
+export function writeOpenClawJson(homeDir) {
+  const dir = homeDir || os.homedir();
+  const ocDir = path.join(dir, ".openclaw");
+  const jsonPath = path.join(ocDir, "openclaw.json");
+
+  let existing = {};
+  let existingRaw = null;
+  try {
+    existingRaw = fs.readFileSync(jsonPath, "utf8");
+    existing = JSON.parse(existingRaw);
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+  }
+
+  if (existingRaw === null) {
+    const manualKeys =
+      `plugins.entries.anthropic.config.sessionCatalog.enabled = false` +
+      ` and plugins.entries.codex.config.sessionCatalog.enabled = false`;
+    return {
+      changed: false,
+      jsonPath,
+      backupPath: null,
+      warning: `No openclaw.json found at ${jsonPath}. Manually set ${manualKeys} once you create it.`,
+    };
+  }
+
+  if (existing === null || typeof existing !== "object" || Array.isArray(existing)) {
+    throw new Error("openclaw.json root must be an object; not modified");
+  }
+
+  const merged = deepMerge(existing, CLAWSUB_PATCH);
+  const mergedStr = JSON.stringify(merged, null, 2) + "\n";
+  const existingNormalized = JSON.stringify(existing, null, 2) + "\n";
+
+  if (mergedStr === existingNormalized) {
+    return { changed: false, jsonPath, backupPath: null, warning: null };
+  }
+
+  if (existingRaw !== existingNormalized) {
+    const manualKeys =
+      `plugins.entries.anthropic.config.sessionCatalog.enabled = false` +
+      ` and plugins.entries.codex.config.sessionCatalog.enabled = false`;
+    return {
+      changed: false,
+      jsonPath,
+      backupPath: null,
+      warning:
+        `openclaw.json has non-standard formatting that cannot be round-tripped safely. ` +
+        `Manually set ${manualKeys} in ${jsonPath}.`,
+    };
+  }
+
+  const backupPath = path.join(ocDir, `openclaw.json.bak.${Date.now()}`);
+  fs.copyFileSync(jsonPath, backupPath, fs.constants.COPYFILE_EXCL);
+
+  // Resolve symlink so the rename updates the real target, preserving the link
+  const realJsonPath = fs.realpathSync(jsonPath);
+  const originalMode = fs.statSync(realJsonPath).mode & 0o777;
+
+  fs.mkdirSync(ocDir, { recursive: true });
+  const tmpPath = `${realJsonPath}.tmp.${process.pid}`;
+  try {
+    fs.writeFileSync(tmpPath, mergedStr, { encoding: "utf8", mode: 0o600 });
+    fs.chmodSync(tmpPath, originalMode);
+    fs.renameSync(tmpPath, realJsonPath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+  return { changed: true, jsonPath, backupPath, warning: null };
+}
+
+/**
  * Validates an openclaw.json object for headless-safe settings.
  * Returns { issues, recommendations } arrays with human-readable strings.
  * @param {object} parsed
