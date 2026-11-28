@@ -184,6 +184,7 @@ export function routePrompt(prompt, opts = {}) {
         status: "auth_expired",
         cooldownUntil: until.toISOString(),
         remediation: `openclaw models auth login --provider ${providerId} --force`,
+        error: combinedOutput.slice(-200),
       });
       if (effectiveFailover === false) { stoppedByFailover = true; break; }
       continue;
@@ -223,6 +224,7 @@ export function routePrompt(prompt, opts = {}) {
         cooldownUntil: until.toISOString(),
         latencyMs: result.latencyMs,
         handoffRecorded: !heartbeat,
+        error: combinedOutput.slice(-200),
       });
       if (effectiveFailover === false) { stoppedByFailover = true; break; }
       continue;
@@ -269,7 +271,7 @@ export function routePrompt(prompt, opts = {}) {
       batonDirty = true;
     }
 
-    recordTurnSavings(state, entryKey, {
+    recordTurnSavings(state, providerId, {
       promptChars: baton.prompt.length,
       responseChars: (result.stdout || "").length,
       now,
@@ -310,11 +312,14 @@ export function routePrompt(prompt, opts = {}) {
   // 9a. Chain stopped by failover:false — return the failing entry's error directly
   if (stoppedByFailover) {
     const last = attempts[attempts.length - 1];
+    let output = last?.error || `Provider ${last?.provider ?? "unknown"} failed (failover disabled)`;
+    if (last?.cooldownUntil) output += `\nCooldown until: ${last.cooldownUntil}`;
+    if (last?.remediation) output += `\nFix: ${last.remediation}`;
     return {
       ok: false,
       provider: last?.provider ?? null,
       key: last?.key ?? null,
-      output: last?.error || `Provider ${last?.provider ?? "unknown"} failed (failover disabled)`,
+      output,
       stoppedByFailover: true,
       attempts,
     };

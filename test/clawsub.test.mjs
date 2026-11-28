@@ -1938,3 +1938,108 @@ test("parseGeminiJsonlEvent handles init, assistant messages, result with stats,
   // missing type field returns null
   assert.equal(parseGeminiJsonlEvent(JSON.stringify({ foo: "bar" })), null);
 });
+
+test("cmdDoctor: missing required CLI exits 1 in text mode", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-doctor-req-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["ollama"], workspace: tmpDir })
+    );
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "doctor"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, "must exit 1 when required CLI is missing");
+    assert.ok(result.stdout.includes("ollama") || result.stderr.includes("ollama"), "must mention the missing provider");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("cmdDoctor: missing optional CLI exits 0 in text mode", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-doctor-opt-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: [{ provider: "ollama", optional: true }], workspace: tmpDir })
+    );
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "doctor"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, `must exit 0 when only missing CLI is optional; stdout: ${result.stdout}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("cmdDoctor --json: missing required CLI exits 1 with ok:false in JSON output", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-doctor-json-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["ollama"], workspace: tmpDir })
+    );
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "doctor", "--json"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, "must exit 1 when required CLI is missing");
+    const json = JSON.parse(result.stdout);
+    assert.equal(json.ok, false, "JSON ok must be false");
+    assert.ok(Array.isArray(json.issues) && json.issues.length > 0, "JSON issues must be non-empty");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("cmdDoctor --json: missing optional CLI exits 0 with ok:true in JSON output", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-doctor-json-opt-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: [{ provider: "ollama", optional: true }], workspace: tmpDir })
+    );
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "doctor", "--json"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, `must exit 0 when only missing CLI is optional; stdout: ${result.stdout}`);
+    const json = JSON.parse(result.stdout);
+    assert.equal(json.ok, true, "JSON ok must be true when only optional CLIs are missing");
+    assert.ok(Array.isArray(json.issues) && json.issues.length === 0, "JSON issues must be empty");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("cmdDoctor: mixed required+optional chain exits 1 when required CLI missing", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-doctor-mixed-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({
+        chain: [
+          { provider: "ollama", optional: false },
+          { provider: "agy", optional: true },
+        ],
+        workspace: tmpDir,
+      })
+    );
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "doctor", "--json"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, "must exit 1 when required CLI is missing even if optional CLI is also missing");
+    const json = JSON.parse(result.stdout);
+    assert.equal(json.ok, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -9,12 +9,17 @@ import { loadConfig, loadState } from "../src/state.mjs";
 
 // HOME isolation: redirect all default state dir lookups to a temp directory
 let _tmpHome;
+let _origHome;
 test.before(() => {
   _tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-test-home-"));
+  _origHome = process.env.HOME;
   process.env.CLAWSUB_HOME = _tmpHome;
+  process.env.HOME = _tmpHome;
 });
 test.after(() => {
   delete process.env.CLAWSUB_HOME;
+  if (_origHome !== undefined) process.env.HOME = _origHome;
+  else delete process.env.HOME;
   fs.rmSync(_tmpHome, { recursive: true, force: true });
 });
 
@@ -241,6 +246,7 @@ test("failover:false stop returns the failing entry's error (not generic chain-e
   assert.equal(result.ok, false);
   assert.equal(result.stoppedByFailover, true);
   assert.ok(!result.output?.includes("All configured subscription CLIs"), "should not show generic chain-exhausted message");
+  assert.ok(result.output?.includes("auth required"), `output should contain runner's error, got: ${result.output}`);
 });
 
 test("failover:false stop on heartbeat does not return ok:true with NO_REPLY", () => {
@@ -340,4 +346,86 @@ test("config from loadConfig (with chainEntries) is handled correctly by routePr
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("failover:false stop on quota error returns actual quota message", () => {
+  const quotaMsg = "You've hit your 5-hour limit. Resets at 10:00pm.";
+  const result = routePrompt("hello", {
+    now: new Date("2025-01-01T12:00:00Z"),
+    config: baseConfig([
+      { provider: "claude", optional: false, failover: false },
+      { provider: "codex", optional: false },
+    ]),
+    state: { providers: {} },
+    batonStore: {},
+    runner: () => ({ exitCode: 1, stdout: "", stderr: quotaMsg, latencyMs: 5, error: null }),
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.stoppedByFailover, true);
+  assert.equal(result.attempts[0].status, "quota_exhausted");
+  assert.ok(result.output?.includes(quotaMsg), `output should contain quota message, got: ${result.output}`);
+  assert.ok(result.output?.includes("Cooldown until:"), `output should include cooldown, got: ${result.output}`);
+});
+
+test("failover:false stop on auth error returns auth message and remediation", () => {
+  const authMsg = "OAuth token refresh failed";
+  const result = routePrompt("hello", {
+    now: new Date("2025-01-01T12:00:00Z"),
+    config: baseConfig([
+      { provider: "claude", optional: false, failover: false },
+      { provider: "codex", optional: false },
+    ]),
+    state: { providers: {} },
+    batonStore: {},
+    runner: () => ({ exitCode: 1, stdout: "", stderr: authMsg, latencyMs: 5, error: null }),
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.stoppedByFailover, true);
+  assert.equal(result.attempts[0].status, "auth_expired");
+  assert.ok(result.output?.includes(authMsg), `output should contain auth message, got: ${result.output}`);
+  assert.ok(result.output?.includes("Fix:"), `output should include remediation, got: ${result.output}`);
+});
+
+test("onlyProvider uses configured model, args and failover from matching entry", () => {
+  const captured = [];
+  const capturingRunner = (spec) => {
+    captured.push(spec);
+    return okRunner();
+  };
+
+  const result = routePrompt("hello", {
+    config: {
+      ...baseConfig([{ provider: "claude", model: "opus", optional: false, failover: false }]),
+    },
+    state: { providers: {} },
+    batonStore: {},
+    runner: capturingRunner,
+    onlyProvider: "claude",
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(captured.length, 1);
+  const idx = captured[0].args.indexOf("--model");
+  assert.ok(idx >= 0, `--model not in args: ${JSON.stringify(captured[0].args)}`);
+  assert.equal(captured[0].args[idx + 1], "opus");
+});
+
+test("onlyProvider respects per-entry cooldown keyed by provider:model", () => {
+  const now = new Date("2025-01-01T12:00:00Z");
+  const cooldownUntil = new Date(now.getTime() + 60 * 60_000).toISOString();
+
+  const result = routePrompt("hello", {
+    now,
+    config: baseConfig([{ provider: "claude", model: "opus", optional: false }]),
+    state: { providers: { "claude:opus": { status: "cooldown", cooldownUntil } } },
+    batonStore: {},
+    runner: okRunner,
+    onlyProvider: "claude:opus",
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.attempts[0].status, "skipped_cooldown");
+  assert.equal(result.attempts[0].key, "claude:opus");
 });

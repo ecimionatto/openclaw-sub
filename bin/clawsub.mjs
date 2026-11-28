@@ -448,17 +448,24 @@ function cmdDoctor(flags) {
   const optionalNotInstalled = new Set(
     report.providers.filter((p) => optionalProviderIds.has(p.id) && !p.installed).map((p) => p.id)
   );
-  const isOptionalMissingIssue = (issue) =>
-    [...optionalNotInstalled].some((id) => {
+  // If every provider in the chain is optional and not installed, the "no authenticated CLIs" aggregate
+  // issue is also optional-only — downgrade it alongside the per-provider missing messages.
+  const allProvidersOptionalAndMissing =
+    report.providers.length > 0 && report.providers.every((p) => optionalNotInstalled.has(p.id));
+  const isOptionalMissingIssue = (issue) => {
+    if (allProvidersOptionalAndMissing && issue.includes("No authenticated subscription CLIs found")) return true;
+    return [...optionalNotInstalled].some((id) => {
       const name = PROVIDERS[id]?.name;
       return name && issue.includes(name);
     });
+  };
   const requiredIssues = report.issues.filter((issue) => !isOptionalMissingIssue(issue));
   const optionalInfos = report.issues.filter(isOptionalMissingIssue);
 
   if (flags.json) {
-    console.log(JSON.stringify(report, null, 2));
-    process.exit(requiredIssues.length === 0 && report.ok ? 0 : 1);
+    const ok = requiredIssues.length === 0;
+    console.log(JSON.stringify({ ...report, ok, issues: requiredIssues }, null, 2));
+    process.exit(ok ? 0 : 1);
   }
 
   console.log(`🩺 clawsub doctor (v${CLAWSUB_VERSION})\n`);
@@ -502,10 +509,9 @@ function cmdDoctor(flags) {
     }
   }
 
-  const hasRequiredIssues = requiredIssues.length > 0;
-  if (!hasRequiredIssues && report.ok) {
+  if (requiredIssues.length === 0) {
     console.log("\n✅ All checks passed!");
-  } else if (hasRequiredIssues) {
+  } else {
     process.exitCode = 1;
   }
 }
