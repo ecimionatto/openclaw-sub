@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { PROVIDERS, detectBinary, inspectProvider } from "./providers.mjs";
 import { getDefaultStateDir, getProviderCooldown, loadConfig, loadState } from "./state.mjs";
+import { CLAWSUB_BACKUP_SUFFIX } from "./uninstall.mjs";
 
 /**
  * Generates an OpenClaw-compatible CLI runner configuration and wrapper script
@@ -183,7 +184,8 @@ export function writeOpenClawJson(homeDir) {
     };
   }
 
-  const backupPath = path.join(ocDir, `openclaw.json.bak.${Date.now()}`);
+  const ts = new Date().toISOString().replace(/[:.]/g, "-");
+  const backupPath = path.join(ocDir, `openclaw.json${CLAWSUB_BACKUP_SUFFIX}${ts}`);
   fs.copyFileSync(jsonPath, backupPath, fs.constants.COPYFILE_EXCL);
 
   // Resolve symlink so the rename updates the real target, preserving the link

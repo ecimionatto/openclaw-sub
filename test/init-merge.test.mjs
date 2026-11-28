@@ -90,7 +90,7 @@ test("writeOpenClawJson: backup filename contains timestamp and is in .openclaw 
 
   const result = writeOpenClawJson(homeDir);
   assert.ok(result.backupPath.startsWith(path.join(homeDir, ".openclaw")), "backup in .openclaw dir");
-  assert.match(result.backupPath, /openclaw\.json\.bak\.\d+/, "backup has timestamp suffix");
+  assert.match(result.backupPath, /openclaw\.json\.clawsub-backup-/, "backup has clawsub-backup suffix");
 });
 
 test("writeOpenClawJson: backup preserves source file mode (0600)", () => {
@@ -207,14 +207,14 @@ test("cmdInit: running init twice with pre-seeded openclaw.json preserves user k
   assert.equal(written1.plugins.entries.anthropic.config.otherKey, "preserve", "user provider config key preserved");
 
   const ocDir = path.join(homeDir, ".openclaw");
-  const backupsAfterFirst = fs.readdirSync(ocDir).filter((f) => f.includes(".bak."));
+  const backupsAfterFirst = fs.readdirSync(ocDir).filter((f) => f.includes(".clawsub-backup-"));
   assert.equal(backupsAfterFirst.length, 1, "exactly one backup after first init");
 
   const contentsAfterFirst = fs.readFileSync(jsonPath, "utf8");
 
   execFileSync(process.execPath, [clawsubBin, "init", "--chain", "claude"], { env, stdio: "pipe" });
 
-  const backupsAfterSecond = fs.readdirSync(ocDir).filter((f) => f.includes(".bak."));
+  const backupsAfterSecond = fs.readdirSync(ocDir).filter((f) => f.includes(".clawsub-backup-"));
   assert.equal(backupsAfterSecond.length, 1, "no new backup on second init (no-op)");
 
   const contentsAfterSecond = fs.readFileSync(jsonPath, "utf8");

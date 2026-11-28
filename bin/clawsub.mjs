@@ -29,6 +29,7 @@ import { installSystemdService } from "../src/ubuntu-systemd.mjs";
 import { evalMetrics } from "../src/eval/metrics.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
 import { loopInit } from "../src/loop.mjs";
+import { uninstall } from "../src/uninstall.mjs";
 
 function printHelp() {
   console.log(`🦞 clawsub (openclaw-sub v${CLAWSUB_VERSION})
@@ -50,6 +51,7 @@ Usage:
   clawsub run [--session <key>] <prompt>
   clawsub exec <provider> [--session <key>] [--] <prompt>
   clawsub test [--chain claude,codex,agy]
+  clawsub uninstall [--dry-run]
   clawsub reset [provider]
   clawsub help
 
@@ -572,6 +574,28 @@ function cmdTest(flags) {
   }
 }
 
+function cmdUninstall(flags) {
+  const dryRun = Boolean(flags["dry-run"]);
+  if (dryRun) console.log("🦞 clawsub uninstall (dry-run)\n");
+  else console.log("🦞 clawsub uninstall\n");
+
+  const result = uninstall({ dryRun });
+
+  for (const r of result.restored) {
+    console.log(`  ${dryRun ? "(would restore)" : "✓ restored"} ${r.from} → ${r.to}`);
+  }
+  for (const f of result.removed) {
+    console.log(`  ${dryRun ? "(would remove)" : "✓ removed"} ${f}`);
+  }
+  if (result.noBackupMessage) {
+    console.log(`  ⚠️  ${result.noBackupMessage}`);
+  }
+  if (result.restored.length === 0 && result.removed.length === 0 && !result.noBackupMessage) {
+    console.log("  Nothing to remove.");
+  }
+  if (!dryRun) console.log("\nDone. clawsub artifacts removed.");
+}
+
 function cmdReset(targetProvider) {
   const stateDir = getDefaultStateDir();
   const state = loadState(stateDir);
@@ -754,6 +778,11 @@ function main() {
 
   if (subcmd === "test") {
     cmdTest(flags);
+    return;
+  }
+
+  if (subcmd === "uninstall") {
+    cmdUninstall(flags);
     return;
   }
 
