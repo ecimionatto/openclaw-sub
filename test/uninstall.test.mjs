@@ -49,7 +49,7 @@ test("uninstall --dry-run reports restored/removed without changing filesystem",
       '{"original":true}'
     );
 
-    const result = uninstall({ stateDir: dir, homeDir: dir, dryRun: true });
+    const result = uninstall({ stateDir: dir, homeDir: dir, workspace: dir, dryRun: true });
     assert.equal(result.dryRun, true);
     assert.equal(result.restored.length, 1);
     assert.ok(!fs.existsSync(path.join(dir, "openclaw.json")), "openclaw.json not written in dry-run");
@@ -66,7 +66,7 @@ test("uninstall restores oldest backup to openclaw.json", () => {
     fs.writeFileSync(path.join(dir, `openclaw.json${CLAWSUB_BACKUP_SUFFIX}2026-01-01`), originalContent);
     fs.writeFileSync(path.join(dir, `openclaw.json${CLAWSUB_BACKUP_SUFFIX}2026-02-01`), '{"newer":true}');
 
-    uninstall({ stateDir: dir, homeDir: dir });
+    uninstall({ stateDir: dir, homeDir: dir, workspace: dir });
 
     const restored = JSON.parse(fs.readFileSync(path.join(dir, "openclaw.json"), "utf8"));
     assert.deepEqual(restored, { original: true });
@@ -86,7 +86,7 @@ test("uninstall removes all clawsub-owned files", () => {
     fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
     fs.writeFileSync(path.join(dir, "bin", "clawsub-router"), "#!/bin/bash");
 
-    uninstall({ stateDir: dir, homeDir: dir });
+    uninstall({ stateDir: dir, homeDir: dir, workspace: dir });
 
     assert.ok(!fs.existsSync(path.join(dir, "clawsub.json")));
     assert.ok(!fs.existsSync(path.join(dir, "clawsub-state.json")));
@@ -126,7 +126,7 @@ test("uninstall removes global skill dir under homeDir", () => {
     fs.mkdirSync(globalSkillDir, { recursive: true });
     fs.writeFileSync(path.join(globalSkillDir, "SKILL.md"), "# skill");
 
-    uninstall({ stateDir: path.join(dir, ".openclaw"), homeDir: dir });
+    uninstall({ stateDir: path.join(dir, ".openclaw"), homeDir: dir, workspace: dir });
 
     assert.ok(!fs.existsSync(globalSkillDir));
   } finally {
@@ -137,8 +137,8 @@ test("uninstall removes global skill dir under homeDir", () => {
 test("uninstall is idempotent when run twice on empty stateDir", () => {
   const dir = tmpDir();
   try {
-    uninstall({ stateDir: dir, homeDir: dir });
-    assert.doesNotThrow(() => uninstall({ stateDir: dir, homeDir: dir }));
+    uninstall({ stateDir: dir, homeDir: dir, workspace: dir });
+    assert.doesNotThrow(() => uninstall({ stateDir: dir, homeDir: dir, workspace: dir }));
   } finally {
     fs.rmSync(dir, { recursive: true });
   }
@@ -150,7 +150,7 @@ test("uninstall does not touch openclaw.json when no backup exists", () => {
     const oc = { original: true, notClawsub: "value" };
     fs.writeFileSync(path.join(dir, "openclaw.json"), JSON.stringify(oc));
 
-    uninstall({ stateDir: dir, homeDir: dir });
+    uninstall({ stateDir: dir, homeDir: dir, workspace: dir });
 
     const content = JSON.parse(fs.readFileSync(path.join(dir, "openclaw.json"), "utf8"));
     assert.deepEqual(content, oc);
@@ -167,7 +167,7 @@ test("uninstall removes backup files after restoring", () => {
       '{"original":true}'
     );
 
-    uninstall({ stateDir: dir, homeDir: dir });
+    uninstall({ stateDir: dir, homeDir: dir, workspace: dir });
 
     const remaining = fs.readdirSync(dir).filter((f) =>
       f.startsWith(`openclaw.json${CLAWSUB_BACKUP_SUFFIX}`)
