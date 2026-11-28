@@ -215,6 +215,55 @@ export function getProviderCooldown(state, providerId, now = new Date()) {
 }
 
 /**
+ * Returns a compact single-line status string for use in status bars and pre-flight hooks.
+ * Format: active=X · cooling=Y(42m),Z(1h5m) · ready=A,B · auth_expired=C
+ *
+ * @param {object} state
+ * @param {object} config  — expects config.chainEntries (normalized) or config.chain (string[])
+ * @param {{ now?: Date }} [opts]
+ * @returns {string}
+ */
+export function formatShortStatus(state, config, { now = new Date() } = {}) {
+  const entries = config.chainEntries || (config.chain || []).map((p) => ({ provider: p, key: p }));
+  const lastActive = state.lastActiveProvider || null;
+
+  const cooling = [];
+  const ready = [];
+  const authExpired = [];
+
+  for (const entry of entries) {
+    const key = typeof entry === "string" ? entry : (entry.key || entry.provider);
+    const pState = state.providers?.[key] || {};
+    const cd = getProviderCooldown(state, key, now);
+
+    if (pState.status === "auth_expired") {
+      authExpired.push(key);
+    } else if (cd.coolingDown) {
+      const mins = cd.remainingMinutes;
+      const fmt = mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60}m` : `${mins}m`;
+      cooling.push(`${key}(${fmt})`);
+    } else {
+      ready.push(key);
+    }
+  }
+
+  const segments = [];
+
+  const activeKey = (lastActive && ready.includes(lastActive)) ? lastActive : (ready[0] || null);
+  if (activeKey) {
+    segments.push(`active=${activeKey}`);
+    if (cooling.length > 0) segments.push(`cooling=${cooling.join(",")}`);
+    segments.push(`ready=${ready.join(",")}`);
+  } else {
+    if (cooling.length > 0) segments.push(`cooling=${cooling.join(",")}`);
+  }
+
+  if (authExpired.length > 0) segments.push(`auth_expired=${authExpired.join(",")}`);
+
+  return segments.join(" · ") || "no_providers";
+}
+
+/**
  * Checks whether `now` falls inside any "HH:MM-HH:MM" local time window.
  * Supports overnight spans like "23:00-08:00".
  *

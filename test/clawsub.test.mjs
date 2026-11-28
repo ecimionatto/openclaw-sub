@@ -11,6 +11,7 @@ import {
   computeCooldownUntil,
   computeSavings,
   findActiveTimeWindow,
+  formatShortStatus,
   generateOpenClawIntegration,
   getInstalledVersions,
   getProviderCooldown,
@@ -2085,6 +2086,187 @@ test("cmdDoctor: mixed required+optional chain exits 1 when required CLI missing
       mixedIssuesSection.includes("claude") && mixedIssuesSection.includes("is not installed"),
       `Issues section must contain the missing-CLI message for 'claude'; stdout: ${textResult.stdout}`
     );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("formatShortStatus: all providers ready, lastActive is first", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const config = { chain: ["claude", "codex", "agy"] };
+  const state = { lastActiveProvider: "claude", providers: {} };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=claude · ready=claude,codex,agy");
+});
+
+test("formatShortStatus: lastActive prefers the named ready provider", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const config = { chain: ["claude", "codex", "agy"] };
+  const state = { lastActiveProvider: "agy", providers: {} };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=agy · ready=claude,codex,agy");
+});
+
+test("formatShortStatus: partial cooldown shows cooling with minutes and remaining ready", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const cooldownUntil = new Date(now.getTime() + 42 * 60_000).toISOString();
+  const config = { chain: ["claude", "codex", "agy"] };
+  const state = {
+    lastActiveProvider: "codex",
+    providers: { claude: { cooldownUntil } },
+  };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=codex · cooling=claude(42m) · ready=codex,agy");
+});
+
+test("formatShortStatus: cooldown over 60 minutes formats as XhYm", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const cooldownUntil = new Date(now.getTime() + 65 * 60_000).toISOString();
+  const config = { chain: ["claude", "codex"] };
+  const state = {
+    lastActiveProvider: "codex",
+    providers: { claude: { cooldownUntil } },
+  };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=codex · cooling=claude(1h5m) · ready=codex");
+});
+
+test("formatShortStatus: auth_expired provider appears in auth_expired segment", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const config = { chain: ["claude", "codex", "agy"] };
+  const state = {
+    lastActiveProvider: "codex",
+    providers: { claude: { status: "auth_expired" } },
+  };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=codex · ready=codex,agy · auth_expired=claude");
+});
+
+test("formatShortStatus: all cooling shows only cooling segment", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const until1 = new Date(now.getTime() + 20 * 60_000).toISOString();
+  const until2 = new Date(now.getTime() + 90 * 60_000).toISOString();
+  const config = { chain: ["claude", "codex"] };
+  const state = {
+    lastActiveProvider: "claude",
+    providers: {
+      claude: { cooldownUntil: until1 },
+      codex: { cooldownUntil: until2 },
+    },
+  };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "cooling=claude(20m),codex(1h30m)");
+});
+
+test("formatShortStatus: works with chainEntries (normalized config)", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const config = {
+    chainEntries: [
+      { provider: "claude", key: "claude" },
+      { provider: "codex", key: "codex" },
+    ],
+  };
+  const state = { lastActiveProvider: null, providers: {} };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=claude · ready=claude,codex");
+});
+
+test("formatShortStatus: key distinct from provider uses key as label", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const cooldownUntil = new Date(now.getTime() + 30 * 60_000).toISOString();
+  const config = {
+    chainEntries: [
+      { provider: "claude", key: "ai" },
+      { provider: "codex", key: "cx" },
+      { provider: "agy", key: "ag" },
+    ],
+  };
+  // State is keyed by entry.key (as the router writes it), not by entry.provider
+  const state = {
+    lastActiveProvider: "cx",
+    providers: { ai: { cooldownUntil } },
+  };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=cx · cooling=ai(30m) · ready=cx,ag");
+});
+
+test("formatShortStatus: two entries sharing a provider are keyed independently", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const cooldownUntil = new Date(now.getTime() + 45 * 60_000).toISOString();
+  const config = {
+    chainEntries: [
+      { provider: "claude", key: "claude:opus" },
+      { provider: "claude", key: "claude:sonnet" },
+    ],
+  };
+  // Router writes state keyed by entry.key; only opus is cooling
+  const state = {
+    lastActiveProvider: "claude:sonnet",
+    providers: {
+      "claude:opus": { cooldownUntil },
+      "claude:sonnet": {},
+    },
+  };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=claude:sonnet · cooling=claude:opus(45m) · ready=claude:sonnet");
+});
+
+test("formatShortStatus: single ready provider still emits ready segment", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const config = { chain: ["claude"] };
+  const state = { lastActiveProvider: "claude", providers: {} };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=claude · ready=claude");
+});
+
+test("clawsub status --short emits single-line output with cooling provider", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-short-"));
+  try {
+    const cooldownUntil = new Date(Date.now() + 65 * 60_000).toISOString();
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["claude", "codex"] })
+    );
+    // State keyed by entry.key (== provider when chain is a plain string array)
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub-state.json"),
+      JSON.stringify({ providers: { claude: { cooldownUntil } }, lastActiveProvider: "codex" })
+    );
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "status", "--short"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, `exit code must be 0; stderr: ${result.stderr}`);
+    const lines = result.stdout.trim().split("\n");
+    assert.equal(lines.length, 1, `--short must emit exactly one line; stdout: ${result.stdout}`);
+    assert.equal(lines[0], "active=codex · cooling=claude(1h5m) · ready=codex");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("clawsub status --short --json emits JSON with short field containing cooling provider", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-shortjson-"));
+  try {
+    const cooldownUntil = new Date(Date.now() + 65 * 60_000).toISOString();
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["claude", "codex"] })
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub-state.json"),
+      JSON.stringify({ providers: { claude: { cooldownUntil } }, lastActiveProvider: "codex" })
+    );
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "status", "--short", "--json"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, `exit code must be 0; stderr: ${result.stderr}`);
+    const parsed = JSON.parse(result.stdout);
+    assert.equal(typeof parsed.short, "string", `JSON must have string 'short' field; output: ${result.stdout}`);
+    assert.equal(parsed.short, "active=codex · cooling=claude(1h5m) · ready=codex");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -10,6 +10,7 @@ import { PROVIDERS, detectBinary, inspectProvider } from "../src/providers.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import {
+  formatShortStatus,
   getDefaultStateDir,
   getProviderCooldown,
   loadConfig,
@@ -42,7 +43,7 @@ Usage:
   clawsub install-systemd [--enable] [--migrate] [--dry-run]
   clawsub install-skill [--workspace <path>] [--global]
   clawsub version [--json]
-  clawsub status [--json]
+  clawsub status [--short] [--json]
   clawsub baton [--session <key>] [--clear] [--json]
   clawsub doctor [--json]
   clawsub savings [--json]
@@ -410,6 +411,16 @@ function cmdStatus(flags) {
       lastLatencyMs: pState.lastLatencyMs ?? null,
     };
   });
+
+  if (flags.short && flags.json) {
+    console.log(JSON.stringify({ short: formatShortStatus(state, config, { now }) }));
+    return;
+  }
+
+  if (flags.short) {
+    console.log(formatShortStatus(state, config, { now }));
+    return;
+  }
 
   if (flags.json) {
     console.log(
