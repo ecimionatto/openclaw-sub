@@ -12,7 +12,7 @@ case "$1" in
         exit 1
         ;;
       weekly_limit)
-        printf 'You'\''ve hit your 5-hour limit \xc2\xb7 resets 3:20pm (America/New_York)\n' >&2
+        printf 'You'\''ve hit your weekly limit \xc2\xb7 resets Mon 3:20am (America/New_York)\n' >&2
         exit 1
         ;;
       success)

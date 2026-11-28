@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Scenario 4: claude auth expired -> auth_expired status + login hint; claude invoked once across 2 runs
-# KNOWN_BLOCKER=CS-31 (router does not yet persist auth_expired state to block re-invocation across runs)
+# Scenario 4: claude auth expired -> auth_expired status persisted; login hint surfaced
+# KNOWN_BLOCKER=CS-31 (router does not yet surface a login hint when auth_expired falls through to a healthy fallback)
 export KNOWN_BLOCKER=CS-31
 set -euo pipefail
 pass() { echo "  PASS: $1"; }
 fail() { echo "  FAIL: $1"; exit 1; }
+# expect_fail: marks the specific blocked assertion; exits 42 so run-all.sh distinguishes it from setup failures
+expect_fail() { echo "  BLOCKED_ASSERTION: $1"; exit 42; }
 
 SCENARIO_HOME="$WORK/s04"
 mkdir -p "$SCENARIO_HOME"
@@ -15,6 +17,7 @@ export STUB_CLAUDE_MODE=auth_expired
 export STUB_CODEX_MODE=success
 
 "$CLAWSUB" init --chain claude,codex 2>&1
+> "$STUB_LOG"  # truncate after init; count only prompt invocations from here
 
 # Run 1: claude auth expires, codex succeeds
 OUT1=$("$CLAWSUB" run "hello scenario 4a" 2>&1) || fail "run 1 exited non-zero: $OUT1"
@@ -30,13 +33,15 @@ node -e "
   || fail "claude status not auth_expired in state"
 
 # Run 2: claude must NOT be re-invoked (stays in auth_expired)
-> "$STUB_LOG"
 OUT2=$("$CLAWSUB" run "hello scenario 4b" 2>&1) || true
-grep -q "^claude " "$STUB_LOG" \
-  && fail "claude re-invoked on run 2 (should stay auth_expired)" \
-  || pass "claude NOT re-invoked on run 2 (auth_expired persisted)"
 
-# Output must contain login hint
-echo "$OUT1$OUT2" | grep -qiE "login|auth|credential" \
-  && pass "output contains login hint" \
-  || fail "output lacks login hint"
+# Assert claude invoked exactly once across both runs
+CLAUDE_COUNT=$(grep -c "^claude " "$STUB_LOG" 2>/dev/null || echo 0)
+[ "$CLAUDE_COUNT" -eq 1 ] \
+  && pass "claude invoked exactly once across both runs" \
+  || fail "claude invocation count: $CLAUDE_COUNT (expected 1)"
+
+# Blocked assertion: router does not yet surface an actionable login hint when a fallback succeeds
+echo "$OUT1$OUT2" | grep -qiE "openclaw models auth login|claude login" \
+  && pass "output contains actionable login hint" \
+  || expect_fail "output lacks actionable login hint (e.g. 'openclaw models auth login --provider claude') — CS-31 not implemented"

@@ -14,27 +14,24 @@ export STUB_CODEX_MODE=quota
 export STUB_AGY_MODE=quota
 
 "$CLAWSUB" init --chain claude,codex,agy 2>&1
+> "$STUB_LOG"  # truncate after init to exclude --version health-check lines
 
 OUT=$("$CLAWSUB" run "hello scenario 3" 2>&1) && fail "run should have exited non-zero" || true
 
-# Each CLI must have been invoked exactly once (exclude --version health-check calls)
-_all_claude=$(grep -c "^claude " "$STUB_LOG" 2>/dev/null || true)
-_ver_claude=$(grep -c "^claude --version" "$STUB_LOG" 2>/dev/null || true)
-CLAUDE_COUNT=$(( ${_all_claude:-0} - ${_ver_claude:-0} ))
-_all_codex=$(grep -c "^codex " "$STUB_LOG" 2>/dev/null || true)
-_ver_codex=$(grep -c "^codex --version" "$STUB_LOG" 2>/dev/null || true)
-CODEX_COUNT=$(( ${_all_codex:-0} - ${_ver_codex:-0} ))
-_all_agy=$(grep -c "^agy " "$STUB_LOG" 2>/dev/null || true)
-_ver_agy=$(grep -c "^agy --version" "$STUB_LOG" 2>/dev/null || true)
-AGY_COUNT=$(( ${_all_agy:-0} - ${_ver_agy:-0} ))
+# Each CLI must have been invoked exactly once (log truncated after init; no --version noise)
+CLAUDE_COUNT=$(grep -c "^claude " "$STUB_LOG" 2>/dev/null || true)
+CODEX_COUNT=$(grep -c "^codex " "$STUB_LOG" 2>/dev/null || true)
+AGY_COUNT=$(grep -c "^agy " "$STUB_LOG" 2>/dev/null || true)
 [ "$CLAUDE_COUNT" -eq 1 ] && pass "claude invoked exactly once" || fail "claude count: $CLAUDE_COUNT"
 [ "$CODEX_COUNT" -eq 1 ] && pass "codex invoked exactly once" || fail "codex count: $CODEX_COUNT"
 [ "$AGY_COUNT" -eq 1 ] && pass "agy invoked exactly once" || fail "agy count: $AGY_COUNT"
 
-# Assert output contains a friendly exhausted message with reset ETA
-echo "$OUT" | grep -qiE "exhausted|all providers|no provider|quota" \
-  && pass "output contains quota-exhausted signal" \
-  || fail "output lacks exhausted-all message: $OUT"
-echo "$OUT" | grep -qiE "reset|retry|cool" \
-  && pass "output contains reset/retry hint" \
-  || fail "output lacks reset ETA: $OUT"
+# Assert output names the all-exhausted condition specifically
+echo "$OUT" | grep -qiE "All configured subscription CLIs|all.*quota cooldown|no provider" \
+  && pass "output contains all-exhausted message" \
+  || fail "output lacks all-exhausted message: $OUT"
+
+# Assert output contains a reset ETA (router emits "Earliest reset: <id> at <ISO timestamp>")
+echo "$OUT" | grep -q "Earliest reset:" \
+  && pass "output contains Earliest reset ETA" \
+  || fail "output lacks Earliest reset ETA: $OUT"

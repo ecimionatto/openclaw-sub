@@ -8,7 +8,7 @@ case "$1" in
   *)
     case "${STUB_CODEX_MODE:-success}" in
       quota)
-        echo "usage_limit_reached" >&2
+        echo "usage_limit_reached. Try again at 3:45 PM" >&2
         exit 1
         ;;
       *)

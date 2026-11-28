@@ -54,6 +54,25 @@ export function isAuthError(output) {
   return AUTH_PATTERNS.some((re) => re.test(output));
 }
 
+function _tzOffsetMinutes(tzName, refDate) {
+  const toMins = (parts) => {
+    const h = parseInt(parts.find((p) => p.type === "hour").value, 10);
+    const m = parseInt(parts.find((p) => p.type === "minute").value, 10);
+    return h * 60 + m;
+  };
+  try {
+    const opts = { hour: "2-digit", minute: "2-digit", hour12: false };
+    const utcMins = toMins(new Intl.DateTimeFormat("en", { ...opts, timeZone: "UTC" }).formatToParts(refDate));
+    const tzMins = toMins(new Intl.DateTimeFormat("en", { ...opts, timeZone: tzName }).formatToParts(refDate));
+    const diff = utcMins - tzMins;
+    if (diff < -12 * 60) return diff + 24 * 60;
+    if (diff > 12 * 60) return diff - 24 * 60;
+    return diff;
+  } catch {
+    return 0;
+  }
+}
+
 /**
  * Parses a human-readable reset timestamp from a CLI quota message.
  * Supports:
@@ -167,6 +186,19 @@ export function parseResetTime(output, now = new Date()) {
     let hour = Number.parseInt(timeMatch[1], 10) % 12;
     if (timeMatch[3].toLowerCase() === "pm") hour += 12;
     const minute = Number.parseInt(timeMatch[2] || "0", 10);
+
+    const tzName = output.match(/\(([A-Za-z_]+\/[A-Za-z_]+)\)/)?.[1];
+    if (tzName) {
+      const offsetMins = _tzOffsetMinutes(tzName, now);
+      const utcMinutes = hour * 60 + minute + offsetMins;
+      const base = new Date(now);
+      base.setUTCHours(0, 0, 0, 0);
+      const candidate = new Date(base.getTime() + utcMinutes * 60_000);
+      if (candidate > now) return candidate;
+      const diffMs = now.getTime() - candidate.getTime();
+      if (diffMs < 10 * 60_000) return new Date(now.getTime() + 60_000);
+      return new Date(candidate.getTime() + 24 * 3600_000);
+    }
 
     const candidate = new Date(now);
     candidate.setHours(hour, minute, 0, 0);

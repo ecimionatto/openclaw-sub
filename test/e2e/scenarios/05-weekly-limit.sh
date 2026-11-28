@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Scenario 5: weekly limit message -> state cooldownUntil matches parsed reset time
+# Scenario 5: weekly limit message -> state cooldownUntil is in future and far enough for a weekly reset
 set -euo pipefail
 pass() { echo "  PASS: $1"; }
 fail() { echo "  FAIL: $1"; exit 1; }
@@ -25,9 +25,16 @@ node -e "
   if (!s) { console.error('no claude state'); process.exit(1); }
   if (s.status !== 'cooldown') { console.error('status: ' + s.status); process.exit(1); }
   if (!s.cooldownUntil) { console.error('no cooldownUntil'); process.exit(1); }
-  // Must be future time (3:20pm ET)
   const until = new Date(s.cooldownUntil);
+  const now = new Date();
   if (isNaN(until.getTime())) { console.error('invalid cooldownUntil: ' + s.cooldownUntil); process.exit(1); }
-  console.log('cooldownUntil:', s.cooldownUntil);
-" && pass "state has cooldown with valid cooldownUntil (timezone parsed)" \
-  || fail "state missing or invalid cooldown/cooldownUntil"
+  if (until <= now) { console.error('cooldownUntil not in future: ' + s.cooldownUntil); process.exit(1); }
+  const mins = (until - now) / 60000;
+  // Weekly reset must be > 12 hours away; a 60-min or 5-hour fallback would fail this check
+  if (mins < 720) {
+    console.error('cooldownUntil too soon (' + Math.round(mins) + ' min), expected weekly reset (days away): ' + s.cooldownUntil);
+    process.exit(1);
+  }
+  console.log('cooldownUntil:', s.cooldownUntil, '(' + Math.round(mins) + ' min from now)');
+" && pass "cooldownUntil set to weekly reset (> 12 hours away, not a 5-hour fallback)" \
+  || fail "cooldownUntil missing, invalid, in past, or not a true weekly reset"

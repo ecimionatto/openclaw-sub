@@ -13,6 +13,7 @@ export STUB_CLAUDE_MODE=quota
 unset STUB_CODEX_MODE STUB_AGY_MODE
 
 "$CLAWSUB" init --chain claude,codex,agy 2>&1
+> "$STUB_LOG"  # truncate after init to exclude --version health-check lines
 
 OUT=$("$CLAWSUB" run "hello scenario 1" 2>&1) || fail "run exited non-zero (all exhausted?): $OUT"
 echo "$OUT" | grep -qF "stub-codex-response: ok" \
@@ -21,4 +22,10 @@ echo "$OUT" | grep -qF "stub-codex-response: ok" \
 
 grep -q "^claude " "$STUB_LOG" && pass "claude was invoked" || fail "claude not in STUB_LOG"
 grep -q "^codex " "$STUB_LOG" && pass "codex was invoked" || fail "codex not in STUB_LOG"
-grep -qv "^agy " "$STUB_LOG" 2>/dev/null && pass "agy was NOT invoked" || true
+
+# Fail if agy was invoked with any prompt (log was truncated after init, so no --version noise)
+if grep -q "^agy " "$STUB_LOG" 2>/dev/null; then
+  fail "agy was unexpectedly invoked"
+else
+  pass "agy was NOT invoked"
+fi

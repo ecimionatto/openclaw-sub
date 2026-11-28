@@ -45,9 +45,9 @@ run_scenario() {
   echo ""
   echo "==> Scenario: $name"
 
-  # Extract KNOWN_BLOCKER from the script without executing it
+  # Only match lines that start with `export KNOWN_BLOCKER=` (not comments)
   local blocker
-  blocker=$(grep -m1 'KNOWN_BLOCKER=' "$script" | sed 's/.*KNOWN_BLOCKER=\([A-Z0-9-]*\).*/\1/' || true)
+  blocker=$(grep -m1 '^export KNOWN_BLOCKER=' "$script" | sed 's/^export KNOWN_BLOCKER=\([A-Z0-9-]*\).*/\1/' || true)
 
   local tmpout
   tmpout=$(mktemp)
@@ -65,9 +65,12 @@ run_scenario() {
     if [ "$exit_ok" -eq 0 ]; then
       echo "  ERROR: Blocked scenario ($blocker) unexpectedly passed — the feature may be implemented; remove KNOWN_BLOCKER."
       UNEXPECTED_PASS=$((UNEXPECTED_PASS + 1))
-    else
-      echo "  BLOCKED ($blocker): expected failure confirmed"
+    elif [ "$exit_ok" -eq 42 ]; then
+      echo "  BLOCKED ($blocker): blocked assertion confirmed"
       BLOCKED_COUNT=$((BLOCKED_COUNT + 1))
+    else
+      echo "  FAIL: Scenario $name failed before the blocked assertion (exit $exit_ok) — fix setup or earlier assertions"
+      FAIL_COUNT=$((FAIL_COUNT + 1))
     fi
   else
     if [ "$exit_ok" -eq 0 ]; then
