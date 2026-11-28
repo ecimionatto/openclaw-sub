@@ -1965,9 +1965,12 @@ test("cmdDoctor: missing optional CLI exits 0 in text mode", () => {
       path.join(tmpDir, "clawsub.json"),
       JSON.stringify({ chain: [{ provider: "ollama", optional: true }], workspace: tmpDir })
     );
+    const mockBinDir = path.join(tmpDir, "bin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\necho 'openclaw 1.0.0'\nexit 0\n", { mode: 0o755 });
     const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [binPath, "doctor"], {
-      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir },
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: `${mockBinDir}:${process.env.PATH}` },
       encoding: "utf8",
     });
     assert.equal(result.status, 0, `must exit 0 when only missing CLI is optional; stdout: ${result.stdout}`);
@@ -2004,9 +2007,12 @@ test("cmdDoctor --json: missing optional CLI exits 0 with ok:true in JSON output
       path.join(tmpDir, "clawsub.json"),
       JSON.stringify({ chain: [{ provider: "ollama", optional: true }], workspace: tmpDir })
     );
+    const mockBinDir = path.join(tmpDir, "bin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\necho 'openclaw 1.0.0'\nexit 0\n", { mode: 0o755 });
     const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [binPath, "doctor", "--json"], {
-      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir },
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: `${mockBinDir}:${process.env.PATH}` },
       encoding: "utf8",
     });
     assert.equal(result.status, 0, `must exit 0 when only missing CLI is optional; stdout: ${result.stdout}`);
