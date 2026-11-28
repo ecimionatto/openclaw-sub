@@ -427,14 +427,38 @@ function cmdStatus(flags) {
 function cmdDoctor(flags) {
   const stateDir = getDefaultStateDir();
   const config = loadConfig(stateDir);
+
+  // Treat a provider as optional only if ALL its chainEntries are optional
+  const chainEntries = config.chainEntries || [];
+  const providerEntryCount = new Map();
+  const providerOptionalCount = new Map();
+  for (const e of chainEntries) {
+    providerEntryCount.set(e.provider, (providerEntryCount.get(e.provider) || 0) + 1);
+    if (e.optional) providerOptionalCount.set(e.provider, (providerOptionalCount.get(e.provider) || 0) + 1);
+  }
   const optionalProviderIds = new Set(
-    (config.chain || []).filter((e) => typeof e === "object" && e.optional).map((e) => e.provider)
+    [...providerEntryCount.keys()].filter(
+      (id) => (providerOptionalCount.get(id) || 0) === providerEntryCount.get(id)
+    )
   );
 
   const report = runDoctor({ stateDir });
+
+  // Downgrade only the missing-binary case for optional providers
+  const optionalNotInstalled = new Set(
+    report.providers.filter((p) => optionalProviderIds.has(p.id) && !p.installed).map((p) => p.id)
+  );
+  const isOptionalMissingIssue = (issue) =>
+    [...optionalNotInstalled].some((id) => {
+      const name = PROVIDERS[id]?.name;
+      return name && issue.includes(name);
+    });
+  const requiredIssues = report.issues.filter((issue) => !isOptionalMissingIssue(issue));
+  const optionalInfos = report.issues.filter(isOptionalMissingIssue);
+
   if (flags.json) {
     console.log(JSON.stringify(report, null, 2));
-    process.exit(report.ok ? 0 : 1);
+    process.exit(requiredIssues.length === 0 && report.ok ? 0 : 1);
   }
 
   console.log(`🩺 clawsub doctor (v${CLAWSUB_VERSION})\n`);
@@ -456,12 +480,6 @@ function cmdDoctor(flags) {
       );
     }
   }
-
-  // Split issues: optional-provider issues are info, required-provider issues are errors
-  const optionalNames = [...optionalProviderIds].map((id) => PROVIDERS[id]?.name).filter(Boolean);
-  const isOptionalIssue = (issue) => optionalNames.some((name) => issue.includes(name));
-  const requiredIssues = report.issues.filter((issue) => !isOptionalIssue(issue));
-  const optionalInfos = report.issues.filter(isOptionalIssue);
 
   if (requiredIssues.length > 0) {
     console.log("\nIssues:");

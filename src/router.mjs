@@ -88,14 +88,19 @@ export function routePrompt(prompt, opts = {}) {
     }
   }
 
+  const allEntries = resolveChainEntries(config);
   const chain = opts.onlyProvider
-    ? [{ key: opts.onlyProvider, provider: opts.onlyProvider, model: undefined, optional: false, failover: undefined, args: undefined }]
-    : resolveChainEntries(config);
+    ? (() => {
+        const match = allEntries.find(e => e.provider === opts.onlyProvider || e.key === opts.onlyProvider);
+        return [match ?? { key: opts.onlyProvider, provider: opts.onlyProvider, model: undefined, optional: false, failover: undefined, args: undefined }];
+      })()
+    : allEntries;
 
   const attempts = [];
   let successResult = null;
   let stateDirty = false;
   let batonDirty = false;
+  let stoppedByFailover = false;
 
   for (const entry of chain) {
     const { key: entryKey, provider: providerId } = entry;
@@ -142,11 +147,13 @@ export function routePrompt(prompt, opts = {}) {
         : { prompt, handoffInjected: false, header: null };
 
     // 5. Build and execute the headless CLI command, forwarding entry.model and entry.args
+    // Entry-level values take precedence over provider-level options
+    const provOpts = config.providerOptions?.[providerId] || {};
     const cmdSpec = provider.buildCommand(baton.prompt, {
       workspace: config.workspace,
-      model: entry.model,
-      extraArgs: entry.args,
-      ...(config.providerOptions?.[providerId] || {}),
+      ...provOpts,
+      ...(entry.model !== undefined ? { model: entry.model } : {}),
+      ...(entry.args !== undefined ? { extraArgs: entry.args } : {}),
     });
 
     const result = runner({
@@ -178,7 +185,7 @@ export function routePrompt(prompt, opts = {}) {
         cooldownUntil: until.toISOString(),
         remediation: `openclaw models auth login --provider ${providerId} --force`,
       });
-      if (effectiveFailover === false) break;
+      if (effectiveFailover === false) { stoppedByFailover = true; break; }
       continue;
     }
 
@@ -217,7 +224,7 @@ export function routePrompt(prompt, opts = {}) {
         latencyMs: result.latencyMs,
         handoffRecorded: !heartbeat,
       });
-      if (effectiveFailover === false) break;
+      if (effectiveFailover === false) { stoppedByFailover = true; break; }
       continue;
     }
 
@@ -237,7 +244,7 @@ export function routePrompt(prompt, opts = {}) {
         exitCode: result.exitCode,
         error: combinedOutput.slice(-200),
       });
-      if (effectiveFailover === false) break;
+      if (effectiveFailover === false) { stoppedByFailover = true; break; }
       continue;
     }
 
@@ -300,7 +307,20 @@ export function routePrompt(prompt, opts = {}) {
     return successResult;
   }
 
-  // 9. All configured entries exhausted or failover stopped
+  // 9a. Chain stopped by failover:false — return the failing entry's error directly
+  if (stoppedByFailover) {
+    const last = attempts[attempts.length - 1];
+    return {
+      ok: false,
+      provider: last?.provider ?? null,
+      key: last?.key ?? null,
+      output: last?.error || `Provider ${last?.provider ?? "unknown"} failed (failover disabled)`,
+      stoppedByFailover: true,
+      attempts,
+    };
+  }
+
+  // 9b. All configured entries exhausted
   if (heartbeat && config.pauseHeartbeatsWhenAllCoolingDown !== false) {
     return {
       ok: true,
