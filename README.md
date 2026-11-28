@@ -8,7 +8,7 @@
 
 ---
 
-## The Problem: Your Agent Loses Its Mind When a Subscription Resets
+## The Problem: Your Agent Loses Its Mind When a Subscription Hits Its Limit
 
 You are running a 24/7 personal AI agent. It is halfway through a code review — three files
 edited, two decisions made — when Claude Pro hits its 5-hour usage limit. Your agent fails over
@@ -50,9 +50,11 @@ failover, and pauses heartbeats overnight. Full Ubuntu bootstrapper and advanced
 
 ## What `clawsub` Is Not
 
-- **Not a way to bypass or circumvent provider limits.** `clawsub` reads the CLI's exact reset
-  timestamp (`usage_limit_reached: resets 6:50pm`) and waits. It never retries, hammers, or
-  spoofs requests to exceed a provider's rate limit.
+- **Not a way to bypass or circumvent provider limits.** When a provider hits its subscription
+  cap, `clawsub` reads the exact reset timestamp (`usage_limit_reached: resets 6:50pm`) and
+  immediately skips that provider — routing remaining turns to your other subscriptions under
+  their own terms. It does not get around the limited provider's cap; it skips it and routes
+  elsewhere until the reset. It never retries, hammers, or spoofs requests.
 - **Not a subscription sharer.** Each CLI must be authenticated under *your own* account. Do not
   use another person's session, credentials, or OAuth token.
 - **Not a compliance guarantee.** You are responsible for staying within each provider's terms
@@ -60,6 +62,18 @@ failover, and pauses heartbeats overnight. Full Ubuntu bootstrapper and advanced
 - **Not a cost-savings exploit.** The flat-rate subscriptions are products you already pay for;
   `clawsub` just routes between them reliably. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for
   a full 30-day cost model and comparison.
+
+---
+
+## Cost & Reliability Comparison
+
+> See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for a full 30-day workload model, per-provider cost breakdown, failure recovery timelines, and copy-pasteable reproduction commands.
+
+| Setup | Extra Monthly API Bill | When Primary Hits 5h/Weekly Limit | Overnight Heartbeat Drain |
+| :--- | :--- | :--- | :--- |
+| **Raw API Keys** | **$50 – $300+/mo** (metered tokens) | Keeps charging your card | Burns $1–$5/night on idle polls |
+| **Naive Single CLI** | **$0** (uses subscription) | **Bot goes offline** for hours/days | Exhausts 5h quota before you wake up |
+| **`openclaw-sub` (`clawsub`)** | **$0** (uses existing subscriptions) | **0ms auto-failover** (`claude` → `codex` → `agy`) | **Paused during quiet & reservation windows** |
 
 ---
 
@@ -82,8 +96,8 @@ flowchart TD
 
 ### Option A: One-Line Ubuntu 22.04 / 24.04 Bootstrapper
 
-Installs Ubuntu system dependencies, Node.js 22+ LTS, OpenClaw, all subscription CLIs, and
-wires the `clawsub` failover shims in one command:
+Installs Ubuntu system dependencies, Node.js 22+ LTS, OpenClaw, the subscription CLIs
+(`claude`, `codex`, `gemini`), and wires the `clawsub` failover shims in one command:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh | bash
@@ -97,18 +111,36 @@ OPENCLAW_VERSION=2026.11.0 CLAWSUB_CHAIN=claude,codex,agy \
 
 #### VPS / headless systemd setup
 
-After `openclaw gateway install` creates the systemd unit, install the clawsub PATH drop-in so
-the failover chain resolves correctly under systemd (which does not inherit your login shell's PATH):
+After `openclaw gateway install` creates `~/.config/systemd/user/openclaw-gateway.service`,
+install the clawsub PATH drop-in so the failover chain resolves `claude`, `codex`, `agy`,
+`gemini` correctly under systemd (which does not inherit your login shell's PATH):
 
 ```bash
-npx openclaw-sub install-systemd --dry-run   # preview
-npx openclaw-sub install-systemd --enable    # write drop-in and restart openclaw-gateway
+# Dry-run to preview the drop-in and PATH
+npx openclaw-sub install-systemd --dry-run
+
+# If you have a legacy openclaw-sub.service from a previous install, use --migrate
+# (run this INSTEAD of --enable alone — prevents a port 18789 conflict):
+npx openclaw-sub install-systemd --enable --migrate
+
+# Fresh install (no legacy service): write the drop-in and restart openclaw-gateway
+npx openclaw-sub install-systemd --enable
 ```
 
-Enable linger once per user so the service survives logout:
+The drop-in is written to `~/.config/systemd/user/openclaw-gateway.service.d/clawsub.conf`
+and contains only:
+
+```ini
+[Service]
+Environment="PATH=/home/user/.local/bin:/home/user/.nvm/versions/node/v22/bin:/usr/local/bin:/usr/bin:/bin"
+```
+
+**Linger** (auto-start on boot without a login session) must be enabled once per user:
 ```bash
 loginctl enable-linger $USER
 ```
+
+clawsub warns automatically when linger is off or `XDG_RUNTIME_DIR` is unset.
 
 ### Option B: Existing Node.js / OpenClaw Machine (`npx`)
 
@@ -131,6 +163,42 @@ npx openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skil
 | `clawsub version` | Installed versions of clawsub, OpenClaw, and all CLIs |
 | `clawsub reset [provider]` | Clear all or one provider's cooldown state |
 | `clawsub uninstall` | Restore original `openclaw.json`; remove clawsub shims |
+
+### `clawsub status` example output
+
+```text
+🦞 clawsub status (v0.3.0)
+
+Chain:               claude -> codex -> agy
+Workspace:           /home/user/clawbot/workspace
+Last Active CLI:     codex
+Quiet Windows:       23:00-08:00
+Quota Reservation:   06:30-08:45, 19:00-21:30
+
+Providers:
+  • [primary]     claude (Claude Pro / Max): cooling_down (resets 2026-11-25T23:55:00.000Z, ~42m)
+  • [fallback-#1] codex (ChatGPT Plus / Pro): ready (1840ms)
+  • [fallback-#2] agy (Google AI Pro / Ultra / Free Tier): ready (2110ms)
+```
+
+### Run end-to-end tests
+
+The e2e suite packs the package as a tarball, installs it into a temp directory, and verifies
+the full init → doctor → failover → baton → install-skill flow using stub CLIs (no real
+Claude/Codex required).
+
+```bash
+npm run test:e2e
+```
+
+**Docker variant** (clean Ubuntu environment, mirrors CI):
+```bash
+docker build -t clawsub-e2e -f test/e2e/Dockerfile . && docker run --rm clawsub-e2e
+```
+
+**CI matrix** (`.github/workflows/e2e.yml`) runs on every push and pull request to `main`: a
+Docker job on `ubuntu-latest` (node:22-slim) plus a native matrix across `ubuntu-latest` and
+`macos-latest` × Node 20 and 22.
 
 ---
 
@@ -176,6 +244,18 @@ clawsub install-skill --workspace ~/clawbot/workspace
 ```bash
 clawsub version                                    # check all installed versions
 clawsub install-ubuntu --openclaw-version 2026.11.0  # pin OpenClaw on Ubuntu
+```
+
+Example output:
+```text
+🦞 clawsub v0.3.0 (linux-x64, node v24.22.2)
+
+OpenClaw:  ✓ OpenClaw 2026.11.14 (516722b)
+Providers:
+  • claude  (claude): ✓ 2.1.74 (Claude Code)
+  • codex   (codex): ✓ codex-cli 0.114.0
+  • agy     (agy): ✓ 0.1.0
+  • ollama  (ollama): ✗ not installed
 ```
 
 ---
