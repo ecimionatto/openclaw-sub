@@ -196,7 +196,14 @@ function cmdInit(flags) {
   });
   const snap = recordVersionSnapshot(stateDir, "init");
 
-  const ocWrite = writeOpenClawJson();
+  let ocWrite;
+  try {
+    ocWrite = writeOpenClawJson();
+  } catch (err) {
+    console.error(`  ✗ openclaw.json: ${err.message}`);
+    console.error("    Fix the issue above and re-run `clawsub init`.");
+    process.exit(1);
+  }
   if (ocWrite.changed) {
     if (ocWrite.backupPath) {
       console.log(`  ✓ Backup written:   ${ocWrite.backupPath}`);

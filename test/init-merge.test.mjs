@@ -1,9 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { writeOpenClawJson } from "../src/openclaw-config.mjs";
+
+const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "../..");
 
 function makeTmpHome() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-init-merge-"));
@@ -80,9 +84,96 @@ test("writeOpenClawJson: does not overwrite malformed openclaw.json", () => {
 test("writeOpenClawJson: backup filename contains timestamp and is in .openclaw dir", () => {
   const homeDir = makeTmpHome();
   const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
-  fs.writeFileSync(jsonPath, JSON.stringify({ old: "data" }), "utf8");
+  fs.writeFileSync(jsonPath, JSON.stringify({ old: "data" }, null, 2) + "\n", "utf8");
 
   const result = writeOpenClawJson(homeDir);
   assert.ok(result.backupPath.startsWith(path.join(homeDir, ".openclaw")), "backup in .openclaw dir");
   assert.match(result.backupPath, /openclaw\.json\.bak\.\d+/, "backup has timestamp suffix");
+});
+
+test("writeOpenClawJson: backup preserves source file mode (0600)", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  fs.writeFileSync(jsonPath, JSON.stringify({ tok: "secret" }, null, 2) + "\n", { mode: 0o600 });
+
+  const result = writeOpenClawJson(homeDir);
+  assert.ok(result.backupPath, "backup should exist");
+  const backupMode = fs.statSync(result.backupPath).mode & 0o777;
+  assert.equal(backupMode, 0o600, "backup must preserve 0600 permissions");
+});
+
+test("writeOpenClawJson: throws on non-standard formatting (custom indent)", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  fs.writeFileSync(jsonPath, JSON.stringify({ custom: "fmt" }, null, 4) + "\n", "utf8");
+
+  assert.throws(
+    () => writeOpenClawJson(homeDir),
+    /non-standard formatting/,
+    "should throw on 4-space indent"
+  );
+  assert.equal(fs.readFileSync(jsonPath, "utf8"), JSON.stringify({ custom: "fmt" }, null, 4) + "\n", "file not modified");
+});
+
+test("writeOpenClawJson: throws on large integer (non-round-trippable)", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  fs.writeFileSync(jsonPath, '{\n  "id": 99999999999999999\n}\n', "utf8");
+
+  assert.throws(
+    () => writeOpenClawJson(homeDir),
+    /non-standard formatting/,
+    "should throw when large integer loses precision on parse"
+  );
+});
+
+test("writeOpenClawJson: throws when owned-path parent is a non-plain-object", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  const badData = { plugins: ["not", "an", "object"] };
+  fs.writeFileSync(jsonPath, JSON.stringify(badData, null, 2) + "\n", "utf8");
+
+  assert.throws(
+    () => writeOpenClawJson(homeDir),
+    /plain object/,
+    "should throw when plugins is an array"
+  );
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(jsonPath, "utf8")),
+    badData,
+    "file not modified on throw"
+  );
+});
+
+test("cmdInit: running init twice with pre-seeded openclaw.json preserves user keys and creates one backup", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  const existing = {
+    userSetting: "keep-me",
+    plugins: {
+      entries: {
+        anthropic: { config: { sessionCatalog: { enabled: true }, otherKey: "preserve" } },
+      },
+    },
+  };
+  fs.writeFileSync(jsonPath, JSON.stringify(existing, null, 2) + "\n", "utf8");
+
+  const env = { ...process.env, HOME: homeDir, CLAWSUB_HOME: path.join(homeDir, ".clawsub") };
+  const clawsubBin = path.join(REPO_ROOT, "bin", "clawsub.mjs");
+
+  execFileSync(process.execPath, [clawsubBin, "init", "--chain", "claude"], { env, stdio: "pipe" });
+
+  const written1 = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+  assert.equal(written1.userSetting, "keep-me", "user top-level key preserved after first init");
+  assert.equal(written1.plugins.entries.anthropic.config.sessionCatalog.enabled, false, "clawsub key set");
+  assert.equal(written1.plugins.entries.anthropic.config.otherKey, "preserve", "user provider config key preserved");
+
+  const ocDir = path.join(homeDir, ".openclaw");
+  const backupsAfterFirst = fs.readdirSync(ocDir).filter((f) => f.includes(".bak."));
+  assert.equal(backupsAfterFirst.length, 1, "exactly one backup after first init");
+
+  execFileSync(process.execPath, [clawsubBin, "init", "--chain", "claude"], { env, stdio: "pipe" });
+
+  const backupsAfterSecond = fs.readdirSync(ocDir).filter((f) => f.includes(".bak."));
+  assert.equal(backupsAfterSecond.length, 1, "no new backup on second init (no-op)");
 });

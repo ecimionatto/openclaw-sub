@@ -98,10 +98,16 @@ const SESSION_CATALOG_PROVIDERS = ["anthropic", "codex"];
  * @returns {object}
  */
 function deepMerge(base, patch) {
+  const isPlainObj = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
   const out = { ...base };
   for (const [k, v] of Object.entries(patch)) {
-    if (v !== null && typeof v === "object" && !Array.isArray(v) && typeof base[k] === "object" && base[k] !== null && !Array.isArray(base[k])) {
-      out[k] = deepMerge(base[k], v);
+    if (isPlainObj(v)) {
+      if (k in base && !isPlainObj(base[k])) {
+        throw new Error(
+          `openclaw.json: expected plain object at "${k}" but found ${Array.isArray(base[k]) ? "array" : typeof base[k]}; cannot safely merge.`
+        );
+      }
+      out[k] = deepMerge(isPlainObj(base[k]) ? base[k] : {}, v);
     } else {
       out[k] = v;
     }
@@ -139,17 +145,28 @@ export function writeOpenClawJson(homeDir) {
     if (err.code !== "ENOENT") throw err;
   }
 
+  if (existingRaw !== null) {
+    const roundTripped = JSON.stringify(existing, null, 2) + "\n";
+    if (roundTripped !== existingRaw) {
+      throw new Error(
+        `openclaw.json has non-standard formatting or values that cannot be round-tripped safely. ` +
+        `Manually set plugins.entries.anthropic.config.sessionCatalog.enabled = false ` +
+        `and plugins.entries.codex.config.sessionCatalog.enabled = false, then re-run. Path: ${jsonPath}`
+      );
+    }
+  }
+
   const merged = deepMerge(existing, CLAWSUB_PATCH);
   const mergedStr = JSON.stringify(merged, null, 2) + "\n";
 
-  if (existingRaw !== null && mergedStr === JSON.stringify(JSON.parse(existingRaw), null, 2) + "\n") {
+  if (existingRaw !== null && mergedStr === existingRaw) {
     return { changed: false, jsonPath, backupPath: null };
   }
 
   let backupPath = null;
   if (existingRaw !== null) {
     backupPath = path.join(ocDir, `openclaw.json.bak.${Date.now()}`);
-    fs.writeFileSync(backupPath, existingRaw, "utf8");
+    fs.copyFileSync(jsonPath, backupPath, fs.constants.COPYFILE_EXCL);
   }
 
   fs.mkdirSync(ocDir, { recursive: true });
@@ -197,8 +214,11 @@ export function inspectOpenClawJson(parsed, opts = {}) {
 
   const hasAgyCli = loadPaths.some((p) => typeof p === "string" && p.includes("agy-cli"));
   if (!hasAgyCli) {
+    issues.push(
+      "openclaw.json: plugins.load.paths does not include an agy-cli plugin path."
+    );
     recommendations.push(
-      "openclaw.json: plugins.load.paths does not include an agy-cli plugin path. Add it to plugins.load.paths in ~/.openclaw/openclaw.json."
+      "Add the agy-cli plugin path to plugins.load.paths in ~/.openclaw/openclaw.json."
     );
   }
 
