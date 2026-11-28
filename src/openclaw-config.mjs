@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { PROVIDERS, detectBinary, inspectProvider } from "./providers.mjs";
 import { getDefaultStateDir, getProviderCooldown, loadConfig, loadState } from "./state.mjs";
+import { CLAWSUB_BACKUP_SUFFIX, findOldestOpenClawBackup } from "./uninstall.mjs";
 
 /**
  * Generates an OpenClaw-compatible CLI runner configuration and wrapper script
@@ -145,6 +146,46 @@ export function inspectOpenClawJson(parsed, opts = {}) {
  * Runs a comprehensive health and readiness check (`clawsub doctor`).
  * @param {{ stateDir?: string, homeDir?: string, now?: Date }} [opts]
  */
+/**
+ * Creates a timestamped backup of openclaw.json (if it exists and no backup yet), then
+ * merges `integration` into the file under the "clawsub" key. Idempotent: a second call
+ * with the same stateDir updates the patch but does not create another backup.
+ */
+export function patchOpenClawJson(opts = {}) {
+  const stateDir = opts.stateDir || getDefaultStateDir();
+  const dryRun = Boolean(opts.dryRun);
+  const integration = opts.integration || {};
+
+  const ocPath = path.join(stateDir, "openclaw.json");
+
+  let current = null;
+  try {
+    current = JSON.parse(fs.readFileSync(ocPath, "utf8"));
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+  }
+
+  let backupPath = null;
+  if (current !== null) {
+    const existing = findOldestOpenClawBackup(stateDir);
+    if (!existing) {
+      const ts = new Date().toISOString().replace(/[:.]/g, "-");
+      backupPath = path.join(stateDir, `openclaw.json${CLAWSUB_BACKUP_SUFFIX}${ts}`);
+      if (!dryRun) fs.writeFileSync(backupPath, JSON.stringify(current, null, 2) + "\n", "utf8");
+    } else {
+      backupPath = existing;
+    }
+  }
+
+  const merged = { ...(current || {}), clawsub: { enabled: true, ...integration } };
+  if (!dryRun) {
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(ocPath, JSON.stringify(merged, null, 2) + "\n", "utf8");
+  }
+
+  return { backupPath, dryRun, patchedPath: ocPath };
+}
+
 export function runDoctor(opts = {}) {
   const stateDir = opts.stateDir || getDefaultStateDir();
   const config = loadConfig(stateDir);

@@ -2,10 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getBatonPath } from "./baton.mjs";
-import { getDefaultStateDir, getConfigPath, getStatePath, loadConfig } from "./state.mjs";
+import { getConfigPath, getDefaultStateDir, getStatePath } from "./state.mjs";
 import { getVersionHistoryPath } from "./versions.mjs";
 
 export const CLAWSUB_BACKUP_SUFFIX = ".clawsub-backup-";
+export const CLAWSUB_OPENCLAW_KEYS = ["clawsub"];
 
 export function findOldestOpenClawBackup(stateDir) {
   const dir = stateDir || getDefaultStateDir();
@@ -31,13 +32,25 @@ function removeIfExists(filePath, dryRun) {
   }
 }
 
-function removeDirIfExists(dirPath, dryRun) {
+function isClawsubSkillMd(filePath) {
   try {
-    fs.accessSync(dirPath);
+    const lines = fs.readFileSync(filePath, "utf8").split("\n").slice(0, 10);
+    return lines.some((l) => l.trim() === "name: clawsub");
   } catch {
     return false;
   }
-  if (!dryRun) fs.rmSync(dirPath, { recursive: true, force: true });
+}
+
+function removeClawsubSkillDir(dir, dryRun) {
+  const skillMdPath = path.join(dir, "SKILL.md");
+  if (!isClawsubSkillMd(skillMdPath)) return false;
+  if (!dryRun) {
+    fs.unlinkSync(skillMdPath);
+    try {
+      const remaining = fs.readdirSync(dir);
+      if (remaining.length === 0) fs.rmdirSync(dir);
+    } catch {}
+  }
   return true;
 }
 
@@ -52,9 +65,10 @@ export function uninstall(opts = {}) {
   let workspace = opts.workspace;
   if (!workspace) {
     try {
-      workspace = loadConfig(stateDir).workspace;
+      const cfgRaw = JSON.parse(fs.readFileSync(getConfigPath(stateDir), "utf8"));
+      workspace = cfgRaw.workspace;
     } catch {}
-    workspace = workspace || process.cwd();
+    // No fallback to process.cwd() — skip workspace skill dirs if workspace is unknown
   }
 
   const openclawJsonPath = path.join(stateDir, "openclaw.json");
@@ -63,6 +77,21 @@ export function uninstall(opts = {}) {
   if (backupPath) {
     if (!dryRun) fs.copyFileSync(backupPath, openclawJsonPath);
     restored.push({ from: backupPath, to: openclawJsonPath });
+  } else {
+    let ocContent = null;
+    try {
+      ocContent = JSON.parse(fs.readFileSync(openclawJsonPath, "utf8"));
+    } catch {}
+    if (ocContent !== null) {
+      const cleaned = Object.fromEntries(
+        Object.entries(ocContent).filter(([k]) => !CLAWSUB_OPENCLAW_KEYS.includes(k))
+      );
+      if (Object.keys(cleaned).length !== Object.keys(ocContent).length) {
+        if (!dryRun)
+          fs.writeFileSync(openclawJsonPath, JSON.stringify(cleaned, null, 2) + "\n", "utf8");
+        removed.push(openclawJsonPath + " (clawsub keys)");
+      }
+    }
   }
 
   const ownedFiles = [
@@ -87,17 +116,24 @@ export function uninstall(opts = {}) {
   } catch {}
 
   const binDir = path.join(stateDir, "bin");
-  if (removeDirIfExists(binDir, dryRun)) removed.push(binDir);
+  try {
+    fs.accessSync(binDir);
+    if (!dryRun) fs.rmSync(binDir, { recursive: true, force: true });
+    removed.push(binDir);
+  } catch {}
 
-  const skillTargets = [
-    path.join(workspace, ".claude", "skills", "clawsub"),
-    path.join(workspace, "skills", "clawsub"),
-    path.join(workspace, ".agents", "skills", "clawsub"),
-    path.join(homeDir, ".openclaw", "skills", "clawsub"),
-  ];
+  const workspaceSkillDirs = workspace
+    ? [
+        path.join(workspace, ".claude", "skills", "clawsub"),
+        path.join(workspace, "skills", "clawsub"),
+        path.join(workspace, ".agents", "skills", "clawsub"),
+      ]
+    : [];
 
-  for (const dir of skillTargets) {
-    if (removeDirIfExists(dir, dryRun)) removed.push(dir);
+  const globalSkillDirs = [path.join(homeDir, ".openclaw", "skills", "clawsub")];
+
+  for (const dir of [...workspaceSkillDirs, ...globalSkillDirs]) {
+    if (removeClawsubSkillDir(dir, dryRun)) removed.push(dir);
   }
 
   return { dryRun, restored, removed };
