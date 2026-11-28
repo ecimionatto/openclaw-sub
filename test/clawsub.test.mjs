@@ -2096,7 +2096,7 @@ test("formatShortStatus: all providers ready, lastActive is first", () => {
   const config = { chain: ["claude", "codex", "agy"] };
   const state = { lastActiveProvider: "claude", providers: {} };
   const result = formatShortStatus(state, config, { now });
-  assert.equal(result, "active=claude · ready=codex,agy");
+  assert.equal(result, "active=claude · ready=claude,codex,agy");
 });
 
 test("formatShortStatus: lastActive prefers the named ready provider", () => {
@@ -2104,7 +2104,7 @@ test("formatShortStatus: lastActive prefers the named ready provider", () => {
   const config = { chain: ["claude", "codex", "agy"] };
   const state = { lastActiveProvider: "agy", providers: {} };
   const result = formatShortStatus(state, config, { now });
-  assert.equal(result, "active=agy · ready=claude,codex");
+  assert.equal(result, "active=agy · ready=claude,codex,agy");
 });
 
 test("formatShortStatus: partial cooldown shows cooling with minutes and remaining ready", () => {
@@ -2116,7 +2116,7 @@ test("formatShortStatus: partial cooldown shows cooling with minutes and remaini
     providers: { claude: { cooldownUntil } },
   };
   const result = formatShortStatus(state, config, { now });
-  assert.equal(result, "active=codex · cooling=claude(42m) · ready=agy");
+  assert.equal(result, "active=codex · cooling=claude(42m) · ready=codex,agy");
 });
 
 test("formatShortStatus: cooldown over 60 minutes formats as XhYm", () => {
@@ -2128,7 +2128,7 @@ test("formatShortStatus: cooldown over 60 minutes formats as XhYm", () => {
     providers: { claude: { cooldownUntil } },
   };
   const result = formatShortStatus(state, config, { now });
-  assert.equal(result, "active=codex · cooling=claude(1h5m)");
+  assert.equal(result, "active=codex · cooling=claude(1h5m) · ready=codex");
 });
 
 test("formatShortStatus: auth_expired provider appears in auth_expired segment", () => {
@@ -2139,7 +2139,7 @@ test("formatShortStatus: auth_expired provider appears in auth_expired segment",
     providers: { claude: { status: "auth_expired" } },
   };
   const result = formatShortStatus(state, config, { now });
-  assert.equal(result, "active=codex · ready=agy · auth_expired=claude");
+  assert.equal(result, "active=codex · ready=codex,agy · auth_expired=claude");
 });
 
 test("formatShortStatus: all cooling shows only cooling segment", () => {
@@ -2168,5 +2168,80 @@ test("formatShortStatus: works with chainEntries (normalized config)", () => {
   };
   const state = { lastActiveProvider: null, providers: {} };
   const result = formatShortStatus(state, config, { now });
-  assert.equal(result, "active=claude · ready=codex");
+  assert.equal(result, "active=claude · ready=claude,codex");
+});
+
+test("formatShortStatus: key distinct from provider uses key as label", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const cooldownUntil = new Date(now.getTime() + 30 * 60_000).toISOString();
+  const config = {
+    chainEntries: [
+      { provider: "claude", key: "ai" },
+      { provider: "codex", key: "cx" },
+      { provider: "agy", key: "ag" },
+    ],
+  };
+  const state = {
+    lastActiveProvider: "codex",
+    providers: { claude: { cooldownUntil } },
+  };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=cx · cooling=ai(30m) · ready=cx,ag");
+});
+
+test("formatShortStatus: single ready provider still emits ready segment", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const config = { chain: ["claude"] };
+  const state = { lastActiveProvider: "claude", providers: {} };
+  const result = formatShortStatus(state, config, { now });
+  assert.equal(result, "active=claude · ready=claude");
+});
+
+test("clawsub status --short emits single-line output", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-short-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["claude", "codex"] })
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub-state.json"),
+      JSON.stringify({ providers: {}, lastActiveProvider: "claude" })
+    );
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "status", "--short"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+    });
+    const lines = result.stdout.trim().split("\n");
+    assert.equal(lines.length, 1, `--short must emit exactly one line; stdout: ${result.stdout}`);
+    assert.ok(result.stdout.includes("active="), `output must contain active=; stdout: ${result.stdout}`);
+    assert.ok(result.stdout.includes("ready="), `output must contain ready=; stdout: ${result.stdout}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("clawsub status --short --json emits JSON with short field", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-shortjson-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["claude", "codex"] })
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub-state.json"),
+      JSON.stringify({ providers: {}, lastActiveProvider: "claude" })
+    );
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "status", "--short", "--json"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+    });
+    const parsed = JSON.parse(result.stdout);
+    assert.ok(typeof parsed.short === "string", `JSON must have string 'short' field; output: ${result.stdout}`);
+    assert.ok(parsed.short.includes("active="), `short field must contain active=; short: ${parsed.short}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

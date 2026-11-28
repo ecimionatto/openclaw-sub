@@ -412,6 +412,11 @@ function cmdStatus(flags) {
     };
   });
 
+  if (flags.short && flags.json) {
+    console.log(JSON.stringify({ short: formatShortStatus(state, config, { now }) }));
+    return;
+  }
+
   if (flags.short) {
     console.log(formatShortStatus(state, config, { now }));
     return;

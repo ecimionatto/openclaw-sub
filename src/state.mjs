@@ -232,29 +232,30 @@ export function formatShortStatus(state, config, { now = new Date() } = {}) {
   const authExpired = [];
 
   for (const entry of entries) {
-    const id = typeof entry === "string" ? entry : entry.provider;
-    const pState = state.providers?.[id] || {};
-    const cd = getProviderCooldown(state, id, now);
+    const provider = typeof entry === "string" ? entry : entry.provider;
+    const label = typeof entry === "string" ? entry : (entry.key || entry.provider);
+    const pState = state.providers?.[provider] || {};
+    const cd = getProviderCooldown(state, provider, now);
 
     if (pState.status === "auth_expired") {
-      authExpired.push(id);
+      authExpired.push(label);
     } else if (cd.coolingDown) {
       const mins = cd.remainingMinutes;
-      const label = mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60}m` : `${mins}m`;
-      cooling.push(`${id}(${label})`);
+      const fmt = mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60}m` : `${mins}m`;
+      cooling.push(`${label}(${fmt})`);
     } else {
-      ready.push(id);
+      ready.push({ label, provider });
     }
   }
 
   const segments = [];
 
-  const activeProvider = lastActive && ready.includes(lastActive) ? lastActive : (ready[0] || null);
-  if (activeProvider) {
-    segments.push(`active=${activeProvider}`);
-    const otherReady = ready.filter((r) => r !== activeProvider);
+  const activeEntry =
+    (lastActive && ready.find((r) => r.provider === lastActive)) || ready[0] || null;
+  if (activeEntry) {
+    segments.push(`active=${activeEntry.label}`);
     if (cooling.length > 0) segments.push(`cooling=${cooling.join(",")}`);
-    if (otherReady.length > 0) segments.push(`ready=${otherReady.join(",")}`);
+    segments.push(`ready=${ready.map((r) => r.label).join(",")}`);
   } else {
     if (cooling.length > 0) segments.push(`cooling=${cooling.join(",")}`);
   }
