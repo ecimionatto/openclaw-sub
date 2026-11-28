@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { writeOpenClawJson } from "../src/openclaw-config.mjs";
@@ -263,4 +263,63 @@ test("writeOpenClawJson: primitive root throws, file unchanged", () => {
 
   assert.throws(() => writeOpenClawJson(homeDir), /root must be an object/, "throws for primitive root");
   assert.equal(fs.readFileSync(jsonPath, "utf8"), '"a string"\n', "file unchanged");
+});
+
+test("writeOpenClawJson: rewritten openclaw.json preserves 0600 mode", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  fs.writeFileSync(jsonPath, JSON.stringify({ tok: "secret" }, null, 2) + "\n", { mode: 0o600 });
+
+  const result = writeOpenClawJson(homeDir);
+  assert.equal(result.changed, true, "file changed");
+  const writtenMode = fs.statSync(result.jsonPath).mode & 0o777;
+  assert.equal(writtenMode, 0o600, "rewritten openclaw.json must stay 0600");
+});
+
+test("writeOpenClawJson: symlinked openclaw.json stays a symlink, target gets merged content", () => {
+  const homeDir = makeTmpHome();
+  const ocDir = path.join(homeDir, ".openclaw");
+  const realTarget = path.join(homeDir, "dotfiles-openclaw.json");
+  const symlink = path.join(ocDir, "openclaw.json");
+
+  const existing = {
+    userSetting: "keep",
+    plugins: { entries: { anthropic: { config: { sessionCatalog: { enabled: true } } } } },
+  };
+  fs.writeFileSync(realTarget, JSON.stringify(existing, null, 2) + "\n", "utf8");
+  fs.symlinkSync(realTarget, symlink);
+
+  const result = writeOpenClawJson(homeDir);
+  assert.equal(result.changed, true, "file changed");
+
+  const symlinkStat = fs.lstatSync(symlink);
+  assert.ok(symlinkStat.isSymbolicLink(), "openclaw.json must still be a symlink");
+  assert.equal(fs.readlinkSync(symlink), realTarget, "symlink still points to original target");
+
+  const written = JSON.parse(fs.readFileSync(realTarget, "utf8"));
+  assert.equal(written.userSetting, "keep", "user key preserved in target");
+  assert.equal(written.plugins.entries.anthropic.config.sessionCatalog.enabled, false, "clawsub key set in target");
+});
+
+test("cmdInit: 4-space openclaw.json that needs changes exits 0, warns on stderr, file byte-identical", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  const original = JSON.stringify({ userKey: "keep" }, null, 4) + "\n";
+  fs.writeFileSync(jsonPath, original, "utf8");
+
+  const env = { ...process.env, HOME: homeDir, CLAWSUB_HOME: path.join(homeDir, ".clawsub") };
+  const clawsubBin = path.join(REPO_ROOT, "bin", "clawsub.mjs");
+
+  const { status, stderr } = spawnSync(process.execPath, [clawsubBin, "init", "--chain", "claude"], {
+    env,
+    encoding: "utf8",
+  });
+
+  assert.equal(status, 0, "init must exit 0 even with 4-space-indented openclaw.json");
+  assert.ok(stderr.includes("non-standard"), "stderr must warn about non-standard formatting");
+  assert.ok(
+    stderr.includes("sessionCatalog") || stderr.includes("plugins.entries"),
+    "warning must name the keys to set"
+  );
+  assert.equal(fs.readFileSync(jsonPath, "utf8"), original, "file must be byte-identical after init");
 });

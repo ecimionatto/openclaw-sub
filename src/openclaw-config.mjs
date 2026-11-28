@@ -186,11 +186,16 @@ export function writeOpenClawJson(homeDir) {
   const backupPath = path.join(ocDir, `openclaw.json.bak.${Date.now()}`);
   fs.copyFileSync(jsonPath, backupPath, fs.constants.COPYFILE_EXCL);
 
+  // Resolve symlink so the rename updates the real target, preserving the link
+  const realJsonPath = fs.realpathSync(jsonPath);
+  const originalMode = fs.statSync(realJsonPath).mode & 0o777;
+
   fs.mkdirSync(ocDir, { recursive: true });
-  const tmpPath = `${jsonPath}.tmp.${process.pid}`;
+  const tmpPath = `${realJsonPath}.tmp.${process.pid}`;
   try {
-    fs.writeFileSync(tmpPath, mergedStr, "utf8");
-    fs.renameSync(tmpPath, jsonPath);
+    fs.writeFileSync(tmpPath, mergedStr, { encoding: "utf8", mode: 0o600 });
+    fs.chmodSync(tmpPath, originalMode);
+    fs.renameSync(tmpPath, realJsonPath);
   } catch (err) {
     try { fs.unlinkSync(tmpPath); } catch {}
     throw err;
