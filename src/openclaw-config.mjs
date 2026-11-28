@@ -146,21 +146,25 @@ export function writeOpenClawJson(homeDir) {
   }
 
   if (existingRaw !== null) {
-    const roundTripped = JSON.stringify(existing, null, 2) + "\n";
-    if (roundTripped !== existingRaw) {
-      throw new Error(
-        `openclaw.json has non-standard formatting or values that cannot be round-tripped safely. ` +
-        `Manually set plugins.entries.anthropic.config.sessionCatalog.enabled = false ` +
-        `and plugins.entries.codex.config.sessionCatalog.enabled = false, then re-run. Path: ${jsonPath}`
-      );
+    if (existing === null || typeof existing !== "object" || Array.isArray(existing)) {
+      throw new Error("openclaw.json root must be an object; not modified");
     }
   }
 
   const merged = deepMerge(existing, CLAWSUB_PATCH);
   const mergedStr = JSON.stringify(merged, null, 2) + "\n";
+  const existingNormalized = existingRaw !== null ? JSON.stringify(existing, null, 2) + "\n" : null;
 
-  if (existingRaw !== null && mergedStr === existingRaw) {
+  if (existingRaw !== null && mergedStr === existingNormalized) {
     return { changed: false, jsonPath, backupPath: null };
+  }
+
+  if (existingRaw !== null && existingRaw !== existingNormalized) {
+    throw new Error(
+      `openclaw.json has non-standard formatting or values that cannot be round-tripped safely. ` +
+      `Manually set plugins.entries.anthropic.config.sessionCatalog.enabled = false ` +
+      `and plugins.entries.codex.config.sessionCatalog.enabled = false, then re-run. Path: ${jsonPath}`
+    );
   }
 
   let backupPath = null;
@@ -214,8 +218,11 @@ export function inspectOpenClawJson(parsed, opts = {}) {
 
   const hasAgyCli = loadPaths.some((p) => typeof p === "string" && p.includes("agy-cli"));
   if (!hasAgyCli) {
+    issues.push(
+      "openclaw.json: plugins.load.paths does not include an agy-cli plugin path."
+    );
     recommendations.push(
-      "openclaw.json: plugins.load.paths does not include an agy-cli plugin path. Add it to plugins.load.paths in ~/.openclaw/openclaw.json."
+      "Add the agy-cli plugin path to plugins.load.paths in ~/.openclaw/openclaw.json."
     );
   }
 

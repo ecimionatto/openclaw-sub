@@ -145,6 +145,42 @@ test("writeOpenClawJson: throws when owned-path parent is a non-plain-object", (
   );
 });
 
+test("writeOpenClawJson: throws when root is not a plain object (array root)", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  fs.writeFileSync(jsonPath, '[\n  "not",\n  "an",\n  "object"\n]\n', "utf8");
+
+  assert.throws(
+    () => writeOpenClawJson(homeDir),
+    /root must be an object/,
+    "should throw when root is an array"
+  );
+  assert.equal(fs.readFileSync(jsonPath, "utf8"), '[\n  "not",\n  "an",\n  "object"\n]\n', "file not modified on throw");
+});
+
+test("writeOpenClawJson: no-op when file has correct values but non-standard formatting", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  const alreadyCorrect = {
+    plugins: {
+      entries: {
+        anthropic: { config: { sessionCatalog: { enabled: false } } },
+        codex: { config: { sessionCatalog: { enabled: false } } },
+      },
+    },
+  };
+  fs.writeFileSync(jsonPath, JSON.stringify(alreadyCorrect, null, 4) + "\n", "utf8");
+
+  const result = writeOpenClawJson(homeDir);
+  assert.equal(result.changed, false, "must be a no-op when values are already correct");
+  assert.equal(result.backupPath, null, "no backup on no-op");
+  assert.equal(
+    fs.readFileSync(jsonPath, "utf8"),
+    JSON.stringify(alreadyCorrect, null, 4) + "\n",
+    "file content must be byte-identical (not reformatted)"
+  );
+});
+
 test("cmdInit: running init twice with pre-seeded openclaw.json preserves user keys and creates one backup", () => {
   const homeDir = makeTmpHome();
   const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
