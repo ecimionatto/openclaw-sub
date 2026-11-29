@@ -144,23 +144,35 @@ Remove a row when the linked ticket merges and the scenario's `KNOWN_BLOCKER` li
 
 ### Steps to cut v1.0.0
 
-The CD pipeline computes the next version above the most recent tag and will never publish exactly `v1.0.0` through the automated flow. To publish `v1.0.0` and preserve the `production` approval gate:
+`next-version.mjs` guards against an accidental 0.x → 1.0.0 jump: when no tag matching
+`/^v?[1-9]/` exists in the repo (`hasV1 = false`), every breaking-change commit is treated
+as a minor bump instead of a major one — so `feat:`, `feat!:`, and `BREAKING CHANGE:` on a
+`v0.99.0` baseline all yield `0.100.0`, **not** `1.0.0`. The two-step bootstrap below
+unlocks the major bump while keeping the `production` approval gate intact.
 
 1. Run `npm run gate:v1` — must exit 0.
 2. Run `npm test` — all unit tests must pass.
 3. Update `CHANGELOG.md` with release notes.
-4. Publish manually through the `next` → `latest` path so the `production` gate still runs:
+4. Bootstrap the v1 tag family so `hasV1` becomes `true` for `next-version.mjs`:
    ```bash
-   git tag v0.99.0 && git push origin v0.99.0   # pre-seed tag so CD computes v1.0.0
-   # merge a feat: PR — CD will compute v1.0.0, publish to next, then await production approval
+   # Place a v1-family tag on the first commit in the repo so git-describe
+   # still returns v0.99.0 (step 5) as SINCE when CD runs from main.
+   git tag v1.0.0-pre "$(git log --oneline | tail -1 | cut -d' ' -f1)"
+   git push origin v1.0.0-pre
+
+   # Pre-seed the 0.x baseline at HEAD (more recent than v1.0.0-pre, so
+   # git describe --tags --abbrev=0 returns v0.99.0, not v1.0.0-pre).
+   git tag v0.99.0 && git push origin v0.99.0
    ```
-   Alternatively, publish straight to `latest` with an explicit manual publish if the approval gate is not required:
-   ```bash
-   git tag v1.0.0 && git push origin v1.0.0
-   npm version 1.0.0 --no-git-tag-version
-   npm publish --access public   # bypasses production gate — add dist-tag manually after review
-   ```
-5. After `production` approval (or the manual publish above), verify:
+5. Open and merge one PR whose squash/merge commit starts with `feat!:` or includes a
+   `BREAKING CHANGE:` footer. CD will evaluate:
+   - `SINCE = v0.99.0` (most-recent tag reachable from main)
+   - `hasV1 = true` (`v1.0.0-pre` is in `git tag --list`)
+   - `bump = breaking` → `applyBump("0.99.0", "breaking", true)` → `"1.0.0"`
+
+   CD publishes `openclaw-sub@1.0.0` to npm with `--tag next`, then waits for the
+   `production` environment gate before promoting to `latest`.
+6. After `production` approval, verify:
    ```bash
    npm info openclaw-sub dist-tags
    ```
