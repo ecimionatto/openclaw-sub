@@ -1418,6 +1418,19 @@ test("README.md links to docs/BENCHMARKS.md", () => {
   assert.ok(content.includes("docs/BENCHMARKS.md"), "README.md must link to docs/BENCHMARKS.md");
 });
 
+test("README.md version badge is dynamic (no hardcoded version string in badge URL)", () => {
+  const readmePath = fileURLToPath(new URL("../README.md", import.meta.url));
+  const content = fs.readFileSync(readmePath, "utf8");
+  assert.ok(
+    !content.includes("img.shields.io/badge/version-"),
+    "README.md must not contain a hardcoded shields.io badge version"
+  );
+  assert.ok(
+    content.includes("img.shields.io/github/v/release/ecimionatto/openclaw-sub"),
+    "README.md must use the dynamic GitHub release badge"
+  );
+});
+
 test("agent discovery manifests exist and are well-formed", () => {
   const root = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
 
