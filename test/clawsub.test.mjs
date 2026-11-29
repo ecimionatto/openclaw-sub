@@ -1715,7 +1715,7 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
   const sec6 = nextSecHeading === -1 ? afterSec6 : afterSec6.slice(0, nextSecHeading);
   assert.ok(sec6.includes("openclaw-sub"), "Section 6 fenced block must reference openclaw-sub");
   assert.ok(
-    sec6.includes("npx openclaw-sub init") || sec6.includes("npx github:ecimionatto/openclaw-sub init"),
+    sec6.includes("npx github:ecimionatto/openclaw-sub init"),
     "Section 6 must include the npx quick-start command"
   );
   assert.ok(
@@ -2279,7 +2279,7 @@ test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=published regardle
     fs.writeFileSync(path.join(tmpDir, "README.md"), "npx openclaw-sub init\n");
     const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [scriptPath], {
-      env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "published" },
+      env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "published", CLAWSUB_ROOT: tmpDir },
       encoding: "utf8",
     });
     assert.equal(result.status, 0, `should pass when published; stderr: ${result.stderr}`);
@@ -2301,22 +2301,39 @@ test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=404 and no bare np
 
 test("check-install-docs: exits 1 when CLAWSUB_REGISTRY_STATUS=404 and a doc contains bare npx openclaw-sub", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chkdocs2-"));
-  const repoRoot = fileURLToPath(new URL("..", import.meta.url));
   try {
-    // Temporarily write a polluted README
-    const readmePath = path.join(repoRoot, "README.md");
-    const original = fs.readFileSync(readmePath, "utf8");
-    fs.writeFileSync(readmePath, original + "\nnpx openclaw-sub badline\n");
+    fs.writeFileSync(path.join(tmpDir, "README.md"), "npx openclaw-sub badline\n");
     const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [scriptPath], {
-      env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "404" },
+      env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "404", CLAWSUB_ROOT: tmpDir },
       encoding: "utf8",
-      cwd: repoRoot,
     });
-    fs.writeFileSync(readmePath, original);
     assert.equal(result.status, 1, `should fail when docs have bare npx openclaw-sub; stdout: ${result.stdout}`);
     assert.ok(result.stderr.includes("npx openclaw-sub"), "stderr should name the bad pattern");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("check-install-docs: backtick-wrapped, quoted, paren, and -y flag forms are caught", () => {
+  const forms = [
+    "`npx openclaw-sub init`",
+    '"npx openclaw-sub init"',
+    "(npx openclaw-sub init)",
+    "npx -y openclaw-sub init",
+  ];
+  for (const badLine of forms) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chkdocs-"));
+    try {
+      fs.writeFileSync(path.join(tmpDir, "README.md"), badLine + "\n");
+      const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
+      const result = spawnSync(process.execPath, [scriptPath], {
+        env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "404", CLAWSUB_ROOT: tmpDir },
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 1, `should fail for form: ${badLine}; stdout: ${result.stdout}`);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   }
 });

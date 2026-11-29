@@ -28,33 +28,43 @@ Releases are **fully automated**. Every green push to `main` triggers the CD pip
 
 ## One-time human setup: npm OIDC trusted publishing
 
-The CD pipeline uses **npm OIDC trusted publishing** (Granular Access Tokens) so it can publish without a stored `NPM_TOKEN`. This requires a one-time configuration on [npmjs.com](https://www.npmjs.com):
+The CD pipeline uses **npm OIDC trusted publishing** so it can publish without a stored `NPM_TOKEN`. The package must exist on npm before a trusted publisher can be added, so the order matters.
 
-1. Log in as `ecimionatto` on npmjs.com.
-2. Go to **Account → Access Tokens → Generate New Token → Granular Access Token**.
-3. Under **Allowed IP ranges**, choose **Any**.
-4. Under **Packages and scopes**, select `openclaw-sub` → **Read and write**.
-5. Under **Organizations**, leave blank (personal package).
-6. Under **Trusted Publishing**, add:
-   - **GitHub repository**: `ecimionatto/openclaw-sub`
+### Step 1 — first manual publish (register the package name)
+
+```bash
+npm login    # authenticate as ecimionatto on npmjs.com
+# Pin a version below your first CD-managed release (CD bumps from the last tag,
+# so picking 0.0.1 means the first CD release will be 0.0.2 or higher).
+node -e "const fs=require('fs'),p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version='0.0.1';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n')"
+npm publish --access public
+```
+
+> This publish goes straight to `latest`. Future automated releases go through `next` → production gate → `latest`.
+
+### Step 2 — configure the trusted publisher on npmjs.com
+
+1. Log in to [npmjs.com](https://www.npmjs.com) as `ecimionatto`.
+2. Navigate to the **`openclaw-sub` package page → Settings → Trusted Publishers**.
+3. Click **Add a trusted publisher** and choose **GitHub Actions**.
+4. Fill in:
+   - **GitHub owner**: `ecimionatto`
+   - **Repository name**: `openclaw-sub`
    - **Workflow filename**: `cd.yml`
    - **Environment**: *(leave blank)*
-7. Click **Generate token** — no need to copy it; npm retrieves it via OIDC at publish time.
-8. Run the **first manual publish** to register the package name before OIDC can be used:
-   ```bash
-   git checkout main
-   npm version 0.3.0 --no-git-tag-version
-   npm publish --access public
-   ```
-9. After first publish, verify: `npm view openclaw-sub` should return package info.
+5. Click **Add**. No token is generated — npm fetches an OIDC token from GitHub Actions at publish time.
 
 > **Config expiry**: trusted publisher config expires if unused for **2 days**. If the CD pipeline hasn't run after setup, re-configure it.
+
+### Step 3 — set `NPM_TOKEN` for dist-tag promotion
+
+The `Promote to latest` job uses `npm dist-tag add`, which still requires a token even when OIDC trusted publishing is configured for `npm publish`. Add `NPM_TOKEN` under **Repo → Settings → Secrets → Actions**.
 
 ## Secrets & environments required
 
 | Secret / Setting | Where to set | Purpose |
 |-----------------|--------------|---------|
-| `NPM_TOKEN` | Repo → Settings → Secrets → Actions | Fallback publish when OIDC trusted publisher is not configured |
+| `NPM_TOKEN` | Repo → Settings → Secrets → Actions | Fallback publish when OIDC trusted publisher is not configured; also required for `npm dist-tag add` in the promote job |
 | `production` environment | Repo → Settings → Environments | Gates `latest` promotion; add **Edson** as required reviewer |
 
 ## Edge cases

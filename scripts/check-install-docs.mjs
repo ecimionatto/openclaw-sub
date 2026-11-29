@@ -7,12 +7,17 @@
  * After publish, bare `npx openclaw-sub` is fine and this check is a no-op.
  *
  * Override for tests: set CLAWSUB_REGISTRY_STATUS=published|404
+ * Override root dir:  set CLAWSUB_ROOT=<path> or pass as first argument
  */
 import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT =
+  process.env.CLAWSUB_ROOT ??
+  process.argv[2] ??
+  fileURLToPath(new URL("..", import.meta.url));
 
 const DOC_FILES = [
   "README.md",
@@ -23,8 +28,9 @@ const DOC_FILES = [
   "skills/clawsub/SKILL.md",
 ];
 
-// Matches bare `npx openclaw-sub` but not `npx github:...`
-const BAD_RE = /(?<!\S)npx openclaw-sub(?:@\S+)?/g;
+// Matches bare `npx openclaw-sub` (with optional flags and version) but not `npx github:...`
+// Allows backticks, quotes, punctuation, and open-parens before `npx`.
+const BAD_RE = /(?<![a-zA-Z0-9:/])npx(?:\s+-\S+)*\s+openclaw-sub(?:@\S+)?/g;
 
 function isPublished() {
   const override = process.env.CLAWSUB_REGISTRY_STATUS;
@@ -32,8 +38,13 @@ function isPublished() {
   try {
     execSync("npm view openclaw-sub version", { stdio: "pipe" });
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    const output = String(err.stderr ?? err.stdout ?? "");
+    if (output.includes("E404") || output.includes("not in the npm registry")) return false;
+    console.error(
+      `check-install-docs: npm registry lookup failed: ${output.trim() || err.message}`
+    );
+    process.exit(1);
   }
 }
 

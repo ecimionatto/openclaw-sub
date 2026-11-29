@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "^22.14.0"
       - run: node --test test/eval.test.mjs
 
   # ── 4. Release: tag + GitHub Release + npm publish --tag next ─────────────
@@ -68,7 +68,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "^22.14.0"
           registry-url: "https://registry.npmjs.org"
 
       - run: npm install -g npm@^11.5.1
@@ -177,12 +177,12 @@ jobs:
           VERSION="${{ steps.version.outputs.version }}"
           if npm view "openclaw-sub@$VERSION" version >/dev/null 2>&1; then
             echo "Version $VERSION already published — skipping"
-          elif [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
-            npm publish --tag next --access public --provenance
+          elif (unset NODE_AUTH_TOKEN; npm publish --tag next --access public --provenance); then
+            echo "Published via OIDC trusted publisher"
           elif [ -n "$NODE_AUTH_TOKEN" ]; then
             npm publish --tag next --access public
           else
-            echo "::notice::Neither GitHub OIDC nor NPM_TOKEN available — skipping npm publish"
+            echo "::notice::Neither OIDC trusted publisher nor NPM_TOKEN available — skipping npm publish"
           fi
 
   # ── 5. Promote: dist-tag latest (gated by production environment) ─────────
@@ -197,7 +197,7 @@ jobs:
     steps:
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "^22.14.0"
           registry-url: "https://registry.npmjs.org"
       - run: npm install -g npm@^11.5.1
 
