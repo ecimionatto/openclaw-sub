@@ -21,7 +21,7 @@ mkdir -p "$WS"
 "$CLAWSUB" init --chain claude,codex --workspace "$WS" 2>&1 \
   || fail "first init failed"
 
-OC_JSON="$WS/openclaw.json"
+OC_JSON="$HOME/.openclaw/openclaw.json"
 [ -f "$OC_JSON" ] \
   && pass "openclaw.json created by first init" \
   || fail "openclaw.json not created by first init"

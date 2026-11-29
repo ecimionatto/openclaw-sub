@@ -15,13 +15,13 @@ function makeTmpHome() {
   return dir;
 }
 
-test("writeOpenClawJson: absent file returns warning, does not create file", () => {
+test("writeOpenClawJson: absent file creates it with clawsub keys (early test)", () => {
   const homeDir = makeTmpHome();
   const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
   const result = writeOpenClawJson(homeDir);
-  assert.equal(result.changed, false, "changed is false when file absent");
-  assert.ok(result.warning, "warning is set when file absent");
-  assert.equal(fs.existsSync(jsonPath), false, "file must not be created when absent");
+  assert.equal(result.changed, true, "changed is true when file is created");
+  assert.equal(result.warning, null, "no warning when file is created");
+  assert.ok(fs.existsSync(jsonPath), "openclaw.json created");
 });
 
 test("writeOpenClawJson: preserves user keys while fixing sessionCatalog", () => {
@@ -237,14 +237,16 @@ test("writeOpenClawJson: non-standard formatting returns warning, does not fail"
   assert.equal(fs.readFileSync(jsonPath, "utf8"), fourSpaceIndent, "file is left untouched");
 });
 
-test("writeOpenClawJson: absent file returns warning, does not create file", () => {
+test("writeOpenClawJson: absent file creates it with clawsub keys", () => {
   const homeDir = makeTmpHome();
   const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
 
   const result = writeOpenClawJson(homeDir);
-  assert.equal(result.changed, false, "changed is false when file absent");
-  assert.ok(result.warning, "warning is set when file absent");
-  assert.equal(fs.existsSync(jsonPath), false, "openclaw.json not created");
+  assert.equal(result.changed, true, "changed is true when file is created");
+  assert.equal(result.warning, null, "no warning when file is created");
+  assert.ok(fs.existsSync(jsonPath), "openclaw.json created");
+  const content = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+  assert.equal(typeof content, "object", "created file contains a JSON object");
 });
 
 test("writeOpenClawJson: null root throws, file unchanged", () => {

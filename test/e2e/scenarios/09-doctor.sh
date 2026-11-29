@@ -12,6 +12,8 @@ export STUB_CLAUDE_MODE=success
 export STUB_CODEX_MODE=success
 
 # Healthy: stubs are on PATH (injected by run-all.sh), init the chain
+# Create stub credential dirs so checkAuth() returns true for installed providers
+mkdir -p "$HOME/.claude" "$HOME/.codex"
 "$CLAWSUB" init --chain claude,codex 2>&1
 
 DOCTOR_OUT=$("$CLAWSUB" doctor --json 2>&1)

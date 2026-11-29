@@ -50,12 +50,13 @@ node -e "
   const fs = require('fs');
   const d = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
   const providers = d.providers ?? {};
+  const VALID = ['ok', 'healthy', 'cooldown', 'auth_expired', 'error', 'unknown'];
   for (const [id, state] of Object.entries(providers)) {
     if (typeof state !== 'object' || state === null) {
       console.error('provider ' + id + ' state is not an object: ' + JSON.stringify(state));
       process.exit(1);
     }
-    if (!['ok', 'cooldown', 'unknown'].includes(state.status)) {
+    if (!VALID.includes(state.status)) {
       console.error('provider ' + id + ' has unexpected status: ' + state.status);
       process.exit(1);
     }

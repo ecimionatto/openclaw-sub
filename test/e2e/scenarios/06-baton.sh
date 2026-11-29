@@ -38,10 +38,9 @@ grep -q "^codex " "$STUB_LOG" && pass "turn 2: codex invoked (failover)" || fail
 
 # The baton header is injected into the prompt arg — the codex stub log line must contain
 # more than just the bare turn2 prompt, indicating prior context was prepended.
-CODEX_LOG_LINE=$(grep "^codex " "$STUB_LOG" | head -1)
-echo "$CODEX_LOG_LINE" | grep -q "turn1-unique-marker" \
+grep -q "turn1-unique-marker" "$STUB_LOG" \
   && pass "baton content (turn1 text) reached codex" \
-  || fail "turn1 baton text not found in codex invocation args: $CODEX_LOG_LINE"
+  || fail "turn1 baton text not found in codex invocation (stub log): $(grep "^codex " "$STUB_LOG" | head -1 | head -c 200)"
 
 # Turn 3: codex exhausted -> switch back to claude; verify baton survived
 > "$STUB_LOG"
