@@ -34,6 +34,40 @@ const MONTHS = {
 
 const WEEKDAYS = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
 
+// Iteratively find the UTC ms for a given local year/month/day/hour/minute in `tz`.
+// Two iterations are enough for any real-world UTC offset including DST transitions.
+function _localTimeToUTC(year, month, day, hour, minute, tz) {
+  const targetMs = Date.UTC(year, month, day, hour, minute, 0);
+  let utcMs = targetMs;
+  for (let i = 0; i < 3; i++) {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hour12: false,
+    }).formatToParts(new Date(utcMs));
+    const p = t => parseInt(parts.find(x => x.type === t)?.value ?? '0', 10);
+    const h = p('hour');
+    const tzMs = Date.UTC(p('year'), p('month') - 1, p('day'), h === 24 ? 0 : h, p('minute'));
+    if (tzMs === targetMs) break;
+    utcMs += targetMs - tzMs;
+  }
+  return new Date(utcMs);
+}
+
+function _weekdayInTZ(date, tz) {
+  const wd = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short' }).format(date);
+  return WEEKDAYS[wd.toLowerCase().slice(0, 3)] ?? 0;
+}
+
+function _nowPartsInTZ(now, tz) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  }).formatToParts(now);
+  const p = t => parseInt(parts.find(x => x.type === t)?.value ?? '0', 10);
+  const h = p('hour');
+  return { year: p('year'), month: p('month') - 1, day: p('day'), hour: h === 24 ? 0 : h, minute: p('minute') };
+}
+
 /**
  * Returns true if the CLI stdout/stderr indicates a subscription quota or rate limit.
  * @param {string} output
@@ -115,9 +149,9 @@ export function parseResetTime(output, now = new Date()) {
     return candidate;
   }
 
-  // 2b. Weekday reset: "resets Mon 12:00am" or "resets Monday at 9am"
+  // 2b. Weekday reset: "resets Mon 12:00am" or "resets Monday at 9am (America/New_York)"
   const weekdayMatch = output.match(
-    /resets(?:\s+on)?\s+(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)?/i
+    /resets(?:\s+on)?\s+(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)?(?:\s*\(([^)]+)\))?/i
   );
   if (weekdayMatch) {
     const targetDay = WEEKDAYS[weekdayMatch[1].toLowerCase().slice(0, 3)];
@@ -127,6 +161,15 @@ export function parseResetTime(output, now = new Date()) {
       const meridiem = (weekdayMatch[4] || "").toLowerCase();
       if (meridiem === "pm" && hour < 12) hour += 12;
       if (meridiem === "am" && hour === 12) hour = 0;
+      const tz = weekdayMatch[5]?.trim();
+      if (tz) {
+        const local = _nowPartsInTZ(now, tz);
+        const todayWeekday = _weekdayInTZ(now, tz);
+        const todayCandidate = _localTimeToUTC(local.year, local.month, local.day, hour, minute, tz);
+        let daysUntil = (targetDay - todayWeekday + 7) % 7;
+        if (daysUntil === 0 && todayCandidate.getTime() <= now.getTime()) daysUntil = 7;
+        return _localTimeToUTC(local.year, local.month, local.day + daysUntil, hour, minute, tz);
+      }
       const candidate = new Date(now);
       candidate.setHours(hour, minute, 0, 0);
       const daysUntil = (targetDay - now.getDay() + 7) % 7 || (candidate <= now ? 7 : 0);
@@ -159,15 +202,21 @@ export function parseResetTime(output, now = new Date()) {
     }
   }
 
-  // 3. Same-day/next-day time of day: "resets 6:50pm" / "resets at 10am"
+  // 3. Same-day/next-day time of day: "resets 6:50pm" / "resets 3:20pm (America/New_York)"
   const timeMatch = output.match(
-    /resets(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)\b/i
+    /resets(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)(?:\s*\(([^)]+)\))?/i
   );
   if (timeMatch) {
     let hour = Number.parseInt(timeMatch[1], 10) % 12;
     if (timeMatch[3].toLowerCase() === "pm") hour += 12;
     const minute = Number.parseInt(timeMatch[2] || "0", 10);
-
+    const tz = timeMatch[4]?.trim();
+    if (tz) {
+      const local = _nowPartsInTZ(now, tz);
+      const todayCandidate = _localTimeToUTC(local.year, local.month, local.day, hour, minute, tz);
+      if (todayCandidate.getTime() > now.getTime()) return todayCandidate;
+      return _localTimeToUTC(local.year, local.month, local.day + 1, hour, minute, tz);
+    }
     const candidate = new Date(now);
     candidate.setHours(hour, minute, 0, 0);
     if (candidate > now) {

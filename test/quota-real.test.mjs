@@ -1,0 +1,98 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseResetTime } from "../src/quota.mjs";
+
+// All `now` values are fixed UTC instants so tests are deterministic regardless of local TZ.
+
+test("parseResetTime timezone: same-day reset before cutoff (America/New_York EST)", () => {
+  // Nov 25 2026 10:00 UTC = 05:00 EST, before 3:20pm EST
+  const now = new Date("2026-11-25T10:00:00Z");
+  const result = parseResetTime(
+    "You've hit your 5-hour limit · resets 3:20pm (America/New_York)",
+    now
+  );
+  assert.ok(result, "should return a date");
+  // 3:20pm EST (UTC-5) = 20:20 UTC
+  assert.equal(result.toISOString(), "2026-11-25T20:20:00.000Z");
+  assert.ok(result.getTime() > now.getTime(), "result must be after now");
+});
+
+test("parseResetTime timezone: same-day reset after cutoff rolls to next day (America/New_York EST)", () => {
+  // Nov 25 2026 22:00 UTC = 17:00 EST, after 3:20pm EST
+  const now = new Date("2026-11-25T22:00:00Z");
+  const result = parseResetTime(
+    "You've hit your 5-hour limit · resets 3:20pm (America/New_York)",
+    now
+  );
+  assert.ok(result, "should return a date");
+  // next day 3:20pm EST = 2026-11-26T20:20Z
+  assert.equal(result.toISOString(), "2026-11-26T20:20:00.000Z");
+  assert.ok(result.getTime() > now.getTime());
+});
+
+test("parseResetTime timezone: weekly reset finds next Monday (America/New_York EST)", () => {
+  // Nov 29 2026 10:00 UTC = 05:00 EST Sunday
+  const now = new Date("2026-11-29T10:00:00Z");
+  const result = parseResetTime(
+    "You've hit your weekly limit. resets Mon 3:20am (America/New_York)",
+    now
+  );
+  assert.ok(result, "should return a date");
+  // Monday Nov 30 3:20am EST (UTC-5) = 08:20 UTC
+  assert.equal(result.toISOString(), "2026-11-30T08:20:00.000Z");
+  assert.ok(result.getTime() > now.getTime());
+});
+
+test("parseResetTime timezone: weekly reset – same Monday, reset still ahead (America/New_York EST)", () => {
+  // Nov 30 2026 06:00 UTC = 01:00 EST Monday, before 3:20am reset
+  const now = new Date("2026-11-30T06:00:00Z");
+  const result = parseResetTime(
+    "You've hit your weekly limit. resets Mon 3:20am (America/New_York)",
+    now
+  );
+  assert.ok(result, "should return a date");
+  // Same Monday Nov 30 3:20am EST = 08:20 UTC
+  assert.equal(result.toISOString(), "2026-11-30T08:20:00.000Z");
+  assert.ok(result.getTime() > now.getTime());
+});
+
+test("parseResetTime timezone: weekly reset – same Monday but past reset time → next Monday (America/New_York EST)", () => {
+  // Nov 30 2026 09:00 UTC = 04:00 EST Monday, after 3:20am reset
+  const now = new Date("2026-11-30T09:00:00Z");
+  const result = parseResetTime(
+    "You've hit your weekly limit. resets Mon 3:20am (America/New_York)",
+    now
+  );
+  assert.ok(result, "should return a date");
+  // Next Monday Dec 7 3:20am EST = 08:20 UTC
+  assert.equal(result.toISOString(), "2026-12-07T08:20:00.000Z");
+  assert.ok(result.getTime() > now.getTime());
+});
+
+test("parseResetTime timezone: DST spring-forward – 3:00am on March 8 2026 (America/New_York)", () => {
+  // March 8 2026 06:30 UTC = 01:30 EST, before the 02:00→03:00 spring-forward at 07:00Z
+  const now = new Date("2026-03-08T06:30:00Z");
+  const result = parseResetTime(
+    "You've hit your 5-hour limit · resets 3:00am (America/New_York)",
+    now
+  );
+  assert.ok(result, "should return a date");
+  // 3:00am EDT (UTC-4) = 07:00 UTC (first valid instant after the gap)
+  assert.equal(result.toISOString(), "2026-03-08T07:00:00.000Z");
+  assert.ok(result.getTime() > now.getTime());
+});
+
+test("parseResetTime timezone: no-zone fallback preserves local-time behavior", () => {
+  // Regression guard: without a timezone, existing logic is unchanged
+  // now = Nov 25 2026 16:00 local – same as existing clawsub.test weekday test
+  const now = new Date(2026, 10, 25, 16, 0);
+  const result = parseResetTime(
+    "You've hit your weekly limit. Resets Mon 12:00am.",
+    now
+  );
+  assert.ok(result, "should return a date");
+  assert.equal(result.getDay(), 1, "should be a Monday");
+  assert.equal(result.getHours(), 0);
+  assert.equal(result.getMinutes(), 0);
+  assert.ok(result > now);
+});
