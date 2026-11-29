@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { routePrompt } from "../src/router.mjs";
-import { loadState, saveState } from "../src/state.mjs";
+import { saveState } from "../src/state.mjs";
+
+const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
 
 let _tmpHome;
 let _origHome;
@@ -141,9 +145,10 @@ test("auth_expired provider is retried after clawsub reset clears state", () => 
   routePrompt("hello1", { config: baseConfig(["claude"]), batonStore: {}, runner });
   assert.equal(claudeCallCount, 0, "claude should be skipped while in cooldown");
 
-  const disk = loadState(_tmpHome);
-  delete disk.providers["claude"];
-  saveState(disk, _tmpHome);
+  const resetResult = spawnSync(process.execPath, [binPath, "reset", "claude"], {
+    env: { ...process.env, CLAWSUB_HOME: _tmpHome, HOME: _tmpHome },
+  });
+  assert.equal(resetResult.status, 0, "clawsub reset should exit 0");
 
   routePrompt("hello2", { config: baseConfig(["claude"]), batonStore: {}, runner });
   assert.equal(claudeCallCount, 1, "claude should be retried after state is reset");
