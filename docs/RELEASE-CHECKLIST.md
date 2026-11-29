@@ -119,3 +119,61 @@ npm deprecate openclaw-sub@<bad-version> "Reverted — see release notes"
 
 ### Re-run the promote step
 Go to Actions → CD — Continuous Delivery → find the run → re-run failed jobs. Edson's approval will be re-requested.
+
+---
+
+## v1.0 Release Gate
+
+v1.0 is tagged and promoted to `latest` on npm **only when `npm run gate:v1` exits 0**. This gate is separate from the normal CD flow and must be run manually before cutting v1.0.
+
+```bash
+npm run gate:v1
+```
+
+The gate passes when every e2e scenario is either:
+- **PASS** — scenario completed without error, or
+- no longer **BLOCKED** (all `KNOWN_BLOCKER` tickets resolved and removed).
+
+A single FAIL or BLOCKED scenario causes the gate to exit 1 and block the release.
+
+### Open blockers before v1.0
+
+Remove a row when the linked ticket merges and the scenario's `KNOWN_BLOCKER` line is deleted.
+
+*(No open blockers — table will be populated if new ones are added.)*
+
+### Steps to cut v1.0.0
+
+`next-version.mjs` guards against an accidental 0.x → 1.0.0 jump: when no tag matching
+`/^v?[1-9]/` exists in the repo (`hasV1 = false`), every breaking-change commit is treated
+as a minor bump instead of a major one — so `feat:`, `feat!:`, and `BREAKING CHANGE:` on a
+`v0.99.0` baseline all yield `0.100.0`, **not** `1.0.0`. The two-step bootstrap below
+unlocks the major bump while keeping the `production` approval gate intact.
+
+1. Run `npm run gate:v1` — must exit 0.
+2. Run `npm test` — all unit tests must pass.
+3. Update `CHANGELOG.md` with release notes.
+4. Bootstrap the v1 tag family so `hasV1` becomes `true` for `next-version.mjs`:
+   ```bash
+   # Place a v1-family tag on the first commit in the repo so git-describe
+   # still returns v0.99.0 (step 5) as SINCE when CD runs from main.
+   git tag v1.0.0-pre "$(git log --oneline | tail -1 | cut -d' ' -f1)"
+   git push origin v1.0.0-pre
+
+   # Pre-seed the 0.x baseline at HEAD (more recent than v1.0.0-pre, so
+   # git describe --tags --abbrev=0 returns v0.99.0, not v1.0.0-pre).
+   git tag v0.99.0 && git push origin v0.99.0
+   ```
+5. Open and merge one PR whose squash/merge commit starts with `feat!:` or includes a
+   `BREAKING CHANGE:` footer. CD will evaluate:
+   - `SINCE = v0.99.0` (most-recent tag reachable from main)
+   - `hasV1 = true` (`v1.0.0-pre` is in `git tag --list`)
+   - `bump = breaking` → `applyBump("0.99.0", "breaking", true)` → `"1.0.0"`
+
+   CD publishes `openclaw-sub@1.0.0` to npm with `--tag next`, then waits for the
+   `production` environment gate before promoting to `latest`.
+6. After `production` approval, verify:
+   ```bash
+   npm info openclaw-sub dist-tags
+   ```
+   `latest` should point to `1.0.0`.

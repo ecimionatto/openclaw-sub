@@ -2623,3 +2623,120 @@ test("cmdRun: all providers auth_expired — output includes auth_expired token 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("gate-v1.sh guard: e2e.yml delegates to scripts/gate-v1.sh", () => {
+  const e2eYml = fs.readFileSync(
+    new URL("../.github/workflows/e2e.yml", import.meta.url).pathname,
+    "utf8"
+  );
+  assert.ok(e2eYml.includes("scripts/gate-v1.sh"), "e2e.yml must call scripts/gate-v1.sh");
+  const gateV1Idx = e2eYml.indexOf("\n  gate-v1:");
+  assert.ok(gateV1Idx !== -1, "gate-v1 job must exist in e2e.yml");
+  const afterGateV1 = e2eYml.slice(gateV1Idx + 1);
+  const nextJobMatch = afterGateV1.match(/\n  [a-z][a-z-]+:/);
+  const gateV1Block = nextJobMatch
+    ? afterGateV1.slice(0, afterGateV1.indexOf(nextJobMatch[0]) + 1)
+    : afterGateV1;
+  assert.ok(
+    gateV1Block.includes("continue-on-error: true"),
+    "gate:v1 CI job must have continue-on-error: true"
+  );
+});
+
+test("gate-v1.sh exists and is executable", () => {
+  const gatePath = new URL("../scripts/gate-v1.sh", import.meta.url).pathname;
+  assert.ok(fs.existsSync(gatePath), "scripts/gate-v1.sh must exist");
+  const stat = fs.statSync(gatePath);
+  assert.ok(stat.mode & 0o111, "scripts/gate-v1.sh must be executable");
+});
+
+test("package.json has gate:v1 script pointing to scripts/gate-v1.sh", () => {
+  const pkg = JSON.parse(
+    fs.readFileSync(new URL("../package.json", import.meta.url).pathname, "utf8")
+  );
+  assert.ok(pkg.scripts["gate:v1"], "package.json must have a gate:v1 script");
+  assert.ok(
+    pkg.scripts["gate:v1"].includes("scripts/gate-v1.sh"),
+    "gate:v1 script must delegate to scripts/gate-v1.sh"
+  );
+});
+
+test("gate-v1.sh exits 0 when all fixture scenarios pass", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-v1-pass-"));
+  const scenariosDir = path.join(tmpDir, "scenarios");
+  const stubsDir = path.join(tmpDir, "stubs");
+  fs.mkdirSync(scenariosDir, { recursive: true });
+  fs.mkdirSync(stubsDir, { recursive: true });
+  fs.writeFileSync(path.join(scenariosDir, "01-pass.sh"), "#!/bin/sh\necho '  PASS: fixture'\n", { mode: 0o755 });
+  const fakeBin = path.join(tmpDir, "clawsub");
+  fs.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const gatePath = new URL("../scripts/gate-v1.sh", import.meta.url).pathname;
+  const result = spawnSync("bash", [gatePath], {
+    env: { ...process.env, CLAWSUB: fakeBin, SCENARIOS_DIR: scenariosDir, STUBS_DIR: stubsDir },
+    encoding: "utf8",
+  });
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  assert.strictEqual(result.status, 0, `gate should exit 0 on all-pass; stderr: ${result.stderr}`);
+});
+
+test("gate-v1.sh exits 1 when a fixture scenario fails", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-v1-fail-"));
+  const scenariosDir = path.join(tmpDir, "scenarios");
+  const stubsDir = path.join(tmpDir, "stubs");
+  fs.mkdirSync(scenariosDir, { recursive: true });
+  fs.mkdirSync(stubsDir, { recursive: true });
+  fs.writeFileSync(path.join(scenariosDir, "01-fail.sh"), "#!/bin/sh\necho '  FAIL: fixture'\nexit 1\n", { mode: 0o755 });
+  const fakeBin = path.join(tmpDir, "clawsub");
+  fs.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const gatePath = new URL("../scripts/gate-v1.sh", import.meta.url).pathname;
+  const result = spawnSync("bash", [gatePath], {
+    env: { ...process.env, CLAWSUB: fakeBin, SCENARIOS_DIR: scenariosDir, STUBS_DIR: stubsDir },
+    encoding: "utf8",
+  });
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  assert.strictEqual(result.status, 1, `gate should exit 1 on failure; stderr: ${result.stderr}`);
+});
+
+test("gate-v1.sh exits 1 when a fixture scenario is blocked (exit 42)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-v1-blocked-"));
+  const scenariosDir = path.join(tmpDir, "scenarios");
+  const stubsDir = path.join(tmpDir, "stubs");
+  fs.mkdirSync(scenariosDir, { recursive: true });
+  fs.mkdirSync(stubsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(scenariosDir, "01-blocked.sh"),
+    "#!/bin/sh\nexport KNOWN_BLOCKER=CS-TEST\necho '  BLOCKED: fixture'\nexit 42\n",
+    { mode: 0o755 }
+  );
+  const fakeBin = path.join(tmpDir, "clawsub");
+  fs.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const gatePath = new URL("../scripts/gate-v1.sh", import.meta.url).pathname;
+  const result = spawnSync("bash", [gatePath], {
+    env: { ...process.env, CLAWSUB: fakeBin, SCENARIOS_DIR: scenariosDir, STUBS_DIR: stubsDir },
+    encoding: "utf8",
+  });
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  assert.strictEqual(result.status, 1, `gate should exit 1 when blocked; stderr: ${result.stderr}`);
+});
+
+test("gate-v1.sh exits 1 when a blocked scenario unexpectedly passes", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-v1-unexpected-"));
+  const scenariosDir = path.join(tmpDir, "scenarios");
+  const stubsDir = path.join(tmpDir, "stubs");
+  fs.mkdirSync(scenariosDir, { recursive: true });
+  fs.mkdirSync(stubsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(scenariosDir, "01-unexpected-pass.sh"),
+    "#!/bin/sh\nexport KNOWN_BLOCKER=CS-TEST\necho '  PASS: unexpectedly'\nexit 0\n",
+    { mode: 0o755 }
+  );
+  const fakeBin = path.join(tmpDir, "clawsub");
+  fs.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const gatePath = new URL("../scripts/gate-v1.sh", import.meta.url).pathname;
+  const result = spawnSync("bash", [gatePath], {
+    env: { ...process.env, CLAWSUB: fakeBin, SCENARIOS_DIR: scenariosDir, STUBS_DIR: stubsDir },
+    encoding: "utf8",
+  });
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  assert.strictEqual(result.status, 1, `gate should exit 1 on unexpected pass; stderr: ${result.stderr}`);
+});
