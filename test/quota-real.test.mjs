@@ -115,6 +115,34 @@ test("parseResetTime timezone: DST fall-back – second occurrence is after now 
   assert.ok(result.getTime() > now.getTime());
 });
 
+test("parseResetTime timezone: DST fall-back – first occurrence chosen for eastern zone (Europe/London)", () => {
+  // Oct 25 2026: Europe/London fall-back at 01:00 BST (00:00Z); clocks go back to 00:00 GMT
+  // 01:30 BST = 2026-10-25T00:30:00Z (first), 01:30 GMT = 2026-10-25T01:30:00Z (second)
+  // now = 2026-10-25T00:00:00Z — before both occurrences; must pick the earlier one
+  const now = new Date("2026-10-25T00:00:00Z");
+  const result = parseResetTime(
+    "You've hit your 5-hour limit · resets 1:30am (Europe/London)",
+    now
+  );
+  assert.ok(result, "should return a date");
+  assert.equal(result.toISOString(), "2026-10-25T00:30:00.000Z");
+  assert.ok(result.getTime() > now.getTime());
+});
+
+test("parseResetTime timezone: DST fall-back – first occurrence chosen for eastern zone (Europe/Berlin)", () => {
+  // Oct 25 2026: Europe/Berlin fall-back at 03:00 CEST (01:00Z); clocks go back to 02:00 CET
+  // 02:30 CEST = 2026-10-25T00:30:00Z (first), 02:30 CET = 2026-10-25T01:30:00Z (second)
+  // now = 2026-10-25T00:00:00Z — before both occurrences; must pick the earlier one
+  const now = new Date("2026-10-25T00:00:00Z");
+  const result = parseResetTime(
+    "You've hit your 5-hour limit · resets 2:30am (Europe/Berlin)",
+    now
+  );
+  assert.ok(result, "should return a date");
+  assert.equal(result.toISOString(), "2026-10-25T00:30:00.000Z");
+  assert.ok(result.getTime() > now.getTime());
+});
+
 test("parseResetTime timezone: no-zone fallback preserves local-time behavior", () => {
   // Regression guard: without a timezone, existing logic is unchanged
   // now = Nov 25 2026 16:00 local – same as existing clawsub.test weekday test

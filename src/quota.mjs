@@ -36,8 +36,8 @@ const WEEKDAYS = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
 
 // Iteratively converge on the UTC ms for a given local year/month/day/hour/minute in `tz`.
 // Two iterations suffice for any real-world UTC offset; the third guards against edge cases.
-// For spring-forward gap times (nonexistent local times) the result lands at the first
-// valid instant after the gap. For fall-back ambiguous times use _localTimeToUTCCandidates.
+// For spring-forward gap times (nonexistent local times) the result lands past the gap but
+// the exact returned minute is unspecified. For fall-back ambiguous times use _localTimeToUTCCandidates.
 function _localTimeToUTC(year, month, day, hour, minute, tz) {
   const targetMs = Date.UTC(year, month, day, hour, minute, 0);
   let utcMs = targetMs;
@@ -61,18 +61,30 @@ function _isValidTimeZone(tz) {
 }
 
 // During DST fall-back, two UTC instants share the same local time; returns both ascending.
+// Probes ±30 min and ±60 min to cover both standard (1-hour) and Lord_Howe (30-minute) DST shifts.
 // For spring-forward gaps, returns only the first valid instant after the gap.
 function _localTimeToUTCCandidates(year, month, day, hour, minute, tz) {
   const first = _localTimeToUTC(year, month, day, hour, minute, tz);
-  const probe = new Date(first.getTime() + 3600_000);
-  const parts = new Intl.DateTimeFormat('en-CA', {
+  const fmt = new Intl.DateTimeFormat('en-CA', {
     timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', hour12: false,
-  }).formatToParts(probe);
-  const p = t => parseInt(parts.find(x => x.type === t)?.value ?? '0', 10);
-  const h = p('hour');
-  if ((h === 24 ? 0 : h) === hour && p('minute') === minute) return [first, probe];
-  return [first];
+  });
+  const matches = candidate => {
+    const parts = fmt.formatToParts(candidate);
+    const p = type => parseInt(parts.find(x => x.type === type)?.value ?? '0', 10);
+    const h = p('hour');
+    return (h === 24 ? 0 : h) === hour && p('minute') === minute;
+  };
+  const seen = new Set([first.getTime()]);
+  const candidates = [first];
+  for (const delta of [-3600_000, -1800_000, 1800_000, 3600_000]) {
+    const probe = new Date(first.getTime() + delta);
+    if (!seen.has(probe.getTime()) && matches(probe)) {
+      seen.add(probe.getTime());
+      candidates.push(probe);
+    }
+  }
+  return candidates.sort((a, b) => a.getTime() - b.getTime());
 }
 
 function _weekdayInTZ(date, tz) {
@@ -195,7 +207,8 @@ export function parseResetTime(output, now = new Date()) {
           if (next) return next;
           daysUntil = 7;
         }
-        return _localTimeToUTC(local.year, local.month, local.day + daysUntil, hour, minute, tz);
+        const futureCands = _localTimeToUTCCandidates(local.year, local.month, local.day + daysUntil, hour, minute, tz);
+        return futureCands.find(c => c.getTime() > now.getTime()) ?? futureCands[0];
       }
       const candidate = new Date(now);
       candidate.setHours(hour, minute, 0, 0);
@@ -231,7 +244,7 @@ export function parseResetTime(output, now = new Date()) {
 
   // 3. Same-day/next-day time of day: "resets 6:50pm" / "resets 3:20pm (America/New_York)"
   const timeMatch = output.match(
-    /resets(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)(?:\s*\(([^)]+)\))?/i
+    /resets(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)\b(?:\s*\(([^)]+)\))?/i
   );
   if (timeMatch) {
     let hour = Number.parseInt(timeMatch[1], 10) % 12;
@@ -244,7 +257,8 @@ export function parseResetTime(output, now = new Date()) {
       const next = _localTimeToUTCCandidates(local.year, local.month, local.day, hour, minute, tz)
         .find(c => c.getTime() > now.getTime());
       if (next) return next;
-      return _localTimeToUTC(local.year, local.month, local.day + 1, hour, minute, tz);
+      const nextDayCands = _localTimeToUTCCandidates(local.year, local.month, local.day + 1, hour, minute, tz);
+      return nextDayCands.find(c => c.getTime() > now.getTime()) ?? nextDayCands[0];
     }
     const candidate = new Date(now);
     candidate.setHours(hour, minute, 0, 0);
