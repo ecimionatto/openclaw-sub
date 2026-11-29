@@ -2338,216 +2338,141 @@ test("check-install-docs: backtick-wrapped, quoted, paren, and -y flag forms are
   }
 });
 
-// ── publish shell logic tests (bash -e safety) ────────────────────────────
-test("publish shell logic: OIDC success path prints output and exits 0", () => {
+// ── npm-publish.sh tests (run the actual script against a stub npm) ─────────
+const PUBLISH_SCRIPT = new URL("../scripts/npm-publish.sh", import.meta.url).pathname;
+
+test("npm-publish.sh guard: cd.yml delegates to scripts/npm-publish.sh", () => {
+  const cdYml = fs.readFileSync(
+    new URL("../.github/workflows/cd.yml", import.meta.url).pathname,
+    "utf8"
+  );
+  assert.ok(cdYml.includes("scripts/npm-publish.sh"), "cd.yml must call scripts/npm-publish.sh");
+});
+
+test("npm-publish.sh: OIDC success publishes and exits 0", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pub-test-"));
   try {
-    const stubNpm = path.join(tmpDir, "npm");
-    fs.writeFileSync(stubNpm, "#!/bin/sh\necho 'Published to npm'\nexit 0\n", { mode: 0o755 });
-    const script = `
-set -e
-PATH="${tmpDir}:$PATH"
-unset NODE_AUTH_TOKEN
-PUBLISH_OUT=$(unset NODE_AUTH_TOKEN; npm publish --tag next --access public --provenance 2>&1)
-echo "should not reach here"
+    const logFile = path.join(tmpDir, "npm.log");
+    fs.writeFileSync(
+      path.join(tmpDir, "npm"),
+      `#!/bin/sh
+echo "$*" >> "${logFile}"
+[ "$1" = "view" ] && exit 1
+echo "Published to npm"
 exit 0
-`;
-    // Test the if-form instead (correct form under bash -e)
-    const script2 = `
-set -e
-PATH="${tmpDir}:$PATH"
-NODE_AUTH_TOKEN=""
-if PUBLISH_OUT=$(unset NODE_AUTH_TOKEN; npm publish --tag next --access public --provenance 2>&1); then
-  echo "OIDC_OK"
-  echo "$PUBLISH_OUT"
-else
-  echo "OIDC_FAIL"
-  exit 1
-fi
-`;
-    const result = spawnSync("bash", ["-c", script2], { encoding: "utf8" });
+`,
+      { mode: 0o755 }
+    );
+    const result = spawnSync("bash", [PUBLISH_SCRIPT, "1.2.3"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, NODE_AUTH_TOKEN: "" },
+    });
     assert.equal(result.status, 0, `expected exit 0; stderr: ${result.stderr}`);
-    assert.ok(result.stdout.includes("OIDC_OK"), `expected OIDC_OK in output: ${result.stdout}`);
+    assert.ok(result.stdout.includes("OIDC trusted publisher"), `expected OIDC message: ${result.stdout}`);
+    const calls = fs.readFileSync(logFile, "utf8");
+    assert.ok(calls.includes("publish"), `expected publish call recorded: ${calls}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test("publish shell logic: OIDC failure with E401 falls back to NPM_TOKEN under bash -e", () => {
+test("npm-publish.sh: E401 with NPM_TOKEN falls back to token publish", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pub-test-"));
   try {
-    const stubNpm = path.join(tmpDir, "npm");
-    // First call (OIDC attempt, NODE_AUTH_TOKEN unset) fails with E401; second call (token) succeeds
+    const logFile = path.join(tmpDir, "npm.log");
     fs.writeFileSync(
-      stubNpm,
+      path.join(tmpDir, "npm"),
       `#!/bin/sh
-if [ -z "$NODE_AUTH_TOKEN" ]; then
-  echo "npm ERR! code E401" >&2
-  exit 1
-fi
+echo "$*" >> "${logFile}"
+[ "$1" = "view" ] && exit 1
+[ -z "$NODE_AUTH_TOKEN" ] && { echo "npm ERR! code E401"; exit 1; }
 echo "Published with token"
 exit 0
 `,
       { mode: 0o755 }
     );
-    const script = `
-set -e
-PATH="${tmpDir}:$PATH"
-export NODE_AUTH_TOKEN="fake-token"
-if PUBLISH_OUT=$(unset NODE_AUTH_TOKEN; npm publish --tag next --access public --provenance 2>&1); then
-  echo "OIDC_OK"
-elif echo "$PUBLISH_OUT" | grep -qE 'ENEEDAUTH|code E401|code E403|code E404'; then
-  echo "$PUBLISH_OUT"
-  if [ -n "$NODE_AUTH_TOKEN" ]; then
-    npm publish --tag next --access public
-    echo "TOKEN_FALLBACK_OK"
-  else
-    echo "SKIP_NO_TOKEN"
-  fi
-else
-  echo "UNEXPECTED_FAIL"
-  echo "$PUBLISH_OUT"
-  exit 1
-fi
-`;
-    const result = spawnSync("bash", ["-c", script], { encoding: "utf8" });
+    const result = spawnSync("bash", [PUBLISH_SCRIPT, "1.2.3"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, NODE_AUTH_TOKEN: "fake-token" },
+    });
     assert.equal(result.status, 0, `expected exit 0; stderr: ${result.stderr}`);
-    assert.ok(
-      result.stdout.includes("TOKEN_FALLBACK_OK"),
-      `expected TOKEN_FALLBACK_OK: ${result.stdout}`
-    );
+    const calls = fs.readFileSync(logFile, "utf8");
+    assert.equal(calls.split("publish").length - 1, 2, `expected 2 publish calls: ${calls}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test("publish shell logic: OIDC failure with E404 falls back to NPM_TOKEN under bash -e", () => {
+test("npm-publish.sh: E404 with NPM_TOKEN falls back to token publish", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pub-test-"));
   try {
-    const stubNpm = path.join(tmpDir, "npm");
+    const logFile = path.join(tmpDir, "npm.log");
     fs.writeFileSync(
-      stubNpm,
+      path.join(tmpDir, "npm"),
       `#!/bin/sh
-if [ -z "$NODE_AUTH_TOKEN" ]; then
-  echo "npm ERR! code E404 PUT https://registry.npmjs.org/openclaw-sub" >&2
-  exit 1
-fi
+echo "$*" >> "${logFile}"
+[ "$1" = "view" ] && exit 1
+[ -z "$NODE_AUTH_TOKEN" ] && { echo "npm ERR! code E404 PUT https://registry.npmjs.org/openclaw-sub"; exit 1; }
 echo "Published with token"
 exit 0
 `,
       { mode: 0o755 }
     );
-    const script = `
-set -e
-PATH="${tmpDir}:$PATH"
-export NODE_AUTH_TOKEN="fake-token"
-if PUBLISH_OUT=$(unset NODE_AUTH_TOKEN; npm publish --tag next --access public --provenance 2>&1); then
-  echo "OIDC_OK"
-elif echo "$PUBLISH_OUT" | grep -qE 'ENEEDAUTH|code E401|code E403|code E404'; then
-  echo "$PUBLISH_OUT"
-  if [ -n "$NODE_AUTH_TOKEN" ]; then
-    npm publish --tag next --access public
-    echo "TOKEN_FALLBACK_OK"
-  else
-    echo "SKIP_NO_TOKEN"
-  fi
-else
-  echo "UNEXPECTED_FAIL"
-  echo "$PUBLISH_OUT"
-  exit 1
-fi
-`;
-    const result = spawnSync("bash", ["-c", script], { encoding: "utf8" });
+    const result = spawnSync("bash", [PUBLISH_SCRIPT, "1.2.3"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, NODE_AUTH_TOKEN: "fake-token" },
+    });
     assert.equal(result.status, 0, `expected exit 0; stderr: ${result.stderr}`);
-    assert.ok(
-      result.stdout.includes("TOKEN_FALLBACK_OK"),
-      `expected TOKEN_FALLBACK_OK: ${result.stdout}`
-    );
+    const calls = fs.readFileSync(logFile, "utf8");
+    assert.equal(calls.split("publish").length - 1, 2, `expected 2 publish calls: ${calls}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test("publish shell logic: OIDC failure with no token and auth error skips under bash -e", () => {
+test("npm-publish.sh: auth failure without NPM_TOKEN skips and exits 0", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pub-test-"));
   try {
-    const stubNpm = path.join(tmpDir, "npm");
     fs.writeFileSync(
-      stubNpm,
+      path.join(tmpDir, "npm"),
       `#!/bin/sh
-echo "npm ERR! code E401" >&2
+[ "$1" = "view" ] && exit 1
+echo "npm ERR! code E401"
 exit 1
 `,
       { mode: 0o755 }
     );
-    const script = `
-set -e
-PATH="${tmpDir}:$PATH"
-NODE_AUTH_TOKEN=""
-if PUBLISH_OUT=$(unset NODE_AUTH_TOKEN; npm publish --tag next --access public --provenance 2>&1); then
-  echo "OIDC_OK"
-elif echo "$PUBLISH_OUT" | grep -qE 'ENEEDAUTH|code E401|code E403|code E404'; then
-  echo "$PUBLISH_OUT"
-  if [ -n "$NODE_AUTH_TOKEN" ]; then
-    npm publish --tag next --access public
-    echo "TOKEN_FALLBACK_OK"
-  else
-    echo "SKIP_NO_TOKEN"
-  fi
-else
-  echo "UNEXPECTED_FAIL"
-  echo "$PUBLISH_OUT"
-  exit 1
-fi
-`;
-    const result = spawnSync("bash", ["-c", script], { encoding: "utf8" });
-    assert.equal(result.status, 0, `expected exit 0; stderr: ${result.stderr}`);
-    assert.ok(
-      result.stdout.includes("SKIP_NO_TOKEN"),
-      `expected SKIP_NO_TOKEN: ${result.stdout}`
-    );
+    const result = spawnSync("bash", [PUBLISH_SCRIPT, "1.2.3"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, NODE_AUTH_TOKEN: "" },
+    });
+    assert.equal(result.status, 0, `expected exit 0 (skip); stderr: ${result.stderr}`);
+    assert.ok(result.stdout.includes("skipping"), `expected skip notice: ${result.stdout}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test("publish shell logic: unexpected failure exits non-zero under bash -e", () => {
+test("npm-publish.sh: unrelated failure exits non-zero and prints output", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pub-test-"));
   try {
-    const stubNpm = path.join(tmpDir, "npm");
     fs.writeFileSync(
-      stubNpm,
+      path.join(tmpDir, "npm"),
       `#!/bin/sh
-echo "npm ERR! network timeout" >&2
+[ "$1" = "view" ] && exit 1
+echo "npm ERR! network timeout"
 exit 1
 `,
       { mode: 0o755 }
     );
-    const script = `
-set -e
-PATH="${tmpDir}:$PATH"
-NODE_AUTH_TOKEN=""
-if PUBLISH_OUT=$(unset NODE_AUTH_TOKEN; npm publish --tag next --access public --provenance 2>&1); then
-  echo "OIDC_OK"
-elif echo "$PUBLISH_OUT" | grep -qE 'ENEEDAUTH|code E401|code E403|code E404'; then
-  echo "$PUBLISH_OUT"
-  if [ -n "$NODE_AUTH_TOKEN" ]; then
-    npm publish --tag next --access public
-    echo "TOKEN_FALLBACK_OK"
-  else
-    echo "SKIP_NO_TOKEN"
-  fi
-else
-  echo "UNEXPECTED_FAIL"
-  echo "$PUBLISH_OUT" >&2
-  exit 1
-fi
-`;
-    const result = spawnSync("bash", ["-c", script], { encoding: "utf8" });
+    const result = spawnSync("bash", [PUBLISH_SCRIPT, "1.2.3"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, NODE_AUTH_TOKEN: "" },
+    });
     assert.notEqual(result.status, 0, `expected non-zero exit; stdout: ${result.stdout}`);
     assert.ok(
-      result.stdout.includes("UNEXPECTED_FAIL"),
-      `expected UNEXPECTED_FAIL: ${result.stdout}`
+      result.stdout.includes("network timeout") || result.stderr.includes("network timeout"),
+      `expected error output: stdout=${result.stdout} stderr=${result.stderr}`
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
