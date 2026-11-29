@@ -82,6 +82,39 @@ test("parseResetTime timezone: DST spring-forward – 3:00am on March 8 2026 (Am
   assert.ok(result.getTime() > now.getTime());
 });
 
+test("parseResetTime: unrecognised parenthesised suffix falls back to local-time (time-of-day)", () => {
+  // "in 2 hours" is not a valid IANA timezone; should not throw, falls back to local time
+  const now = new Date(2026, 10, 25, 10, 0, 0); // 10:00 local
+  const result = parseResetTime("resets 3pm (in 2 hours)", now);
+  assert.ok(result, "should return a date without throwing");
+  assert.equal(result.getHours(), 15, "should use local 3pm");
+  assert.ok(result.getTime() > now.getTime());
+});
+
+test("parseResetTime: unrecognised parenthesised suffix falls back to local-time (weekday)", () => {
+  // "UTC+2" is not a valid IANA timezone; should not throw, falls back to local weekday logic
+  const now = new Date(2026, 10, 25, 10, 0, 0); // Nov 25 2026 local (Wednesday)
+  const result = parseResetTime("resets Mon 12:00am (UTC+2)", now);
+  assert.ok(result, "should return a date without throwing");
+  assert.equal(result.getDay(), 1, "should be Monday");
+  assert.equal(result.getHours(), 0);
+  assert.ok(result.getTime() > now.getTime());
+});
+
+test("parseResetTime timezone: DST fall-back – second occurrence is after now (America/New_York)", () => {
+  // Nov 1 2026 06:00Z = 01:00 EST (after the 02:00EDT→01:00EST fall-back at 06:00Z)
+  // 1:30am EDT (05:30Z) already passed; 1:30am EST (06:30Z) is still ahead
+  const now = new Date("2026-11-01T06:00:00Z");
+  const result = parseResetTime(
+    "You've hit your 5-hour limit · resets 1:30am (America/New_York)",
+    now
+  );
+  assert.ok(result, "should return a date");
+  // Should pick 06:30Z (the EST occurrence on the same day), not next-day 06:30Z
+  assert.equal(result.toISOString(), "2026-11-01T06:30:00.000Z");
+  assert.ok(result.getTime() > now.getTime());
+});
+
 test("parseResetTime timezone: no-zone fallback preserves local-time behavior", () => {
   // Regression guard: without a timezone, existing logic is unchanged
   // now = Nov 25 2026 16:00 local – same as existing clawsub.test weekday test

@@ -34,8 +34,10 @@ const MONTHS = {
 
 const WEEKDAYS = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
 
-// Iteratively find the UTC ms for a given local year/month/day/hour/minute in `tz`.
-// Two iterations are enough for any real-world UTC offset including DST transitions.
+// Iteratively converge on the UTC ms for a given local year/month/day/hour/minute in `tz`.
+// Two iterations suffice for any real-world UTC offset; the third guards against edge cases.
+// For spring-forward gap times (nonexistent local times) the result lands at the first
+// valid instant after the gap. For fall-back ambiguous times use _localTimeToUTCCandidates.
 function _localTimeToUTC(year, month, day, hour, minute, tz) {
   const targetMs = Date.UTC(year, month, day, hour, minute, 0);
   let utcMs = targetMs;
@@ -51,6 +53,26 @@ function _localTimeToUTC(year, month, day, hour, minute, tz) {
     utcMs += targetMs - tzMs;
   }
   return new Date(utcMs);
+}
+
+function _isValidTimeZone(tz) {
+  try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; }
+  catch { return false; }
+}
+
+// During DST fall-back, two UTC instants share the same local time; returns both ascending.
+// For spring-forward gaps, returns only the first valid instant after the gap.
+function _localTimeToUTCCandidates(year, month, day, hour, minute, tz) {
+  const first = _localTimeToUTC(year, month, day, hour, minute, tz);
+  const probe = new Date(first.getTime() + 3600_000);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  }).formatToParts(probe);
+  const p = t => parseInt(parts.find(x => x.type === t)?.value ?? '0', 10);
+  const h = p('hour');
+  if ((h === 24 ? 0 : h) === hour && p('minute') === minute) return [first, probe];
+  return [first];
 }
 
 function _weekdayInTZ(date, tz) {
@@ -161,13 +183,18 @@ export function parseResetTime(output, now = new Date()) {
       const meridiem = (weekdayMatch[4] || "").toLowerCase();
       if (meridiem === "pm" && hour < 12) hour += 12;
       if (meridiem === "am" && hour === 12) hour = 0;
-      const tz = weekdayMatch[5]?.trim();
+      const rawTzW = weekdayMatch[5]?.trim();
+      const tz = rawTzW && _isValidTimeZone(rawTzW) ? rawTzW : null;
       if (tz) {
         const local = _nowPartsInTZ(now, tz);
         const todayWeekday = _weekdayInTZ(now, tz);
-        const todayCandidate = _localTimeToUTC(local.year, local.month, local.day, hour, minute, tz);
         let daysUntil = (targetDay - todayWeekday + 7) % 7;
-        if (daysUntil === 0 && todayCandidate.getTime() <= now.getTime()) daysUntil = 7;
+        if (daysUntil === 0) {
+          const next = _localTimeToUTCCandidates(local.year, local.month, local.day, hour, minute, tz)
+            .find(c => c.getTime() > now.getTime());
+          if (next) return next;
+          daysUntil = 7;
+        }
         return _localTimeToUTC(local.year, local.month, local.day + daysUntil, hour, minute, tz);
       }
       const candidate = new Date(now);
@@ -210,11 +237,13 @@ export function parseResetTime(output, now = new Date()) {
     let hour = Number.parseInt(timeMatch[1], 10) % 12;
     if (timeMatch[3].toLowerCase() === "pm") hour += 12;
     const minute = Number.parseInt(timeMatch[2] || "0", 10);
-    const tz = timeMatch[4]?.trim();
+    const rawTz = timeMatch[4]?.trim();
+    const tz = rawTz && _isValidTimeZone(rawTz) ? rawTz : null;
     if (tz) {
       const local = _nowPartsInTZ(now, tz);
-      const todayCandidate = _localTimeToUTC(local.year, local.month, local.day, hour, minute, tz);
-      if (todayCandidate.getTime() > now.getTime()) return todayCandidate;
+      const next = _localTimeToUTCCandidates(local.year, local.month, local.day, hour, minute, tz)
+        .find(c => c.getTime() > now.getTime());
+      if (next) return next;
       return _localTimeToUTC(local.year, local.month, local.day + 1, hour, minute, tz);
     }
     const candidate = new Date(now);
