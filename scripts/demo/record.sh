@@ -6,7 +6,7 @@
 # Env overrides (all optional):
 #   CLAWSUB      path to clawsub binary (default: $REPO_ROOT/bin/clawsub.mjs)
 #   DEMO_DIR     output directory      (default: <repo>/docs/demo)
-#   DEMO_SPEED   sleep between steps   (default: 3s for recording, 0 in tests)
+#   DEMO_SPEED   sleep between steps   (default: 5s for recording, 0 in tests)
 #   STUB_LOG     path for stub invocation log (default: $DEMO_HOME/stub.log)
 #   NO_RECORD    set to 1 to skip asciinema, run live
 set -euo pipefail
@@ -32,16 +32,23 @@ export HOME="$DEMO_HOME"
 # Respect a caller-supplied STUB_LOG (lets tests read it after the script exits).
 export STUB_LOG="${STUB_LOG:-$DEMO_HOME/stub.log}"
 export CLAWSUB_BIN
-export DEMO_SPEED="${DEMO_SPEED:-3}"
+export DEMO_SPEED="${DEMO_SPEED:-5}"
 export PATH="$STUBS_DIR:$PATH"
+
+# The inner script writes this only on success; outer script checks it after asciinema exits.
+SUCCESS_FILE="$DEMO_HOME/demo.success"
+export SUCCESS_FILE
 
 # ── demo script (written to file so asciinema can exec it cleanly) ───────────
 DEMO_SCRIPT="$DEMO_HOME/run-demo.sh"
 cat > "$DEMO_SCRIPT" << 'INNER'
 #!/usr/bin/env bash
 set -euo pipefail
-_p() { sleep "${DEMO_SPEED:-3}"; }
+_p() { sleep "${DEMO_SPEED:-5}"; }
 _t() { printf '\n$ %s\n' "$*"; }
+
+# Reset log so only this run's invocations are verified — no stale lines.
+: > "${STUB_LOG:?STUB_LOG must be set}"
 
 echo ""
 echo "┌──────────────────────────────────────────────────────────────┐"
@@ -68,59 +75,105 @@ _p
 
 # Step 4: next run — Claude hits quota; clawsub fails over to Codex with baton context
 _t "clawsub run --session cs33-demo \"summarise recent commits and open a draft PR\""
+CLAWSUB_RUN_RC=0
 STUB_CLAUDE_MODE=quota "$CLAWSUB_BIN" run --session cs33-demo \
-  "summarise recent commits and open a draft PR" 2>&1
-RC=$?
+  "summarise recent commits and open a draft PR" 2>&1 || CLAWSUB_RUN_RC=$?
 _p
 
-if [ $RC -ne 0 ]; then
+if [ "$CLAWSUB_RUN_RC" -ne 0 ]; then
   echo "" >&2
-  echo "ERROR: clawsub run exited $RC — failover to Codex did not succeed" >&2
-  exit $RC
+  echo "ERROR: clawsub run exited $CLAWSUB_RUN_RC — failover to Codex did not succeed" >&2
+  exit "$CLAWSUB_RUN_RC"
 fi
 
-# Step 5: verify STUB_LOG shows both providers were actually invoked
-if [ -f "${STUB_LOG:-}" ]; then
-  if ! grep -q '^claude ' "$STUB_LOG"; then
-    echo "ERROR: Claude stub was never invoked (expected quota hit)" >&2
-    exit 1
-  fi
-  if ! grep -q '^codex ' "$STUB_LOG"; then
-    echo "ERROR: Codex stub was never invoked (expected failover)" >&2
-    exit 1
-  fi
+# Step 5: verify STUB_LOG shows both providers were actually invoked in this run
+if ! grep -q '^claude ' "$STUB_LOG"; then
+  echo "ERROR: Claude stub was never invoked (expected quota hit)" >&2
+  exit 1
 fi
+if ! grep -q '^codex ' "$STUB_LOG"; then
+  echo "ERROR: Codex stub was never invoked (expected failover)" >&2
+  exit 1
+fi
+
+# Step 6: verify baton context from the prior turn reached Codex.
+# The codex stub logs all args including the multi-line baton prompt; search the full log.
+if ! grep -q "stub-claude-response" "$STUB_LOG"; then
+  echo "ERROR: Codex was not passed baton context from the prior turn" >&2
+  exit 1
+fi
+
+# Step 7: show the baton context Codex actually received (excerpt around the prior turn)
+_t "# Baton context Codex received (prior-turn excerpt):"
+grep -A 3 "stub-claude-response" "$STUB_LOG" | head -c 500
+echo ""
+_p
 
 echo ""
 echo "✓ Failover confirmed: Claude quota hit → Codex continued with baton context."
+
+# Mark success so the outer script knows asciinema's exit 0 is real, not a swallowed failure.
+: > "${SUCCESS_FILE:?SUCCESS_FILE must be set}"
 INNER
 chmod +x "$DEMO_SCRIPT"
+
+# ── detect asciinema version and choose the right terminal-size flags ─────────
+_asciinema_size_flags() {
+  local ver major
+  ver=$(asciinema --version 2>&1 | grep -oE '[0-9]+\.[0-9]+' | head -1)
+  major="${ver%%.*}"
+  if [ "${major:-2}" -ge 3 ]; then
+    echo "--window-size 100x30"
+  else
+    echo "--cols 100 --rows 30"
+  fi
+}
 
 # ── record or run ─────────────────────────────────────────────────────────────
 if [ "${NO_RECORD:-0}" = "1" ] || ! command -v asciinema >/dev/null 2>&1; then
   [ "${NO_RECORD:-0}" != "1" ] && echo "==> asciinema not found — running demo live (no recording)"
-  bash "$DEMO_SCRIPT"
-  INNER_RC=$?
-  if [ $INNER_RC -ne 0 ]; then
+  INNER_RC=0
+  bash "$DEMO_SCRIPT" || INNER_RC=$?
+  if [ "$INNER_RC" -ne 0 ]; then
     echo "ERROR: demo script exited $INNER_RC" >&2
-    exit $INNER_RC
+    exit "$INNER_RC"
+  fi
+  if [ ! -f "$SUCCESS_FILE" ]; then
+    echo "ERROR: demo script exited 0 but success marker was not written" >&2
+    exit 1
   fi
   echo ""
   echo "To record: install asciinema ( https://asciinema.org ) and re-run this script."
 else
-  echo "==> Recording with asciinema -> $CAST_FILE"
-  asciinema rec --overwrite --cols 100 --rows 30 \
-    -c "bash '$DEMO_SCRIPT'" "$CAST_FILE"
-  RECORD_RC=$?
-  if [ $RECORD_RC -ne 0 ]; then
-    echo "ERROR: asciinema exited $RECORD_RC; cast may be incomplete" >&2
-    exit $RECORD_RC
+  CAST_TMP="$CAST_FILE.tmp"
+  SIZE_FLAGS=$(_asciinema_size_flags)
+  echo "==> Recording with asciinema -> $CAST_TMP"
+  RECORD_RC=0
+  # shellcheck disable=SC2086
+  asciinema rec --overwrite $SIZE_FLAGS \
+    -c "bash '$DEMO_SCRIPT'" "$CAST_TMP" || RECORD_RC=$?
+  if [ "$RECORD_RC" -ne 0 ]; then
+    echo "ERROR: asciinema exited $RECORD_RC; cast discarded" >&2
+    rm -f "$CAST_TMP"
+    exit "$RECORD_RC"
   fi
+  if [ ! -f "$SUCCESS_FILE" ]; then
+    echo "ERROR: asciinema exited 0 but inner demo script did not succeed; cast discarded" >&2
+    rm -f "$CAST_TMP"
+    exit 1
+  fi
+  mv "$CAST_TMP" "$CAST_FILE"
   echo "==> Cast saved: $CAST_FILE"
 
   if command -v agg >/dev/null 2>&1; then
     GIF_FILE="${CAST_FILE%.cast}.gif"
-    agg "$CAST_FILE" "$GIF_FILE" && echo "==> GIF saved: $GIF_FILE" || echo "==> agg failed; GIF not generated"
+    GIF_RC=0
+    agg "$CAST_FILE" "$GIF_FILE" || GIF_RC=$?
+    if [ "$GIF_RC" -eq 0 ]; then
+      echo "==> GIF saved: $GIF_FILE"
+    else
+      echo "==> agg failed; GIF not generated"
+    fi
   fi
 fi
 

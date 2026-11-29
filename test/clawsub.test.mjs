@@ -2783,12 +2783,127 @@ test("scripts/demo/record.sh runs the failover demo with stub CLIs (no asciinema
     result.stdout.includes("Failover confirmed"),
     `expected "Failover confirmed" in demo output; got:\n${result.stdout}`
   );
+  // Claude stub must have been invoked (quota hit) during the failover run, not just the seed turn.
   assert.ok(
     /^claude /m.test(stubLog),
-    `expected Claude stub to be invoked (quota hit); stub.log:\n${stubLog}`
+    `expected Claude stub to be invoked for quota hit; stub.log:\n${stubLog}`
   );
+  // Codex stub must have been invoked for failover.
   assert.ok(
     /^codex /m.test(stubLog),
     `expected Codex stub to be invoked after failover; stub.log:\n${stubLog}\nstdout:\n${result.stdout}`
+  );
+  // Baton context from the prior successful turn must appear in the Codex invocation.
+  // The stub logs all args including the multi-line baton prompt, so search the full log.
+  assert.ok(
+    /stub-claude-response/i.test(stubLog),
+    `expected prior-turn baton context in Codex invocation; stub log:\n${stubLog}`
+  );
+});
+
+test("scripts/demo/record.sh exits non-zero without 'Failover confirmed' when Codex also fails", () => {
+  const repoRoot = new URL("..", import.meta.url).pathname;
+  const stubsDir = path.join(repoRoot, "test/e2e/stubs");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "demo-record-fail-"));
+  const stubLogPath = path.join(tmpDir, "stub.log");
+  const recordPath = new URL("../scripts/demo/record.sh", import.meta.url).pathname;
+  const clawsubBin = new URL("../bin/clawsub.mjs", import.meta.url).pathname;
+
+  const result = spawnSync("bash", [recordPath], {
+    env: {
+      ...process.env,
+      CLAWSUB: clawsubBin,
+      DEMO_DIR: path.join(tmpDir, "demo-out"),
+      PATH: `${stubsDir}:${process.env.PATH}`,
+      DEMO_SPEED: "0",
+      NO_RECORD: "1",
+      STUB_LOG: stubLogPath,
+      STUB_CLAUDE_MODE: "quota",
+      STUB_CODEX_MODE: "quota",
+    },
+    encoding: "utf8",
+    timeout: 30000,
+  });
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+
+  assert.notStrictEqual(result.status, 0, "record.sh must exit non-zero when both providers fail");
+  assert.ok(
+    !result.stdout.includes("Failover confirmed"),
+    `"Failover confirmed" must not appear when Codex also fails; stdout:\n${result.stdout}`
+  );
+});
+
+test("scripts/demo/record.sh propagates inner script failure even when stub asciinema exits 0", () => {
+  const repoRoot = new URL("..", import.meta.url).pathname;
+  const stubsDir = path.join(repoRoot, "test/e2e/stubs");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "demo-asciinema-stub-"));
+  const stubLogPath = path.join(tmpDir, "stub.log");
+  const demoDirOverride = path.join(tmpDir, "demo-out");
+  const recordPath = new URL("../scripts/demo/record.sh", import.meta.url).pathname;
+  const clawsubBin = new URL("../bin/clawsub.mjs", import.meta.url).pathname;
+
+  // Stub asciinema: logs its args to ASCIINEMA_AUDIT_LOG (separate from STUB_LOG so the inner
+  // script's log-reset doesn't erase the asciinema invocation record), runs the -c command,
+  // but always exits 0 — simulating asciinema 2.x swallowing inner-command failures.
+  const asciinemaAuditLog = path.join(tmpDir, "asciinema-audit.log");
+  const stubBinDir = path.join(tmpDir, "stub-bin");
+  fs.mkdirSync(stubBinDir);
+  const asciinemaStub = path.join(stubBinDir, "asciinema");
+  fs.writeFileSync(
+    asciinemaStub,
+    `#!/bin/sh
+[ -n "$ASCIINEMA_AUDIT_LOG" ] && printf 'asciinema %s\\n' "$*" >> "$ASCIINEMA_AUDIT_LOG"
+case "$1" in
+  --version) echo "asciinema 2.4.0"; exit 0 ;;
+  rec)
+    # Extract the -c argument and run it; ignore its exit code to simulate asciinema 2.x behaviour.
+    shift
+    CMD=""
+    while [ $# -gt 0 ]; do
+      case "$1" in -c) CMD="$2"; shift 2 ;; *) shift ;; esac
+    done
+    [ -n "$CMD" ] && eval "$CMD" || true
+    exit 0
+    ;;
+esac
+exit 0
+`
+  );
+  fs.chmodSync(asciinemaStub, 0o755);
+
+  // STUB_CODEX_MODE=quota -> inner script will fail (no failover), but stub asciinema exits 0.
+  const result = spawnSync("bash", [recordPath], {
+    env: {
+      ...process.env,
+      CLAWSUB: clawsubBin,
+      DEMO_DIR: demoDirOverride,
+      PATH: `${stubBinDir}:${stubsDir}:${process.env.PATH}`,
+      DEMO_SPEED: "0",
+      STUB_LOG: stubLogPath,
+      ASCIINEMA_AUDIT_LOG: asciinemaAuditLog,
+      STUB_CLAUDE_MODE: "quota",
+      STUB_CODEX_MODE: "quota",
+    },
+    encoding: "utf8",
+    timeout: 30000,
+  });
+
+  // Verify asciinema was actually called with the right rec subcommand.
+  const auditLog = fs.existsSync(asciinemaAuditLog) ? fs.readFileSync(asciinemaAuditLog, "utf8") : "";
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+
+  assert.ok(
+    /^asciinema rec /m.test(auditLog),
+    `expected stub asciinema to be called with 'rec'; audit log:\n${auditLog}`
+  );
+  assert.notStrictEqual(
+    result.status,
+    0,
+    `record.sh must exit non-zero when inner script fails even if asciinema exits 0;\nstdout: ${result.stdout}\nstderr: ${result.stderr}`
+  );
+  assert.ok(
+    !result.stdout.includes("Failover confirmed"),
+    `"Failover confirmed" must not appear on failed inner run; stdout:\n${result.stdout}`
   );
 });
