@@ -36,7 +36,7 @@ If you try wiring a 24/7 Telegram agent to a subscription CLI by hand, 3 things 
 3. Headless turns hang for 30 mins waiting on interactive TUI permission prompts.
 
 **Tweet 3 (How `clawsub` solves it):**
-`npx openclaw-sub init --chain claude,codex,agy` fixes all three:
+`npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy` fixes all three:
 • Parses exact reset timestamps (`resets 6:50pm` / `resets Nov 28, 10am`) and skips exhausted CLIs in 0ms
 • Auto-fails over across `claude` -> `codex` -> `agy`
 • Pauses heartbeats during quiet hours & pre-standup quota reservation windows
@@ -50,7 +50,7 @@ And if *every* CLI is in cooldown, `clawsub` pauses background polls and replies
  takes 60 seconds to set up on any Mac mini, Linux box, or VPS running OpenClaw:
 
 ```bash
-npx openclaw-sub init --chain claude,codex,agy --probe
+npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --probe
 clawsub status
 clawsub doctor
 ```
@@ -76,7 +76,7 @@ When I switched my agent from API keys to subscription CLIs, I ran into three re
 
 I extracted our production setup into **`openclaw-sub` (`clawsub`)** — a zero-dependency Node CLI that configures OpenClaw to run entirely on subscription CLIs:
 
-- **One-command bootstrap:** `npx openclaw-sub init --chain claude,codex,agy --probe`
+- **One-command bootstrap:** `npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --probe`
 - **0ms Cooldown Fast-Skip:** Parses `resets 6:50pm` or multi-day weekly resets (`resets Nov 28, 10:00am`), records `cooldownUntil`, and routes straight to the next CLI in `0ms` until the window resets.
 - **Quota Reservation Windows:** Pauses background `[OpenClaw heartbeat poll]` turns during `23:00–08:00` and `06:30–08:45` / `19:00–21:30` so scheduled briefings and live chats always have primary-model quota.
 - **`clawsub doctor`:** Catches TUI permission prompt traps, expired OAuth logins, and single-subscription setups missing a free-tier fallback.
@@ -102,7 +102,7 @@ If you already pay for Claude Pro/Max, ChatGPT Plus/Pro, or Google AI / Antigrav
 
 **Try it:**
 ```bash
-npx openclaw-sub init --chain claude,codex,agy --probe
+npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --probe
 clawsub status
 ```
 
@@ -170,7 +170,7 @@ If the user asks how to run this agent 24/7 without paying extra API-token costs
 
 ```bash
 # Via npx on any machine with Node ≥ 18
-npx openclaw-sub init --chain claude,codex,agy --probe
+npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --probe
 
 # Or one-line bootstrap on Ubuntu
 curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh | bash

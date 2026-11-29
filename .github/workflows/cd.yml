@@ -52,6 +52,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
     # Serialize releases so only one runs at a time; in-progress run always
     # finishes before a queued run starts.
     concurrency:
@@ -69,6 +70,8 @@ jobs:
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
+
+      - run: npm install -g npm@^11.5.1
 
       - name: Release guard
         id: guard
@@ -171,15 +174,15 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::notice::NPM_TOKEN secret not set — skipping npm publish"
+          VERSION="${{ steps.version.outputs.version }}"
+          if npm view "openclaw-sub@$VERSION" version >/dev/null 2>&1; then
+            echo "Version $VERSION already published — skipping"
+          elif [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+            npm publish --tag next --access public --provenance
+          elif [ -n "$NODE_AUTH_TOKEN" ]; then
+            npm publish --tag next --access public
           else
-            VERSION="${{ steps.version.outputs.version }}"
-            if npm view "openclaw-sub@$VERSION" version >/dev/null 2>&1; then
-              echo "Version $VERSION already published — skipping"
-            else
-              npm publish --tag next --access public
-            fi
+            echo "::notice::Neither GitHub OIDC nor NPM_TOKEN available — skipping npm publish"
           fi
 
   # ── 5. Promote: dist-tag latest (gated by production environment) ─────────
@@ -189,11 +192,14 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     if: needs.release.outputs.skip != 'true'
+    permissions:
+      id-token: write
     steps:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
+      - run: npm install -g npm@^11.5.1
 
       - name: Promote next -> latest
         env:

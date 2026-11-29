@@ -26,11 +26,35 @@ Releases are **fully automated**. Every green push to `main` triggers the CD pip
 | `feat!:`, `fix!:`, or `BREAKING CHANGE:` footer | **major** | Capped as **minor** until the repo has a `v1.x` tag |
 | No qualifying commits | **patch** | Floor: at least one bump per merge |
 
+## One-time human setup: npm OIDC trusted publishing
+
+The CD pipeline uses **npm OIDC trusted publishing** (Granular Access Tokens) so it can publish without a stored `NPM_TOKEN`. This requires a one-time configuration on [npmjs.com](https://www.npmjs.com):
+
+1. Log in as `ecimionatto` on npmjs.com.
+2. Go to **Account → Access Tokens → Generate New Token → Granular Access Token**.
+3. Under **Allowed IP ranges**, choose **Any**.
+4. Under **Packages and scopes**, select `openclaw-sub` → **Read and write**.
+5. Under **Organizations**, leave blank (personal package).
+6. Under **Trusted Publishing**, add:
+   - **GitHub repository**: `ecimionatto/openclaw-sub`
+   - **Workflow filename**: `cd.yml`
+   - **Environment**: *(leave blank)*
+7. Click **Generate token** — no need to copy it; npm retrieves it via OIDC at publish time.
+8. Run the **first manual publish** to register the package name before OIDC can be used:
+   ```bash
+   git checkout main
+   npm version 0.3.0 --no-git-tag-version
+   npm publish --access public
+   ```
+9. After first publish, verify: `npm view openclaw-sub` should return package info.
+
+> **Config expiry**: trusted publisher config expires if unused for **2 days**. If the CD pipeline hasn't run after setup, re-configure it.
+
 ## Secrets & environments required
 
 | Secret / Setting | Where to set | Purpose |
 |-----------------|--------------|---------|
-| `NPM_TOKEN` | Repo → Settings → Secrets → Actions | Publishes to npm |
+| `NPM_TOKEN` | Repo → Settings → Secrets → Actions | Fallback publish when OIDC trusted publisher is not configured |
 | `production` environment | Repo → Settings → Environments | Gates `latest` promotion; add **Edson** as required reviewer |
 
 ## Edge cases

@@ -6,7 +6,7 @@ with $0 extra API bills and automatic 0ms quota failover between CLIs.
 
 ## Install
 ```
-npx openclaw-sub@latest init
+npx github:ecimionatto/openclaw-sub init
 ```
 Or one-line Ubuntu bootstrapper (22.04 / 24.04):
 ```
@@ -41,7 +41,7 @@ next prompt so the incoming model has full context. The baton is stored at
 mid-turn, the partial output and modified files are recorded so the fallback can resume.
 
 ## Zero external dependencies
-Node.js >= 18 built-ins only. `npx openclaw-sub` executes instantly with no install step.
+Node.js >= 18 built-ins only. `npx github:ecimionatto/openclaw-sub` executes instantly with no install step.
 
 ## Repository
 https://github.com/ecimionatto/openclaw-sub

@@ -29,3 +29,13 @@ jobs:
         with:
           node-version: "22"
       - run: node --test test/eval.test.mjs
+
+  check-install-docs:
+    name: Install-path gate (docs vs npm registry)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node scripts/check-install-docs.mjs
