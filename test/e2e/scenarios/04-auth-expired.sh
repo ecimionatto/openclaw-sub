@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Scenario 4: claude auth expired -> auth_expired status persisted; login hint surfaced
-# KNOWN_BLOCKER=CS-31 (router does not yet surface a login hint when auth_expired falls through to a healthy fallback)
-export KNOWN_BLOCKER=CS-31
+# KNOWN_BLOCKER=CS-37 (router does not yet surface a login hint when auth_expired falls through to a healthy fallback)
+export KNOWN_BLOCKER=CS-37
 set -euo pipefail
 pass() { echo "  PASS: $1"; }
 fail() { echo "  FAIL: $1"; exit 1; }

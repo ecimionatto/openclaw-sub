@@ -147,18 +147,15 @@ export function writeOpenClawJson(homeDir) {
   }
 
   if (existingRaw === null) {
-    const merged = deepMerge({}, CLAWSUB_PATCH);
-    const mergedStr = JSON.stringify(merged, null, 2) + "\n";
-    fs.mkdirSync(ocDir, { recursive: true });
-    const tmpPath = `${jsonPath}.tmp.${process.pid}`;
-    try {
-      fs.writeFileSync(tmpPath, mergedStr, { encoding: "utf8", mode: 0o600 });
-      fs.renameSync(tmpPath, jsonPath);
-    } catch (err) {
-      try { fs.unlinkSync(tmpPath); } catch {}
-      throw err;
-    }
-    return { changed: true, jsonPath, backupPath: null, warning: null };
+    const manualKeys =
+      `plugins.entries.anthropic.config.sessionCatalog.enabled = false` +
+      ` and plugins.entries.codex.config.sessionCatalog.enabled = false`;
+    return {
+      changed: false,
+      jsonPath,
+      backupPath: null,
+      warning: `No openclaw.json found at ${jsonPath}. Manually set ${manualKeys} once you create it.`,
+    };
   }
 
   if (existing === null || typeof existing !== "object" || Array.isArray(existing)) {
@@ -248,8 +245,11 @@ export function inspectOpenClawJson(parsed, opts = {}) {
 
   const hasAgyCli = loadPaths.some((p) => typeof p === "string" && p.includes("agy-cli"));
   if (!hasAgyCli) {
+    issues.push(
+      "openclaw.json: plugins.load.paths does not include an agy-cli plugin path."
+    );
     recommendations.push(
-      "openclaw.json: plugins.load.paths does not include an agy-cli plugin path. Add it to plugins.load.paths in ~/.openclaw/openclaw.json."
+      "Add the agy-cli plugin path to plugins.load.paths in ~/.openclaw/openclaw.json."
     );
   }
 

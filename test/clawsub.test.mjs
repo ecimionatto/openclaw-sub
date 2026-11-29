@@ -569,30 +569,26 @@ test("runDoctor flags provider with omitted plugins.entries entry as sessionCata
   );
 });
 
-test("inspectOpenClawJson recommends adding agy-cli plugin path when absent from load.paths", () => {
+test("inspectOpenClawJson reports missing agy-cli plugin path when absent from load.paths", () => {
   const withoutAgy = { plugins: { load: { paths: ["/some/other/plugin"] } } };
   const res1 = inspectOpenClawJson(withoutAgy);
   assert.ok(
-    res1.recommendations.some((r) => /agy-cli/.test(r)),
-    "Expected agy-cli recommendation when no agy-cli entry in load.paths"
-  );
-  assert.ok(
-    !res1.issues.some((i) => /agy-cli/.test(i)),
-    "agy-cli path absence must not be a required issue"
+    res1.issues.some((i) => /agy-cli/.test(i)),
+    "Expected agy-cli issue when no agy-cli entry in load.paths"
   );
 
   const withNoLoadPaths = { plugins: { entries: {} } };
   const res2 = inspectOpenClawJson(withNoLoadPaths);
   assert.ok(
-    res2.recommendations.some((r) => /agy-cli/.test(r)),
-    "Expected agy-cli recommendation when load.paths is absent entirely"
+    res2.issues.some((i) => /agy-cli/.test(i)),
+    "Expected agy-cli issue when load.paths is absent entirely"
   );
 
   const withAgyCli = { plugins: { load: { paths: ["/usr/local/lib/agy-cli/entry.js"] } } };
   const res3 = inspectOpenClawJson(withAgyCli);
   assert.ok(
-    !res3.recommendations.some((r) => /does not include an agy-cli/.test(r)),
-    "No missing-agy-cli recommendation when load.paths already includes an agy-cli entry"
+    !res3.issues.some((i) => i === "openclaw.json: plugins.load.paths does not include an agy-cli plugin path."),
+    "No missing-agy-cli issue when load.paths includes an agy-cli entry (may still report missing-file)"
   );
 });
 

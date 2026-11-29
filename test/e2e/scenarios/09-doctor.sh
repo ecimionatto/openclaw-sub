@@ -7,7 +7,9 @@ fail() { echo "  FAIL: $1"; exit 1; }
 SCENARIO_HOME="$WORK/s09"
 mkdir -p "$SCENARIO_HOME"
 export CLAWSUB_HOME="$SCENARIO_HOME"
-export HOME="$WORK/home"
+# Use an isolated HOME so previous scenarios' openclaw.json does not affect doctor results
+export HOME="$WORK/s09-home"
+mkdir -p "$HOME"
 export STUB_CLAUDE_MODE=success
 export STUB_CODEX_MODE=success
 
@@ -16,8 +18,8 @@ export STUB_CODEX_MODE=success
 mkdir -p "$HOME/.claude" "$HOME/.codex"
 "$CLAWSUB" init --chain claude,codex 2>&1
 
-DOCTOR_OUT=$("$CLAWSUB" doctor --json 2>&1)
-DOCTOR_EXIT=$?
+DOCTOR_OUT=$("$CLAWSUB" doctor --json 2>&1) || DOCTOR_EXIT=$?
+DOCTOR_EXIT=${DOCTOR_EXIT:-0}
 
 [ "$DOCTOR_EXIT" -eq 0 ] \
   && pass "doctor exits 0 on healthy setup" \
@@ -39,7 +41,7 @@ mkdir -p "$BROKEN_PATH_DIR"
 # Keep node's directory in PATH so $CLAWSUB (#!/usr/bin/env node) can still execute,
 # but exclude the stubs dir so provider binaries (claude, codex) are not found.
 NODE_DIR=$(dirname "$(command -v node)")
-BROKEN_OUT=$(CLAWSUB_HOME="$BROKEN_HOME" HOME="$WORK/home" PATH="$BROKEN_PATH_DIR:$NODE_DIR:/usr/bin:/bin" \
+BROKEN_OUT=$(CLAWSUB_HOME="$BROKEN_HOME" HOME="$WORK/home" PATH="$BROKEN_PATH_DIR:$NODE_DIR:/bin" \
   "$CLAWSUB" doctor --json 2>&1) || BROKEN_EXIT=$?
 BROKEN_EXIT=${BROKEN_EXIT:-0}
 
