@@ -1,7 +1,5 @@
 # 🦞 `openclaw-sub` (`clawsub`)
 
-> **Install and run [OpenClaw](https://openclaw.ai) 24/7 on Ubuntu/macOS using the flat-rate AI subscriptions you already pay for (`claude`, `codex`, `agy` / `gemini`) — zero API keys, zero per-token bill, automatic 0ms quota failover, version pinning, and a built-in agent `SKILL.md`.**
-
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Version: 0.3.0](https://img.shields.io/badge/version-0.3.0-purple.svg)](CHANGELOG.md)
 [![Node.js >= 18](https://img.shields.io/badge/node-%3E%3D18-brightgreen.svg)](package.json)
@@ -10,23 +8,60 @@
 
 ---
 
-## Why `openclaw-sub` Exists
+## The Problem: Your Agent Loses Its Mind When a Subscription Hits Its Limit
 
-Running an always-on OpenClaw personal agent over raw API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`) quickly burns **$50–$300+/month** in per-token charges once heartbeats, memory files, and long conversations add up.
+You are running a 24/7 personal AI agent. It is halfway through a code review — three files
+edited, two decisions made — when Claude Pro hits its 5-hour usage limit. Your agent fails over
+to Codex. Codex knows nothing. The context is gone. The task starts over.
 
-Meanwhile, most builders **already pay $20–$200/month** for flat-rate consumer/pro subscriptions that include official local CLIs authenticated via browser OAuth:
-- **Claude Pro / Max** → Claude Code CLI (`claude`)
-- **ChatGPT Plus / Pro** → OpenAI Codex CLI (`codex`)
-- **Google AI / Free Tier** → Google Antigravity / Gemini CLI (`agy` / `gemini`)
+**`openclaw-sub` solves this with a Cross-Model Session Pass-Down Baton** (`src/baton.mjs`).
+Before switching CLIs, `clawsub` packages the conversation context — decisions made, files
+edited, what to do next — into a structured handoff document. The incoming CLI picks it up and
+continues from where the last one stopped. **Context survives the switch.**
 
-### Why wiring CLIs by hand breaks in production
-If you just point a 24/7 agent at a subscription CLI out of the box, four things break:
-1. **5-Hour & Weekly Rolling Caps:** When your primary subscription hits its 5-hour or weekly window (`usage_limit_reached: resets 6:50pm`), your bot either goes dead or wastes 30 seconds failing on the primary CLI on every single turn before falling back.
-2. **Split-Brain Session Amnesia on Failover & Recovery:** Each CLI (`claude`, `codex`, `agy`) stores sessions in its own isolated format (`~/.claude`, `~/.codex`, `~/.gemini/antigravity-cli`). When Model A runs out of credits mid-conversation or mid-PR and fails over to Model B, Model B has **zero memory** of what Model A just decided or edited — and when Model A's credits reset hours later, Model A doesn't know what Model B did while it was offline!
-3. **Headless TUI Permission Traps:** Subscription CLIs are built for interactive terminals. An unapproved file read or command prompt outside the workspace hangs a headless Telegram/Discord turn until it times out.
-4. **Overnight Heartbeat Drain:** Default 30-minute heartbeats silently chew through your 5-hour subscription allowance while you sleep, leaving you with zero quota for your 8:30 AM standup or live chat.
+It also fixes three other 24/7 failure modes:
 
-**`openclaw-sub` (`clawsub`) fixes all four — with a built-in Cross-Model Session Pass-Down Baton (`src/baton.mjs`) — and bootstraps OpenClaw on Ubuntu in one command.**
+- **0ms quota failover** — reads the CLI's exact reset timestamp and skips it instantly; no
+  30-second probe on every turn
+- **Headless permission guardrails** — no interactive TUI prompts that hang a Telegram/Discord
+  turn until timeout
+- **Overnight drain prevention** — quiet windows pause heartbeats so your 5-hour allowance is
+  there when you need it, not silently burned while you sleep
+
+---
+
+## Quickstart (3 commands)
+
+```bash
+# 1. Log in to your existing subscription CLIs via browser OAuth — no API keys
+claude login && codex login && agy
+
+# 2. Wire clawsub as the failover router
+npx openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
+
+# 3. Confirm everything is live
+npx openclaw-sub status
+```
+
+`clawsub` now routes every OpenClaw turn through `claude → codex → agy`, hands off context on
+failover, and pauses heartbeats overnight. Full Ubuntu bootstrapper and advanced options below.
+
+---
+
+## What `clawsub` Is Not
+
+- **Not a way to bypass or circumvent provider limits.** When a provider hits its subscription
+  cap, `clawsub` reads the exact reset timestamp (`usage_limit_reached: resets 6:50pm`) and
+  immediately skips that provider — routing remaining turns to your other subscriptions under
+  their own terms. It does not get around the limited provider's cap; it skips it and routes
+  elsewhere until the reset. It never retries, hammers, or spoofs requests.
+- **Not a subscription sharer.** Each CLI must be authenticated under *your own* account. Do not
+  use another person's session, credentials, or OAuth token.
+- **Not a compliance guarantee.** You are responsible for staying within each provider's terms
+  of use. See [docs/TERMS-OF-USE.md](docs/TERMS-OF-USE.md).
+- **Not a cost-savings exploit.** The flat-rate subscriptions are products you already pay for;
+  `clawsub` just routes between them reliably. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for
+  a full 30-day cost model and comparison.
 
 ---
 
@@ -57,16 +92,18 @@ flowchart TD
 
 ---
 
-## Quickstart
+## Install
 
-### Option A: One-Line Ubuntu 22.04 / 24.04 Full Bootstrapper (Fresh Server / VPS)
-Installs missing Ubuntu system dependencies, Node.js 22+ LTS (if needed), **OpenClaw** (latest or version-pinned), the subscription CLIs (`claude`, `codex`, `gemini`), wires the `clawsub` failover shims, and installs the `clawsub` agent `SKILL.md`:
+### Option A: One-Line Ubuntu 22.04 / 24.04 Bootstrapper
+
+Installs Ubuntu system dependencies, Node.js 22+ LTS, OpenClaw, the subscription CLIs
+(`claude`, `codex`, `gemini`), and wires the `clawsub` failover shims in one command:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh | bash
 ```
 
-Need to pin a specific OpenClaw version or customize your chain on Ubuntu?
+Pin a specific OpenClaw version or customize your chain:
 ```bash
 OPENCLAW_VERSION=2026.11.0 CLAWSUB_CHAIN=claude,codex,agy \
   curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh | bash
@@ -74,7 +111,9 @@ OPENCLAW_VERSION=2026.11.0 CLAWSUB_CHAIN=claude,codex,agy \
 
 #### VPS / headless systemd setup
 
-After `openclaw gateway install` creates `~/.config/systemd/user/openclaw-gateway.service`, install the clawsub PATH drop-in so the failover chain resolves `claude`, `codex`, `agy`, `gemini` correctly under systemd (which does not inherit your login shell's PATH):
+After `openclaw gateway install` creates `~/.config/systemd/user/openclaw-gateway.service`,
+install the clawsub PATH drop-in so the failover chain resolves `claude`, `codex`, `agy`,
+`gemini` correctly under systemd (which does not inherit your login shell's PATH):
 
 ```bash
 # Dry-run to preview the drop-in and PATH
@@ -88,7 +127,8 @@ npx openclaw-sub install-systemd --enable --migrate
 npx openclaw-sub install-systemd --enable
 ```
 
-The drop-in is written to `~/.config/systemd/user/openclaw-gateway.service.d/clawsub.conf` and contains only:
+The drop-in is written to `~/.config/systemd/user/openclaw-gateway.service.d/clawsub.conf`
+and contains only:
 
 ```ini
 [Service]
@@ -105,69 +145,29 @@ clawsub warns automatically when linger is off or `XDG_RUNTIME_DIR` is unset.
 ### Option B: Existing Node.js / OpenClaw Machine (`npx`)
 
 ```bash
-# 1. Log into the subscription CLIs you own via browser OAuth (no API keys!)
-claude login
-codex login
-agy
-
-# 2. Initialize clawsub (add --install-openclaw if OpenClaw isn't installed yet)
+claude login && codex login && agy
 npx openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
-```
-
----
-
-## Built-In Agent Skill (`skills/clawsub/SKILL.md`)
-
-Why is `clawsub` packaged as **both** a CLI bootstrapper and an agent `SKILL.md`?
-- **Day 0 (Before OpenClaw exists):** You use `install-ubuntu.sh` or `npx openclaw-sub init --install-openclaw` to install OpenClaw and wire the subscription CLIs.
-- **Day 1+ (Inside Telegram / Discord / Antigravity):** `clawsub init` automatically installs [`skills/clawsub/SKILL.md`](skills/clawsub/SKILL.md) into both `skills/clawsub/SKILL.md` (OpenClaw) and `.agents/skills/clawsub/SKILL.md` (Antigravity / Claude Code).
-  - That means you can ask your bot directly in Telegram:
-    - *"What's our subscription quota status?"* → Agent runs `clawsub status --json`
-    - *"Switch primary to Codex and make Claude the fallback"* → Agent runs `clawsub init --chain codex,claude,agy`
-    - *"Why did fallback fail?"* → Agent runs `clawsub doctor --json`
-
-You can also install or refresh the skill in any workspace manually:
-```bash
-clawsub install-skill --workspace ~/clawbot/workspace
-```
-
----
-
-## Versioning & Safe Upgrades (`clawsub version`)
-
-`openclaw-sub` tracks both its own semantic version ([CHANGELOG.md](CHANGELOG.md)) and snapshots the installed versions of Node.js, OpenClaw, and your subscription CLIs in `~/.openclaw/clawsub-versions.json` before every install or upgrade:
-
-```bash
-# Check installed versions of clawsub, OpenClaw, and all subscription CLIs
-clawsub version
-
-# Install or upgrade OpenClaw to a pinned version on Ubuntu
-clawsub install-ubuntu --openclaw-version 2026.11.0
-```
-
-Example output:
-```text
-🦞 clawsub v0.2.0 (linux-x64, node v24.22.2)
-
-OpenClaw:  ✓ OpenClaw 2026.11.14 (516722b)
-Providers:
-  • claude  (claude): ✓ 2.1.74 (Claude Code)
-  • codex   (codex): ✓ codex-cli 0.114.0
-  • agy     (agy): ✓ 0.1.0
-  • ollama  (ollama): ✗ not installed
 ```
 
 ---
 
 ## CLI Commands
 
-### Check live status & active cooldown timers
-```bash
-clawsub status
-```
-Example output:
+| Command | What it does |
+| :--- | :--- |
+| `clawsub status` | Live provider health, cooldown timers, next reset |
+| `clawsub status --short` | Compact one-line summary + countdown |
+| `clawsub doctor` | Diagnose headless traps or expired OAuth logins |
+| `clawsub test` | Live failover smoke tests |
+| `clawsub run "…"` | Route a prompt through the chain manually |
+| `clawsub version` | Installed versions of clawsub, OpenClaw, and all CLIs |
+| `clawsub reset [provider]` | Clear all or one provider's cooldown state |
+| `clawsub uninstall` | Restore original `openclaw.json`; remove clawsub shims |
+
+### `clawsub status` example output
+
 ```text
-🦞 clawsub status (v0.2.0)
+🦞 clawsub status (v0.3.0)
 
 Chain:               claude -> codex -> agy
 Workspace:           /home/user/clawbot/workspace
@@ -181,19 +181,11 @@ Providers:
   • [fallback-#2] agy (Google AI Pro / Ultra / Free Tier): ready (2110ms)
 ```
 
-### Diagnose headless traps or expired OAuth logins
-```bash
-clawsub doctor
-```
-
-### Run live failover smoke tests
-```bash
-clawsub test
-```
-
 ### Run end-to-end tests
 
-The e2e suite packs the package as a tarball, installs it into a temp directory, and verifies the full init → doctor → failover → baton → install-skill flow using stub CLIs (no real Claude/Codex required).
+The e2e suite packs the package as a tarball, installs it into a temp directory, and verifies
+the full init → doctor → failover → baton → install-skill flow using stub CLIs (no real
+Claude/Codex required).
 
 ```bash
 npm run test:e2e
@@ -204,24 +196,29 @@ npm run test:e2e
 docker build -t clawsub-e2e -f test/e2e/Dockerfile . && docker run --rm clawsub-e2e
 ```
 
-**CI matrix** (`.github/workflows/e2e.yml`) runs on every push and pull request to `main`: a Docker job on `ubuntu-latest` (node:22-slim) plus a native matrix across `ubuntu-latest` and `macos-latest` × Node 20 and 22.
+**CI matrix** (`.github/workflows/e2e.yml`) runs on every push and pull request to `main`: a
+Docker job on `ubuntu-latest` (node:22-slim) plus a native matrix across `ubuntu-latest` and
+`macos-latest` × Node 20 and 22.
 
-### Route a prompt through the chain manually
-```bash
-clawsub run "Summarize today's git commits in 3 bullets"
-```
+---
 
-### Clear cooldown state after upgrading or switching accounts
+## Built-In Agent Skill (`skills/clawsub/SKILL.md`)
+
+`clawsub init` installs a `SKILL.md` into OpenClaw and Antigravity / Claude Code so your bot
+can manage its own subscriptions from chat:
+
+- *"What's our subscription quota status?"* → `clawsub status --json`
+- *"Switch primary to Codex"* → `clawsub init --chain codex,claude,agy`
+- *"Why did failover fail?"* → `clawsub doctor --json`
+
+Install or refresh the skill manually:
 ```bash
-clawsub reset          # clear all cooldowns
-clawsub reset claude   # clear only claude
+clawsub install-skill --workspace ~/clawbot/workspace
 ```
 
 ---
 
 ## Subscription-Saver Guardrails (`~/.openclaw/clawsub.json`)
-
-`clawsub init` creates `~/.openclaw/clawsub.json` with sensible defaults tailored for flat-rate subscriptions:
 
 ```json
 {
@@ -235,17 +232,41 @@ clawsub reset claude   # clear only claude
 }
 ```
 
-- **`quietWindows` (`23:00-08:00`):** Background `[OpenClaw heartbeat poll]` turns immediately return `NO_REPLY` overnight without spawning a CLI process. Direct user messages on Telegram/Discord still work 24/7.
-- **`quotaReservationWindows` (`06:30-08:45`, `19:00-21:30`):** Reserves your 5-hour subscription window ahead of morning standups (08:30) and evening reports (21:00) so background polling never starves scheduled briefings.
-- **Smart Reset Parsing:** When a CLI outputs `usage_limit_reached: resets 6:50pm` or `hit your weekly limit. Resets Nov 28, 10:00am`, `clawsub` parses the exact timestamp, adds a 5-minute buffer, and skips that CLI in **0ms** until the window resets.
+- **`quietWindows`** — heartbeats return `NO_REPLY` overnight; direct messages still work 24/7
+- **`quotaReservationWindows`** — reserves allowance ahead of your morning standup and evening reports
+- **Smart reset parsing** — parses `usage_limit_reached: resets 6:50pm` to an exact timestamp
+  and skips that CLI in 0ms until it resets
+
+---
+
+## Versioning & Safe Upgrades
+
+```bash
+clawsub version                                    # check all installed versions
+clawsub install-ubuntu --openclaw-version 2026.11.0  # pin OpenClaw on Ubuntu
+```
+
+Example output:
+```text
+🦞 clawsub v0.3.0 (linux-x64, node v24.22.2)
+
+OpenClaw:  ✓ OpenClaw 2026.11.14 (516722b)
+Providers:
+  • claude  (claude): ✓ 2.1.74 (Claude Code)
+  • codex   (codex): ✓ codex-cli 0.114.0
+  • agy     (agy): ✓ 0.1.0
+  • ollama  (ollama): ✗ not installed
+```
 
 ---
 
 ## Documentation
 
 - [Technical Architecture & Failover Internals](docs/ARCHITECTURE.md)
-- [Community & Launch Guide (`SOCIALIZATION.md`)](docs/SOCIALIZATION.md)
-- [Agent Skill Definition (`skills/clawsub/SKILL.md`)](skills/clawsub/SKILL.md)
+- [30-Day Cost Model & Benchmarks](docs/BENCHMARKS.md)
+- [Terms of Use Guidance](docs/TERMS-OF-USE.md)
+- [Community & Launch Guide](docs/SOCIALIZATION.md)
+- [Agent Skill Definition](skills/clawsub/SKILL.md)
 - [Changelog](CHANGELOG.md)
 
 ## License
