@@ -1,7 +1,7 @@
 # 🦞 `openclaw-sub` (`clawsub`)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version: 0.3.0](https://img.shields.io/badge/version-0.3.0-purple.svg)](CHANGELOG.md)
+[![GitHub release](https://img.shields.io/github/v/release/ecimionatto/openclaw-sub)](https://github.com/ecimionatto/openclaw-sub/releases)
 [![Node.js >= 18](https://img.shields.io/badge/node-%3E%3D18-brightgreen.svg)](package.json)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-success.svg)](package.json)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-30--day%20cost%20model-orange.svg)](docs/BENCHMARKS.md)
