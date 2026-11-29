@@ -248,11 +248,8 @@ export function inspectOpenClawJson(parsed, opts = {}) {
 
   const hasAgyCli = loadPaths.some((p) => typeof p === "string" && p.includes("agy-cli"));
   if (!hasAgyCli) {
-    issues.push(
-      "openclaw.json: plugins.load.paths does not include an agy-cli plugin path."
-    );
     recommendations.push(
-      "Add the agy-cli plugin path to plugins.load.paths in ~/.openclaw/openclaw.json."
+      "openclaw.json: plugins.load.paths does not include an agy-cli plugin path. Add it to plugins.load.paths in ~/.openclaw/openclaw.json."
     );
   }
 
