@@ -192,8 +192,8 @@ test("routePrompt all-auth chain: output names auth cause, not quota cooldown", 
   assert.equal(result.ok, false);
   assert.ok(result.output.includes("expired credentials"), `expected 'expired credentials' in: ${result.output}`);
   assert.ok(!result.output.includes("quota cooldown"), `should not mention quota cooldown in: ${result.output}`);
-  assert.ok(result.output.includes("claude: auth expired"), `expected per-provider label in: ${result.output}`);
-  assert.ok(result.output.includes("codex: auth expired"), `expected per-provider label in: ${result.output}`);
+  assert.ok(result.output.includes("claude: auth_expired"), `expected per-provider label in: ${result.output}`);
+  assert.ok(result.output.includes("codex: auth_expired"), `expected per-provider label in: ${result.output}`);
   assert.ok(result.output.includes("openclaw models auth login"), `expected remediation cmd in: ${result.output}`);
 });
 
@@ -228,7 +228,7 @@ test("routePrompt mixed auth/quota chain: quota reset shown, auth listed separat
   assert.equal(result.ok, false);
   assert.ok(result.output.includes("quota cooldown"), `expected quota cooldown in: ${result.output}`);
   assert.ok(result.output.includes("Auth expired"), `expected auth section in: ${result.output}`);
-  assert.ok(result.output.includes("codex: auth expired"), `expected per-provider auth label in: ${result.output}`);
+  assert.ok(result.output.includes("codex: auth_expired"), `expected per-provider auth label in: ${result.output}`);
   assert.ok(!result.output.includes("quota cooldown") || result.output.includes("claude"), `quota reset should reference claude`);
 });
 

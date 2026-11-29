@@ -39,7 +39,16 @@ CLAUDE_COUNT=$(grep -c "^claude " "$STUB_LOG" 2>/dev/null || true)
   && pass "claude invoked exactly once across both runs" \
   || fail "claude invocation count: $CLAUDE_COUNT (expected 1)"
 
-# Router surfaces the actionable login hint when a fallback succeeds (CS-37)
-echo "$OUT1$OUT2" | grep -qiE "openclaw models auth login|claude login" \
-  && pass "output contains actionable login hint" \
-  || fail "output lacks actionable login hint (e.g. 'openclaw models auth login --provider claude')"
+# Router surfaces auth_expired state token and login command on first run (CS-37)
+echo "$OUT1" | grep -q "auth_expired" \
+  && pass "run 1 output contains auth_expired state token" \
+  || fail "run 1 output lacks auth_expired state token"
+
+echo "$OUT1" | grep -qE "claude login|claude /login" \
+  && pass "run 1 output contains claude login command" \
+  || fail "run 1 output lacks claude login command"
+
+# Second run should also surface hint (provider still in cooldown)
+echo "$OUT2" | grep -q "auth_expired" \
+  && pass "run 2 output contains auth_expired state token" \
+  || fail "run 2 output lacks auth_expired state token"

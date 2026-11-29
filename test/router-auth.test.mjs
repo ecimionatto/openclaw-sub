@@ -8,14 +8,17 @@ import { routePrompt } from "../src/router.mjs";
 
 let _tmpHome;
 let _origHome;
+let _origClawsubHome;
 test.before(() => {
   _tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-auth-test-"));
   _origHome = process.env.HOME;
+  _origClawsubHome = process.env.CLAWSUB_HOME;
   process.env.CLAWSUB_HOME = _tmpHome;
   process.env.HOME = _tmpHome;
 });
 test.after(() => {
-  delete process.env.CLAWSUB_HOME;
+  if (_origClawsubHome !== undefined) process.env.CLAWSUB_HOME = _origClawsubHome;
+  else delete process.env.CLAWSUB_HOME;
   if (_origHome !== undefined) process.env.HOME = _origHome;
   else delete process.env.HOME;
   fs.rmSync(_tmpHome, { recursive: true, force: true });
@@ -33,9 +36,9 @@ const authErrRunner = () => ({ exitCode: 1, stdout: "", stderr: "not logged in",
 const okRunner = () => ({ exitCode: 0, stdout: "ok response", stderr: "", latencyMs: 5, error: null });
 
 test("success result includes authExpiredHints when a prior provider had auth_expired", () => {
-  const runners = [authErrRunner, okRunner];
   let call = 0;
-  const runner = (spec) => runners[call++](spec);
+  const runnerSeq = [authErrRunner, okRunner];
+  const runner = (spec) => runnerSeq[call++](spec);
 
   const result = routePrompt("hello", {
     config: baseConfig(["claude", "codex"]),
@@ -52,6 +55,7 @@ test("success result includes authExpiredHints when a prior provider had auth_ex
   assert.ok(hint.remediation, "should include remediation");
   assert.match(hint.remediation, /openclaw models auth login/);
   assert.ok(hint.loginHint, "should include provider loginHint");
+  assert.equal(hint.loginHint, "claude login", "loginHint should be the native claude login command");
 });
 
 test("auth_expired provider is not re-invoked on second call within cooldown", () => {
@@ -70,12 +74,75 @@ test("auth_expired provider is not re-invoked on second call within cooldown", (
   assert.equal(claudeCallCount, 1, "claude should only be invoked once across both runs");
 });
 
+test("auth_expired provider is still skipped just before 6h cooldown ends", () => {
+  const fiveHoursFromNow = new Date(Date.now() + 5 * 3600_000).toISOString();
+  const state = {
+    providers: {
+      claude: {
+        status: "auth_expired",
+        cooldownUntil: fiveHoursFromNow,
+        remediation: "openclaw models auth login --provider claude --force",
+      },
+    },
+  };
+  let claudeCallCount = 0;
+  const runner = (spec) => {
+    if (spec.command === "claude") { claudeCallCount++; return okRunner(); }
+    return okRunner();
+  };
+
+  routePrompt("hello", { config: baseConfig(["claude", "codex"]), state, batonStore: {}, runner });
+  assert.equal(claudeCallCount, 0, "claude should not be retried while still in 6h cooldown");
+});
+
+test("auth_expired provider is retried after 6h cooldown expires", () => {
+  const pastDate = new Date(Date.now() - 1000).toISOString();
+  const state = {
+    providers: {
+      claude: {
+        status: "auth_expired",
+        cooldownUntil: pastDate,
+        remediation: "openclaw models auth login --provider claude --force",
+      },
+    },
+  };
+  let claudeCallCount = 0;
+  const runner = (spec) => {
+    if (spec.command === "claude") { claudeCallCount++; return okRunner(); }
+    return okRunner();
+  };
+
+  routePrompt("hello", { config: baseConfig(["claude"]), state, batonStore: {}, runner });
+  assert.equal(claudeCallCount, 1, "claude should be retried once cooldown expires");
+});
+
+test("auth_expired provider is retried after clawsub reset clears state", () => {
+  const fiveHoursFromNow = new Date(Date.now() + 5 * 3600_000).toISOString();
+  const state = {
+    providers: {
+      claude: {
+        status: "auth_expired",
+        cooldownUntil: fiveHoursFromNow,
+        remediation: "openclaw models auth login --provider claude --force",
+      },
+    },
+  };
+  let claudeCallCount = 0;
+  const runner = (spec) => {
+    if (spec.command === "claude") { claudeCallCount++; return okRunner(); }
+    return okRunner();
+  };
+
+  delete state.providers["claude"];
+
+  routePrompt("hello", { config: baseConfig(["claude"]), state, batonStore: {}, runner });
+  assert.equal(claudeCallCount, 1, "claude should be retried after state is reset");
+});
+
 test("second call result still includes authExpiredHints for the skipped provider", () => {
   const state = { providers: {} };
-  let call = 0;
-  const runners = [authErrRunner, okRunner, okRunner];
   const runner = (spec) => {
-    if (spec.command === "claude") { call++; return authErrRunner(); }
+    if (spec.command === "claude") { return authErrRunner(); }
     return okRunner();
   };
 
@@ -88,9 +155,11 @@ test("second call result still includes authExpiredHints for the skipped provide
   assert.ok(result2.authExpiredHints?.length > 0,
     "second call should still surface hint for auth_expired claude");
   assert.equal(result2.authExpiredHints[0].provider, "claude");
+  assert.equal(result2.authExpiredHints[0].loginHint, "claude login");
+  assert.match(result2.authExpiredHints[0].remediation, /openclaw models auth login/);
 });
 
-test("success with no auth errors has empty authExpiredHints", () => {
+test("success with no auth errors has no authExpiredHints", () => {
   const result = routePrompt("hello", {
     config: baseConfig(["claude"]),
     state: { providers: {} },
@@ -102,7 +171,7 @@ test("success with no auth errors has empty authExpiredHints", () => {
   assert.equal(result.authExpiredHints?.length ?? 0, 0, "should not have authExpiredHints");
 });
 
-test("all-auth-expired result includes auth hint in output text", () => {
+test("all-auth-expired result includes auth_expired token and login commands in output", () => {
   const result = routePrompt("hello", {
     config: baseConfig(["claude"]),
     state: { providers: {} },
@@ -111,6 +180,7 @@ test("all-auth-expired result includes auth hint in output text", () => {
   });
 
   assert.equal(result.ok, false);
-  assert.match(result.output, /auth expired/i);
+  assert.match(result.output, /auth_expired/);
+  assert.match(result.output, /claude login/);
   assert.match(result.output, /openclaw models auth login/);
 });

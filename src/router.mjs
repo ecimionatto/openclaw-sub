@@ -359,7 +359,9 @@ export function routePrompt(prompt, opts = {}) {
   const authLines = authExpiredKeys
     .map((k) => {
       const rem = state.providers[k]?.remediation;
-      return rem ? `  ${k}: auth expired, run \`${rem}\`` : `  ${k}: auth expired`;
+      const hint = PROVIDERS[k]?.loginHint;
+      const hintPart = hint ? ` run \`${hint}\` then` : "";
+      return rem ? `  ${k}: auth_expired —${hintPart} run \`${rem}\`` : `  ${k}: auth_expired`;
     })
     .join("\n");
 
