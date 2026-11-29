@@ -96,14 +96,15 @@ flowchart TD
 
 **30-second recording: Claude Pro hits its 5-hour limit → Codex continues mid-task with full baton context.**
 
-[![asciicast](docs/demo/cs-33-failover.cast)](docs/demo/cs-33-failover.cast)
+[![CS-33 failover demo](docs/demo/cs-33-failover.svg)](docs/demo/cs-33-failover.cast)
 
-> The cast and GIF live in [`docs/demo/`](docs/demo/). To regenerate locally (no real provider calls):
+> The SVG preview and cast live in [`docs/demo/`](docs/demo/). To regenerate locally (no real provider calls):
 > ```bash
 > bash scripts/demo/record.sh
 > ```
 > Requires [asciinema](https://asciinema.org) for recording; runs the demo live without it.
 > Install [agg](https://github.com/asciinema/agg) to also produce a `.gif`.
+> Play the cast locally with: `asciinema play docs/demo/cs-33-failover.cast`
 
 ---
 

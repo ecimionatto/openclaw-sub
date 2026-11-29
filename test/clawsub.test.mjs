@@ -2755,25 +2755,40 @@ test("scripts/demo/record.sh runs the failover demo with stub CLIs (no asciinema
   const stubsDir = path.join(repoRoot, "test/e2e/stubs");
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "demo-record-"));
   const demoDirOverride = path.join(tmpDir, "demo-out");
+  const stubLogPath = path.join(tmpDir, "stub.log");
   const recordPath = new URL("../scripts/demo/record.sh", import.meta.url).pathname;
   const clawsubBin = new URL("../bin/clawsub.mjs", import.meta.url).pathname;
 
+  // NO_RECORD=1 forces live mode — deterministic regardless of whether asciinema is installed.
+  // STUB_LOG is kept outside DEMO_HOME so it survives record.sh's cleanup trap.
   const result = spawnSync("bash", [recordPath], {
     env: {
       ...process.env,
       CLAWSUB: clawsubBin,
       DEMO_DIR: demoDirOverride,
       PATH: `${stubsDir}:${process.env.PATH}`,
-      STUB_CLAUDE_MODE: "quota",
       DEMO_SPEED: "0",
+      NO_RECORD: "1",
+      STUB_LOG: stubLogPath,
     },
     encoding: "utf8",
     timeout: 30000,
   });
+
+  const stubLog = fs.existsSync(stubLogPath) ? fs.readFileSync(stubLogPath, "utf8") : "";
   fs.rmSync(tmpDir, { recursive: true, force: true });
+
   assert.strictEqual(result.status, 0, `record.sh failed:\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
   assert.ok(
-    result.stdout.includes("Failover confirmed") || result.stdout.includes("Demo complete"),
-    `expected demo completion message; got:\n${result.stdout}`
+    result.stdout.includes("Failover confirmed"),
+    `expected "Failover confirmed" in demo output; got:\n${result.stdout}`
+  );
+  assert.ok(
+    /^claude /m.test(stubLog),
+    `expected Claude stub to be invoked (quota hit); stub.log:\n${stubLog}`
+  );
+  assert.ok(
+    /^codex /m.test(stubLog),
+    `expected Codex stub to be invoked after failover; stub.log:\n${stubLog}\nstdout:\n${result.stdout}`
   );
 });
