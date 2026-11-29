@@ -1,13 +1,28 @@
 #!/bin/sh
-# Stub: simulates Claude CLI
-# --version: reports installed, quota hit on prompt invocation
+[ -n "$STUB_LOG" ] && printf 'claude %s\n' "$*" >> "$STUB_LOG"
 case "$1" in
   --version)
     echo "1.0.0-stub"
     exit 0
     ;;
   *)
-    echo "You've hit your 5-hour limit. Resets at 11:59pm." >&2
-    exit 1
+    case "${STUB_CLAUDE_MODE:-quota}" in
+      auth_expired)
+        echo "OAuth token refresh failed" >&2
+        exit 1
+        ;;
+      weekly_limit)
+        printf 'You'\''ve hit your weekly limit \xc2\xb7 resets Mon 3:20am (America/New_York)\n' >&2
+        exit 1
+        ;;
+      success)
+        echo "stub-claude-response: ok"
+        exit 0
+        ;;
+      *)
+        echo "You've hit your 5-hour limit. Resets at 11:59pm." >&2
+        exit 1
+        ;;
+    esac
     ;;
 esac

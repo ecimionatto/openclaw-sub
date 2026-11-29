@@ -1,4 +1,20 @@
 #!/bin/sh
-# Stub: simulates Antigravity/Gemini CLI answering successfully
-echo "stub-agy-response: ok"
-exit 0
+[ -n "$STUB_LOG" ] && printf 'agy %s\n' "$*" >> "$STUB_LOG"
+case "$1" in
+  --version)
+    echo "0.1.0-stub"
+    exit 0
+    ;;
+  *)
+    case "${STUB_AGY_MODE:-success}" in
+      quota)
+        echo "usage_limit_reached. Try again at 2:45 PM" >&2
+        exit 1
+        ;;
+      *)
+        echo "stub-agy-response: ok"
+        exit 0
+        ;;
+    esac
+    ;;
+esac

@@ -1,5 +1,20 @@
 #!/bin/sh
-# Stub: simulates Codex CLI answering successfully
-# argv: exec --skip-git-repo-check <prompt>
-echo "stub-codex-response: ok"
-exit 0
+[ -n "$STUB_LOG" ] && printf 'codex %s\n' "$*" >> "$STUB_LOG"
+case "$1" in
+  --version)
+    echo "0.1.0-stub"
+    exit 0
+    ;;
+  *)
+    case "${STUB_CODEX_MODE:-success}" in
+      quota)
+        echo "usage_limit_reached. Try again at 3:45 PM" >&2
+        exit 1
+        ;;
+      *)
+        echo "stub-codex-response: ok"
+        exit 0
+        ;;
+    esac
+    ;;
+esac
