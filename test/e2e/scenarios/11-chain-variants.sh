@@ -2,14 +2,11 @@
 # Scenario 11: Chain variants
 #   11a – same provider twice with two models (quota on :opus → failover to :sonnet)
 #   11b – failover-off: second provider is never invoked after first exhausts
-#   11c – optional provider absent from PATH is skipped (KNOWN_BLOCKER=CS-25)
+#   11c – optional provider skipped when detectBinary returns not-installed
 set -euo pipefail
-export KNOWN_BLOCKER=CS-25
 
 pass() { echo "  PASS: $1"; }
 fail() { echo "  FAIL: $1"; exit 1; }
-# blocked_fail exits 42 so run-all.sh records BLOCKED rather than FAIL
-blocked_fail() { echo "  BLOCKED(CS-25): $1"; exit 42; }
 
 # ── 11a: same provider, two models ───────────────────────────────────────────
 SCENARIO_HOME="$WORK/s11a"
@@ -98,7 +95,7 @@ grep -q "^codex " "$STUB_LOG" 2>/dev/null \
   && fail "11b: codex was unexpectedly invoked (failover=false should stop after claude)" \
   || pass "11b: codex was NOT invoked (failover=false confirmed)"
 
-# ── 11c: optional provider absent from PATH is skipped (KNOWN_BLOCKER=CS-25) ─
+# ── 11c: optional provider skipped when detectBinary returns not-installed ────
 SCENARIO_HOME="$WORK/s11c"
 mkdir -p "$SCENARIO_HOME"
 export CLAWSUB_HOME="$SCENARIO_HOME"
@@ -107,11 +104,14 @@ export STUB_CLAUDE_MODE=quota
 export STUB_AGY_MODE=success
 unset STUB_CODEX_MODE
 
-# Build a PATH that has claude and agy but NOT codex
+# Put a "broken" codex shim first in PATH: exits 127, no stdout → detectBinary returns installed:false.
+# This reliably simulates an absent optional provider regardless of what is on the system PATH.
 NO_CODEX_DIR="$SCENARIO_HOME/no-codex-stubs"
 mkdir -p "$NO_CODEX_DIR"
 cp "$STUBS_DIR/claude" "$STUBS_DIR/agy" "$STUBS_DIR/openclaw" "$NO_CODEX_DIR/"
-export PATH="$NO_CODEX_DIR:$(echo "$PATH" | sed "s|$STUBS_DIR:||")"
+printf '#!/bin/sh\nexit 127\n' > "$NO_CODEX_DIR/codex"
+chmod +x "$NO_CODEX_DIR/codex"
+export PATH="$NO_CODEX_DIR:$PATH"
 
 "$CLAWSUB" init --chain "claude,codex?,agy" 2>&1
 
@@ -120,18 +120,16 @@ OUT=$("$CLAWSUB" run "hello scenario 11c" 2>&1)
 EXIT_CODE=$?
 
 # Restore PATH
-export PATH="$STUBS_DIR:$(echo "$PATH" | sed "s|$NO_CODEX_DIR:||")"
+export PATH="${PATH#"$NO_CODEX_DIR:"}"
 
-if [ "$EXIT_CODE" -ne 0 ]; then
-  blocked_fail "11c: run failed (exit $EXIT_CODE) — optional skipping not yet implemented; output: $OUT"
-fi
+[ "$EXIT_CODE" -ne 0 ] \
+  && fail "11c: run failed (exit $EXIT_CODE); output: $OUT"
 
 echo "$OUT" | grep -qF "stub-agy-response: ok" \
-  || blocked_fail "11c: agy was not invoked — optional codex skipping not yet working; output: $OUT"
+  || fail "11c: agy was not invoked — optional codex skipping broken; output: $OUT"
 
 grep -q "^codex " "$STUB_LOG" 2>/dev/null \
-  && fail "11c: codex was invoked even though it is optional and not in PATH" \
-  || pass "11c: codex was NOT invoked (optional + absent from PATH)"
+  && fail "11c: codex was invoked even though it is optional and reports not-installed" \
+  || pass "11c: codex was NOT invoked (optional + not-installed)"
 
 pass "11c: optional provider skipped, agy invoked as next in chain"
-# If we reach here, the feature works — exits 0 (unexpected pass → remove KNOWN_BLOCKER)
