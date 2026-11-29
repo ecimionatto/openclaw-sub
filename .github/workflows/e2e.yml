@@ -16,6 +16,13 @@ jobs:
         run: |
           docker build -f test/e2e/Dockerfile -t clawsub-e2e .
           docker run --rm clawsub-e2e
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Make scenario scripts executable
+        run: chmod +x test/e2e/stubs/claude test/e2e/stubs/codex test/e2e/stubs/agy test/e2e/stubs/openclaw test/e2e/run.sh test/e2e/scenarios/run-all.sh test/e2e/scenarios/*.sh
+      - name: Run scenario harness
+        run: bash test/e2e/scenarios/run-all.sh
 
   native-e2e:
     name: Native e2e (${{ matrix.os }} / node ${{ matrix.node }})
@@ -31,6 +38,8 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - name: Make stubs executable
-        run: chmod +x test/e2e/stubs/claude test/e2e/stubs/codex test/e2e/stubs/agy test/e2e/stubs/openclaw test/e2e/run.sh
+        run: chmod +x test/e2e/stubs/claude test/e2e/stubs/codex test/e2e/stubs/agy test/e2e/stubs/openclaw test/e2e/run.sh test/e2e/scenarios/run-all.sh test/e2e/scenarios/*.sh
       - name: Run e2e
         run: bash test/e2e/run.sh
+      - name: Run scenario harness
+        run: bash test/e2e/scenarios/run-all.sh
