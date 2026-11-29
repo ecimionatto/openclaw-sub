@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 # Scenario 4: claude auth expired -> auth_expired status persisted; login hint surfaced
-# KNOWN_BLOCKER=CS-37 (router does not yet surface a login hint when auth_expired falls through to a healthy fallback)
-export KNOWN_BLOCKER=CS-37
 set -euo pipefail
 pass() { echo "  PASS: $1"; }
 fail() { echo "  FAIL: $1"; exit 1; }
@@ -41,7 +39,20 @@ CLAUDE_COUNT=$(grep -c "^claude " "$STUB_LOG" 2>/dev/null || true)
   && pass "claude invoked exactly once across both runs" \
   || fail "claude invocation count: $CLAUDE_COUNT (expected 1)"
 
-# Blocked assertion: router does not yet surface an actionable login hint when a fallback succeeds
-echo "$OUT1$OUT2" | grep -qiE "openclaw models auth login|claude login" \
-  && pass "output contains actionable login hint" \
-  || expect_fail "output lacks actionable login hint (e.g. 'openclaw models auth login --provider claude') — CS-31 not implemented"
+# Router surfaces auth_expired state token and login command on first run (CS-37)
+echo "$OUT1" | grep -q "auth_expired" \
+  && pass "run 1 output contains auth_expired state token" \
+  || fail "run 1 output lacks auth_expired state token"
+
+echo "$OUT1" | grep -qE "claude login|claude /login" \
+  && pass "run 1 output contains claude login command" \
+  || fail "run 1 output lacks claude login command"
+
+# Second run should also surface hint (provider still in cooldown)
+echo "$OUT2" | grep -q "auth_expired" \
+  && pass "run 2 output contains auth_expired state token" \
+  || fail "run 2 output lacks auth_expired state token"
+
+echo "$OUT2" | grep -qE "claude login|claude /login" \
+  && pass "run 2 output contains claude login command" \
+  || fail "run 2 output lacks claude login command"

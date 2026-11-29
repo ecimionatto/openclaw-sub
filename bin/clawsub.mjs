@@ -403,11 +403,14 @@ function cmdStatus(flags) {
       version: info.version,
       installed: info.installed,
       authenticated: info.authenticated,
-      status: cd.coolingDown
+      status: pState.status === "auth_expired"
+        ? "auth_expired"
+        : cd.coolingDown
         ? `cooling_down (resets ${cd.until}, ~${cd.remainingMinutes}m)`
         : info.installed && info.authenticated
         ? "ready"
         : "not_ready",
+      loginHint: pState.status === "auth_expired" ? (PROVIDERS[id]?.loginHint ?? null) : null,
       lastLatencyMs: pState.lastLatencyMs ?? null,
     };
   });
@@ -451,7 +454,8 @@ function cmdStatus(flags) {
   console.log("Providers:");
   for (const r of rows) {
     const latency = r.lastLatencyMs ? ` (${r.lastLatencyMs}ms)` : "";
-    console.log(`  • [${r.role}] ${r.id} (${r.subscription}): ${r.status}${latency}`);
+    const loginInfo = r.loginHint ? ` — run \`${r.loginHint}\`` : "";
+    console.log(`  • [${r.role}] ${r.id} (${r.subscription}): ${r.status}${latency}${loginInfo}`);
   }
 }
 
@@ -847,6 +851,12 @@ function main() {
     }
     const sessionKey = typeof flags.session === "string" ? flags.session : "main";
     const res = routePrompt(prompt, { sessionKey });
+    if (res.authExpiredHints?.length) {
+      for (const h of res.authExpiredHints) {
+        const nativeCmd = h.loginHint ? ` run \`${h.loginHint}\` then` : "";
+        process.stderr.write(`warning: [auth_expired] ${h.provider} —${nativeCmd} run \`${h.remediation}\`\n`);
+      }
+    }
     console.log(res.output);
     process.exit(res.ok ? 0 : 1);
   }
