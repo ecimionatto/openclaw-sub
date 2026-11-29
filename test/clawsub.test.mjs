@@ -2740,3 +2740,40 @@ test("gate-v1.sh exits 1 when a blocked scenario unexpectedly passes", () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
   assert.strictEqual(result.status, 1, `gate should exit 1 on unexpected pass; stderr: ${result.stderr}`);
 });
+
+// ── CS-33: demo recording script ─────────────────────────────────────────────
+
+test("scripts/demo/record.sh exists and is executable", () => {
+  const recordPath = new URL("../scripts/demo/record.sh", import.meta.url).pathname;
+  assert.ok(fs.existsSync(recordPath), "record.sh must exist");
+  const mode = fs.statSync(recordPath).mode;
+  assert.ok(mode & 0o111, "record.sh must be executable");
+});
+
+test("scripts/demo/record.sh runs the failover demo with stub CLIs (no asciinema required)", () => {
+  const repoRoot = new URL("..", import.meta.url).pathname;
+  const stubsDir = path.join(repoRoot, "test/e2e/stubs");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "demo-record-"));
+  const demoDirOverride = path.join(tmpDir, "demo-out");
+  const recordPath = new URL("../scripts/demo/record.sh", import.meta.url).pathname;
+  const clawsubBin = new URL("../bin/clawsub.mjs", import.meta.url).pathname;
+
+  const result = spawnSync("bash", [recordPath], {
+    env: {
+      ...process.env,
+      CLAWSUB: clawsubBin,
+      DEMO_DIR: demoDirOverride,
+      PATH: `${stubsDir}:${process.env.PATH}`,
+      STUB_CLAUDE_MODE: "quota",
+      DEMO_SPEED: "0",
+    },
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  assert.strictEqual(result.status, 0, `record.sh failed:\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
+  assert.ok(
+    result.stdout.includes("Failover confirmed") || result.stdout.includes("Demo complete"),
+    `expected demo completion message; got:\n${result.stdout}`
+  );
+});
