@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 # Scenario 7: init keeps user openclaw.json keys; 2nd run is a no-op
-# KNOWN_BLOCKER=CS-27 (init does not yet preserve user-added openclaw.json keys)
-export KNOWN_BLOCKER=CS-27
 set -euo pipefail
 pass() { echo "  PASS: $1"; }
 fail() { echo "  FAIL: $1"; exit 1; }
