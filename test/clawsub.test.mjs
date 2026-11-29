@@ -1715,7 +1715,7 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
   const sec6 = nextSecHeading === -1 ? afterSec6 : afterSec6.slice(0, nextSecHeading);
   assert.ok(sec6.includes("openclaw-sub"), "Section 6 fenced block must reference openclaw-sub");
   assert.ok(
-    sec6.includes("npx openclaw-sub init"),
+    sec6.includes("npx github:ecimionatto/openclaw-sub init"),
     "Section 6 must include the npx quick-start command"
   );
   assert.ok(
@@ -2267,6 +2267,213 @@ test("clawsub status --short --json emits JSON with short field containing cooli
     const parsed = JSON.parse(result.stdout);
     assert.equal(typeof parsed.short, "string", `JSON must have string 'short' field; output: ${result.stdout}`);
     assert.equal(parsed.short, "active=codex · cooling=claude(1h5m) · ready=codex");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// ── check-install-docs.mjs tests ──────────────────────────────────────────
+test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=published regardless of doc content", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chkdocs-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "README.md"), "npx openclaw-sub init\n");
+    const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [scriptPath], {
+      env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "published", CLAWSUB_ROOT: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, `should pass when published; stderr: ${result.stderr}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=404 and no bare npx openclaw-sub in repo docs", () => {
+  const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
+  // The actual repo docs have been updated to use npx github:... so this should pass
+  const result = spawnSync(process.execPath, [scriptPath], {
+    env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "404" },
+    encoding: "utf8",
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+  });
+  assert.equal(result.status, 0, `should pass when docs are clean; stderr: ${result.stderr}\nstdout: ${result.stdout}`);
+});
+
+test("check-install-docs: exits 1 when CLAWSUB_REGISTRY_STATUS=404 and a doc contains bare npx openclaw-sub", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chkdocs2-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "README.md"), "npx openclaw-sub badline\n");
+    const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [scriptPath], {
+      env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "404", CLAWSUB_ROOT: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, `should fail when docs have bare npx openclaw-sub; stdout: ${result.stdout}`);
+    assert.ok(result.stderr.includes("npx openclaw-sub"), "stderr should name the bad pattern");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("check-install-docs: backtick-wrapped, quoted, paren, and -y flag forms are caught", () => {
+  const forms = [
+    "`npx openclaw-sub init`",
+    '"npx openclaw-sub init"',
+    "(npx openclaw-sub init)",
+    "npx -y openclaw-sub init",
+  ];
+  for (const badLine of forms) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chkdocs-"));
+    try {
+      fs.writeFileSync(path.join(tmpDir, "README.md"), badLine + "\n");
+      const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
+      const result = spawnSync(process.execPath, [scriptPath], {
+        env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "404", CLAWSUB_ROOT: tmpDir },
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 1, `should fail for form: ${badLine}; stdout: ${result.stdout}`);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+});
+
+// ── npm-publish.sh tests (run the actual script against a stub npm) ─────────
+const PUBLISH_SCRIPT = new URL("../scripts/npm-publish.sh", import.meta.url).pathname;
+
+test("npm-publish.sh guard: cd.yml delegates to scripts/npm-publish.sh", () => {
+  const cdYml = fs.readFileSync(
+    new URL("../.github/workflows/cd.yml", import.meta.url).pathname,
+    "utf8"
+  );
+  assert.ok(cdYml.includes("scripts/npm-publish.sh"), "cd.yml must call scripts/npm-publish.sh");
+});
+
+test("npm-publish.sh: OIDC success publishes and exits 0", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pub-test-"));
+  try {
+    const logFile = path.join(tmpDir, "npm.log");
+    fs.writeFileSync(
+      path.join(tmpDir, "npm"),
+      `#!/bin/sh
+echo "$*" >> "${logFile}"
+[ "$1" = "view" ] && exit 1
+echo "Published to npm"
+exit 0
+`,
+      { mode: 0o755 }
+    );
+    const result = spawnSync("bash", [PUBLISH_SCRIPT, "1.2.3"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, NODE_AUTH_TOKEN: "" },
+    });
+    assert.equal(result.status, 0, `expected exit 0; stderr: ${result.stderr}`);
+    assert.ok(result.stdout.includes("OIDC trusted publisher"), `expected OIDC message: ${result.stdout}`);
+    const calls = fs.readFileSync(logFile, "utf8");
+    assert.ok(calls.includes("publish"), `expected publish call recorded: ${calls}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("npm-publish.sh: E401 with NPM_TOKEN falls back to token publish", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pub-test-"));
+  try {
+    const logFile = path.join(tmpDir, "npm.log");
+    fs.writeFileSync(
+      path.join(tmpDir, "npm"),
+      `#!/bin/sh
+echo "$*" >> "${logFile}"
+[ "$1" = "view" ] && exit 1
+[ -z "$NODE_AUTH_TOKEN" ] && { echo "npm ERR! code E401"; exit 1; }
+echo "Published with token"
+exit 0
+`,
+      { mode: 0o755 }
+    );
+    const result = spawnSync("bash", [PUBLISH_SCRIPT, "1.2.3"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, NODE_AUTH_TOKEN: "fake-token" },
+    });
+    assert.equal(result.status, 0, `expected exit 0; stderr: ${result.stderr}`);
+    const calls = fs.readFileSync(logFile, "utf8");
+    assert.equal(calls.split("publish").length - 1, 2, `expected 2 publish calls: ${calls}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("npm-publish.sh: E404 with NPM_TOKEN falls back to token publish", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pub-test-"));
+  try {
+    const logFile = path.join(tmpDir, "npm.log");
+    fs.writeFileSync(
+      path.join(tmpDir, "npm"),
+      `#!/bin/sh
+echo "$*" >> "${logFile}"
+[ "$1" = "view" ] && exit 1
+[ -z "$NODE_AUTH_TOKEN" ] && { echo "npm ERR! code E404 PUT https://registry.npmjs.org/openclaw-sub"; exit 1; }
+echo "Published with token"
+exit 0
+`,
+      { mode: 0o755 }
+    );
+    const result = spawnSync("bash", [PUBLISH_SCRIPT, "1.2.3"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, NODE_AUTH_TOKEN: "fake-token" },
+    });
+    assert.equal(result.status, 0, `expected exit 0; stderr: ${result.stderr}`);
+    const calls = fs.readFileSync(logFile, "utf8");
+    assert.equal(calls.split("publish").length - 1, 2, `expected 2 publish calls: ${calls}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("npm-publish.sh: auth failure without NPM_TOKEN skips and exits 0", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pub-test-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "npm"),
+      `#!/bin/sh
+[ "$1" = "view" ] && exit 1
+echo "npm ERR! code E401"
+exit 1
+`,
+      { mode: 0o755 }
+    );
+    const result = spawnSync("bash", [PUBLISH_SCRIPT, "1.2.3"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, NODE_AUTH_TOKEN: "" },
+    });
+    assert.equal(result.status, 0, `expected exit 0 (skip); stderr: ${result.stderr}`);
+    assert.ok(result.stdout.includes("skipping"), `expected skip notice: ${result.stdout}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("npm-publish.sh: unrelated failure exits non-zero and prints output", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pub-test-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "npm"),
+      `#!/bin/sh
+[ "$1" = "view" ] && exit 1
+echo "npm ERR! network timeout"
+exit 1
+`,
+      { mode: 0o755 }
+    );
+    const result = spawnSync("bash", [PUBLISH_SCRIPT, "1.2.3"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, NODE_AUTH_TOKEN: "" },
+    });
+    assert.notEqual(result.status, 0, `expected non-zero exit; stdout: ${result.stdout}`);
+    assert.ok(
+      result.stdout.includes("network timeout") || result.stderr.includes("network timeout"),
+      `expected error output: stdout=${result.stdout} stderr=${result.stderr}`
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

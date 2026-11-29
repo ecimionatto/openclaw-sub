@@ -18,7 +18,7 @@ Node.js: >= 18 (zero external runtime dependencies)
 
 ### npx (any platform)
 ```
-npx openclaw-sub@latest init
+npx github:ecimionatto/openclaw-sub init
 ```
 
 ### Ubuntu 22.04 / 24.04 bootstrapper
@@ -29,7 +29,7 @@ Installs: system deps, Node.js 22+ LTS, OpenClaw, subscription CLIs, clawsub shi
 
 ### Version-pinned install
 ```
-npx openclaw-sub@latest init --openclaw-version 2026.11.0 --chain claude,codex
+npx github:ecimionatto/openclaw-sub init --openclaw-version 2026.11.0 --chain claude,codex
 ```
 
 ---

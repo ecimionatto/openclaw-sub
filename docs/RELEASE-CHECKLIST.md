@@ -26,11 +26,50 @@ Releases are **fully automated**. Every green push to `main` triggers the CD pip
 | `feat!:`, `fix!:`, or `BREAKING CHANGE:` footer | **major** | Capped as **minor** until the repo has a `v1.x` tag |
 | No qualifying commits | **patch** | Floor: at least one bump per merge |
 
+## One-time human setup: npm OIDC trusted publishing
+
+The CD pipeline uses **npm OIDC trusted publishing** so it can publish without a stored `NPM_TOKEN`. The package must exist on npm before a trusted publisher can be added, so the order matters.
+
+### Step 1 — first manual publish (register the package name)
+
+```bash
+npm login    # authenticate as ecimionatto on npmjs.com
+# CD derives the next version from git tags, not from what is on npm.
+# With no prior tag, CD may compute the same version you just published and
+# skip it as "already published". To avoid a collision:
+#   Option A (recommended): use a prerelease that CD will never generate, e.g. 0.0.0-bootstrap.0
+#   Option B: check `git tag --list 'v*'` and publish the exact version CD would compute next
+# This example uses Option A:
+node -e "const fs=require('fs'),p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version='0.0.0-bootstrap.0';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n')"
+npm publish --access public --tag next
+git checkout package.json
+```
+
+> This publish goes straight to `latest`. Future automated releases go through `next` → production gate → `latest`.
+
+### Step 2 — configure the trusted publisher on npmjs.com
+
+1. Log in to [npmjs.com](https://www.npmjs.com) as `ecimionatto`.
+2. Navigate to the **`openclaw-sub` package page → Settings → Trusted Publishers**.
+3. Click **Add a trusted publisher** and choose **GitHub Actions**.
+4. Fill in:
+   - **GitHub owner**: `ecimionatto`
+   - **Repository name**: `openclaw-sub`
+   - **Workflow filename**: `cd.yml`
+   - **Environment**: *(leave blank)*
+5. Click **Add**. No token is generated — npm fetches an OIDC token from GitHub Actions at publish time.
+
+> **Config expiry**: trusted publisher config expires if unused for **2 days**. If the CD pipeline hasn't run after setup, re-configure it.
+
+### Step 3 — set `NPM_TOKEN` for dist-tag promotion
+
+The `Promote to latest` job uses `npm dist-tag add`, which still requires a token even when OIDC trusted publishing is configured for `npm publish`. Add `NPM_TOKEN` under **Repo → Settings → Secrets → Actions**.
+
 ## Secrets & environments required
 
 | Secret / Setting | Where to set | Purpose |
 |-----------------|--------------|---------|
-| `NPM_TOKEN` | Repo → Settings → Secrets → Actions | Publishes to npm |
+| `NPM_TOKEN` | Repo → Settings → Secrets → Actions | Fallback publish when OIDC trusted publisher is not configured; also required for `npm dist-tag add` in the promote job |
 | `production` environment | Repo → Settings → Environments | Gates `latest` promotion; add **Edson** as required reviewer |
 
 ## Edge cases

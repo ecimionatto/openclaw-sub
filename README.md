@@ -37,10 +37,10 @@ It also fixes three other 24/7 failure modes:
 claude login && codex login && agy
 
 # 2. Wire clawsub as the failover router
-npx openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
+npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
 
 # 3. Confirm everything is live
-npx openclaw-sub status
+npx github:ecimionatto/openclaw-sub status
 ```
 
 `clawsub` now routes every OpenClaw turn through `claude → codex → agy`, hands off context on
@@ -117,14 +117,14 @@ install the clawsub PATH drop-in so the failover chain resolves `claude`, `codex
 
 ```bash
 # Dry-run to preview the drop-in and PATH
-npx openclaw-sub install-systemd --dry-run
+npx github:ecimionatto/openclaw-sub install-systemd --dry-run
 
 # If you have a legacy openclaw-sub.service from a previous install, use --migrate
 # (run this INSTEAD of --enable alone — prevents a port 18789 conflict):
-npx openclaw-sub install-systemd --enable --migrate
+npx github:ecimionatto/openclaw-sub install-systemd --enable --migrate
 
 # Fresh install (no legacy service): write the drop-in and restart openclaw-gateway
-npx openclaw-sub install-systemd --enable
+npx github:ecimionatto/openclaw-sub install-systemd --enable
 ```
 
 The drop-in is written to `~/.config/systemd/user/openclaw-gateway.service.d/clawsub.conf`
@@ -146,7 +146,7 @@ clawsub warns automatically when linger is off or `XDG_RUNTIME_DIR` is unset.
 
 ```bash
 claude login && codex login && agy
-npx openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
+npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
 ```
 
 ---
