@@ -37,7 +37,7 @@ node -e "
   || fail "cooldownUntil missing, invalid, or in past"
 
 # Assert exact next Monday 3:20am America/New_York instant, computed from current time.
-# Stub sends: 'resets Mon 3:20am (America/New_York)' — requires timezone-aware parseResetTime (KNOWN_BLOCKER=CS-TBD).
+# Stub sends: 'resets Mon 3:20am (America/New_York)' — requires timezone-aware parseResetTime (KNOWN_BLOCKER=CS-34).
 EXPECTED_ISO=$(node -e "
   const now = new Date();
   // Find the next UTC timestamp where the NY local time is Monday 3:20am
