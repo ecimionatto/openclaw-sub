@@ -43,6 +43,8 @@ grep -q "turn1-unique-marker" "$STUB_LOG" \
   || fail "turn1 baton text not found in codex invocation (stub log): $(grep "^codex " "$STUB_LOG" | head -1 | head -c 200)"
 
 # Turn 3: codex exhausted -> switch back to claude; verify baton survived
+# Reset claude's cooldown (set during turn 2's quota error) so the router can try it again
+"$CLAWSUB" reset claude 2>&1
 > "$STUB_LOG"
 export STUB_CLAUDE_MODE=success
 export STUB_CODEX_MODE=quota

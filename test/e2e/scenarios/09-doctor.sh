@@ -36,7 +36,10 @@ mkdir -p "$BROKEN_HOME"
 BROKEN_PATH_DIR="$WORK/s09-emptybin"
 mkdir -p "$BROKEN_PATH_DIR"
 
-BROKEN_OUT=$(CLAWSUB_HOME="$BROKEN_HOME" HOME="$WORK/home" PATH="$BROKEN_PATH_DIR:/usr/bin:/bin" \
+# Keep node's directory in PATH so $CLAWSUB (#!/usr/bin/env node) can still execute,
+# but exclude the stubs dir so provider binaries (claude, codex) are not found.
+NODE_DIR=$(dirname "$(command -v node)")
+BROKEN_OUT=$(CLAWSUB_HOME="$BROKEN_HOME" HOME="$WORK/home" PATH="$BROKEN_PATH_DIR:$NODE_DIR:/usr/bin:/bin" \
   "$CLAWSUB" doctor --json 2>&1) || BROKEN_EXIT=$?
 BROKEN_EXIT=${BROKEN_EXIT:-0}
 
