@@ -4,7 +4,7 @@
 set -euo pipefail
 
 REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-SCENARIOS_DIR="$REPO_ROOT/test/e2e/scenarios"
+SCENARIOS_DIR="${SCENARIOS_DIR:-$REPO_ROOT/test/e2e/scenarios}"
 
 echo "==> gate:v1 — running all scenarios against $REPO_ROOT"
 echo ""
@@ -18,24 +18,30 @@ STUBS_DIR="$REPO_ROOT/test/e2e/stubs"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-echo "==> Packing tarball from $REPO_ROOT"
-cd "$REPO_ROOT"
-TARBALL=$(npm pack --quiet 2>/dev/null)
-mv "$TARBALL" "$WORK/"
-TARBALL="$WORK/$(basename "$TARBALL")"
+if [ -n "${CLAWSUB:-}" ] && [ -x "$CLAWSUB" ]; then
+  echo "==> Skipping pack+install: using pre-set CLAWSUB=$CLAWSUB"
+else
+  echo "==> Packing tarball from $REPO_ROOT"
+  cd "$REPO_ROOT"
+  TARBALL=$(npm pack --quiet 2>/dev/null)
+  mv "$TARBALL" "$WORK/"
+  TARBALL="$WORK/$(basename "$TARBALL")"
 
-echo "==> Installing tarball globally into $WORK/global"
-export npm_config_prefix="$WORK/global"
-npm install -g "$TARBALL" --quiet
+  echo "==> Installing tarball globally into $WORK/global"
+  export npm_config_prefix="$WORK/global"
+  npm install -g "$TARBALL" --quiet
 
-export CLAWSUB="$WORK/global/bin/clawsub"
-[ -x "$CLAWSUB" ] || { echo "FAIL: clawsub binary not found at $CLAWSUB"; exit 1; }
+  export CLAWSUB="$WORK/global/bin/clawsub"
+  [ -x "$CLAWSUB" ] || { echo "FAIL: clawsub binary not found at $CLAWSUB"; exit 1; }
+fi
 
 export PATH="$STUBS_DIR:$PATH"
 export STUBS_DIR
 export WORK
 
 mkdir -p "$WORK/home"
+export HOME="$WORK/home"
+export CLAWSUB_HOME="$WORK/home"
 
 run_scenario() {
   local script="$1"

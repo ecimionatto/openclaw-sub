@@ -56,10 +56,16 @@ echo "$OUT" | grep -qF "stub-claude-sonnet-response: ok" \
   && pass "11a: output from claude:sonnet (failover within same provider confirmed)" \
   || fail "11a: unexpected output: $OUT"
 
-CALL_COUNT=$(grep -c "^claude " "$STUB_LOG" 2>/dev/null || echo 0)
+CALL_COUNT=$(grep "^claude " "$STUB_LOG" 2>/dev/null | grep -cv -- "--version" || echo 0)
 [ "$CALL_COUNT" -ge 2 ] \
-  && pass "11a: claude invoked at least twice (once per model entry)" \
-  || fail "11a: expected >=2 claude invocations, got $CALL_COUNT"
+  && pass "11a: claude invoked at least twice for runs (once per model entry)" \
+  || fail "11a: expected >=2 run invocations, got $CALL_COUNT"
+
+OPUS_LINE=$(grep -n "^claude " "$STUB_LOG" 2>/dev/null | grep -v -- "--version" | grep " opus" | head -1 | cut -d: -f1 || true)
+SONNET_LINE=$(grep -n "^claude " "$STUB_LOG" 2>/dev/null | grep -v -- "--version" | grep " sonnet" | head -1 | cut -d: -f1 || true)
+{ [ -n "$OPUS_LINE" ] && [ -n "$SONNET_LINE" ] && [ "$OPUS_LINE" -lt "$SONNET_LINE" ]; } \
+  && pass "11a: --model opus attempted first, then --model sonnet (failover order confirmed)" \
+  || fail "11a: expected opus run before sonnet; stub log: $(cat "$STUB_LOG" 2>/dev/null)"
 
 # agy and codex must not be invoked
 grep -q "^agy " "$STUB_LOG" 2>/dev/null \
@@ -109,27 +115,30 @@ unset STUB_CODEX_MODE
 NO_CODEX_DIR="$SCENARIO_HOME/no-codex-stubs"
 mkdir -p "$NO_CODEX_DIR"
 cp "$STUBS_DIR/claude" "$STUBS_DIR/agy" "$STUBS_DIR/openclaw" "$NO_CODEX_DIR/"
-printf '#!/bin/sh\nexit 127\n' > "$NO_CODEX_DIR/codex"
+cat > "$NO_CODEX_DIR/codex" <<'STUB'
+#!/bin/sh
+[ -n "$STUB_LOG" ] && printf 'codex %s\n' "$*" >> "$STUB_LOG"
+exit 127
+STUB
 chmod +x "$NO_CODEX_DIR/codex"
 export PATH="$NO_CODEX_DIR:$PATH"
 
 "$CLAWSUB" init --chain "claude,codex?,agy" 2>&1
 
 > "$STUB_LOG"
-OUT=$("$CLAWSUB" run "hello scenario 11c" 2>&1)
-EXIT_CODE=$?
+OUT=$("$CLAWSUB" run "hello scenario 11c" 2>&1) \
+  || fail "11c: run exited non-zero; output: $OUT"
 
 # Restore PATH
 export PATH="${PATH#"$NO_CODEX_DIR:"}"
 
-[ "$EXIT_CODE" -ne 0 ] \
-  && fail "11c: run failed (exit $EXIT_CODE); output: $OUT"
-
 echo "$OUT" | grep -qF "stub-agy-response: ok" \
   || fail "11c: agy was not invoked — optional codex skipping broken; output: $OUT"
 
-grep -q "^codex " "$STUB_LOG" 2>/dev/null \
-  && fail "11c: codex was invoked even though it is optional and reports not-installed" \
-  || pass "11c: codex was NOT invoked (optional + not-installed)"
+if grep "^codex " "$STUB_LOG" 2>/dev/null | grep -qv -- "--version"; then
+  fail "11c: codex was invoked for a non-detection call (optional skipping broken)"
+else
+  pass "11c: codex was NOT invoked for a run (optional + not-installed confirmed)"
+fi
 
 pass "11c: optional provider skipped, agy invoked as next in chain"
