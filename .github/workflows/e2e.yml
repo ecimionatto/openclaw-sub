@@ -24,6 +24,20 @@ jobs:
       - name: Run scenario harness
         run: bash test/e2e/scenarios/run-all.sh
 
+  gate-v1:
+    name: Release gate v1 (informational)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Make scripts executable
+        run: chmod +x scripts/gate-v1.sh test/e2e/stubs/claude test/e2e/stubs/codex test/e2e/stubs/agy test/e2e/stubs/openclaw test/e2e/scenarios/*.sh
+      - name: Run gate:v1
+        run: bash scripts/gate-v1.sh
+
   native-e2e:
     name: Native e2e (${{ matrix.os }} / node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}

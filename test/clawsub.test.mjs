@@ -2623,3 +2623,30 @@ test("cmdRun: all providers auth_expired — output includes auth_expired token 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("gate-v1.sh guard: e2e.yml delegates to scripts/gate-v1.sh", () => {
+  const e2eYml = fs.readFileSync(
+    new URL("../.github/workflows/e2e.yml", import.meta.url).pathname,
+    "utf8"
+  );
+  assert.ok(e2eYml.includes("scripts/gate-v1.sh"), "e2e.yml must call scripts/gate-v1.sh");
+  assert.ok(e2eYml.includes("continue-on-error: true"), "gate:v1 CI job must have continue-on-error: true");
+});
+
+test("gate-v1.sh exists and is executable", () => {
+  const gatePath = new URL("../scripts/gate-v1.sh", import.meta.url).pathname;
+  assert.ok(fs.existsSync(gatePath), "scripts/gate-v1.sh must exist");
+  const stat = fs.statSync(gatePath);
+  assert.ok(stat.mode & 0o111, "scripts/gate-v1.sh must be executable");
+});
+
+test("package.json has gate:v1 script pointing to scripts/gate-v1.sh", () => {
+  const pkg = JSON.parse(
+    fs.readFileSync(new URL("../package.json", import.meta.url).pathname, "utf8")
+  );
+  assert.ok(pkg.scripts["gate:v1"], "package.json must have a gate:v1 script");
+  assert.ok(
+    pkg.scripts["gate:v1"].includes("scripts/gate-v1.sh"),
+    "gate:v1 script must delegate to scripts/gate-v1.sh"
+  );
+});
