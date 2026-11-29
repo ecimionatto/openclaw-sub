@@ -34,10 +34,15 @@ The CD pipeline uses **npm OIDC trusted publishing** so it can publish without a
 
 ```bash
 npm login    # authenticate as ecimionatto on npmjs.com
-# Pin a version below your first CD-managed release (CD bumps from the last tag,
-# so picking 0.0.1 means the first CD release will be 0.0.2 or higher).
-node -e "const fs=require('fs'),p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version='0.0.1';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n')"
-npm publish --access public
+# CD derives the next version from git tags, not from what is on npm.
+# With no prior tag, CD may compute the same version you just published and
+# skip it as "already published". To avoid a collision:
+#   Option A (recommended): use a prerelease that CD will never generate, e.g. 0.0.0-bootstrap.0
+#   Option B: check `git tag --list 'v*'` and publish the exact version CD would compute next
+# This example uses Option A:
+node -e "const fs=require('fs'),p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version='0.0.0-bootstrap.0';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n')"
+npm publish --access public --tag next
+git checkout package.json
 ```
 
 > This publish goes straight to `latest`. Future automated releases go through `next` → production gate → `latest`.

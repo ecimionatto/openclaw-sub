@@ -54,7 +54,10 @@ function findBadLines(root) {
     let content;
     try {
       content = readFileSync(join(root, rel), "utf8");
-    } catch {
+    } catch (err) {
+      if (err.code !== "ENOENT") {
+        console.error(`check-install-docs: skipping ${rel}: ${err.message}`);
+      }
       continue;
     }
     content.split("\n").forEach((line, idx) => {
