@@ -285,6 +285,14 @@ export function routePrompt(prompt, opts = {}) {
       handoffInjected: baton.handoffInjected,
     });
 
+    const authExpiredHints = attempts
+      .filter((a) => a.status === "auth_expired")
+      .map((a) => ({
+        provider: a.provider,
+        remediation: a.remediation,
+        loginHint: PROVIDERS[a.provider]?.loginHint,
+      }));
+
     successResult = {
       ok: true,
       provider: providerId,
@@ -292,6 +300,7 @@ export function routePrompt(prompt, opts = {}) {
       output: result.stdout,
       latencyMs: result.latencyMs,
       handoffInjected: baton.handoffInjected,
+      authExpiredHints: authExpiredHints.length ? authExpiredHints : undefined,
       attempts,
     };
     break;

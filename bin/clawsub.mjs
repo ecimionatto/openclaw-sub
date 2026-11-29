@@ -847,6 +847,11 @@ function main() {
     }
     const sessionKey = typeof flags.session === "string" ? flags.session : "main";
     const res = routePrompt(prompt, { sessionKey });
+    if (res.authExpiredHints?.length) {
+      for (const h of res.authExpiredHints) {
+        process.stderr.write(`warning: ${h.provider} auth expired — run \`${h.remediation}\`\n`);
+      }
+    }
     console.log(res.output);
     process.exit(res.ok ? 0 : 1);
   }
