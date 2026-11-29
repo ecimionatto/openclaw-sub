@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { routePrompt } from "../src/router.mjs";
+import { loadState, saveState } from "../src/state.mjs";
 
 let _tmpHome;
 let _origHome;
@@ -118,25 +119,51 @@ test("auth_expired provider is retried after 6h cooldown expires", () => {
 
 test("auth_expired provider is retried after clawsub reset clears state", () => {
   const fiveHoursFromNow = new Date(Date.now() + 5 * 3600_000).toISOString();
-  const state = {
-    providers: {
-      claude: {
-        status: "auth_expired",
-        cooldownUntil: fiveHoursFromNow,
-        remediation: "openclaw models auth login --provider claude --force",
+  saveState(
+    {
+      providers: {
+        claude: {
+          status: "auth_expired",
+          cooldownUntil: fiveHoursFromNow,
+          remediation: "openclaw models auth login --provider claude --force",
+        },
       },
     },
-  };
+    _tmpHome
+  );
+
   let claudeCallCount = 0;
   const runner = (spec) => {
     if (spec.command === "claude") { claudeCallCount++; return okRunner(); }
     return okRunner();
   };
 
-  delete state.providers["claude"];
+  routePrompt("hello1", { config: baseConfig(["claude"]), batonStore: {}, runner });
+  assert.equal(claudeCallCount, 0, "claude should be skipped while in cooldown");
 
-  routePrompt("hello", { config: baseConfig(["claude"]), state, batonStore: {}, runner });
+  const disk = loadState(_tmpHome);
+  delete disk.providers["claude"];
+  saveState(disk, _tmpHome);
+
+  routePrompt("hello2", { config: baseConfig(["claude"]), batonStore: {}, runner });
   assert.equal(claudeCallCount, 1, "claude should be retried after state is reset");
+});
+
+test("router records auth failure with cooldownUntil approximately 6h from now", () => {
+  const before = Date.now();
+  const state = { providers: {} };
+  const runner = (spec) => {
+    if (spec.command === "claude") return authErrRunner();
+    return okRunner();
+  };
+
+  routePrompt("hello", { config: baseConfig(["claude", "codex"]), state, batonStore: {}, runner });
+
+  const claudeState = state.providers["claude"];
+  assert.equal(claudeState?.status, "auth_expired", "should record auth_expired status");
+  const cooldownMs = new Date(claudeState.cooldownUntil).getTime() - before;
+  assert.ok(cooldownMs >= 6 * 3600_000 - 10_000, `cooldown should be ≥ 6h, got ${cooldownMs}ms`);
+  assert.ok(cooldownMs <= 6 * 3600_000 + 10_000, `cooldown should be ≤ 6h+10s, got ${cooldownMs}ms`);
 });
 
 test("second call result still includes authExpiredHints for the skipped provider", () => {
@@ -156,7 +183,7 @@ test("second call result still includes authExpiredHints for the skipped provide
     "second call should still surface hint for auth_expired claude");
   assert.equal(result2.authExpiredHints[0].provider, "claude");
   assert.equal(result2.authExpiredHints[0].loginHint, "claude login");
-  assert.match(result2.authExpiredHints[0].remediation, /openclaw models auth login/);
+  assert.equal(result2.authExpiredHints[0].remediation, "openclaw models auth login --provider claude --force");
 });
 
 test("success with no auth errors has no authExpiredHints", () => {

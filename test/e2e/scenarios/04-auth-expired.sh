@@ -52,3 +52,7 @@ echo "$OUT1" | grep -qE "claude login|claude /login" \
 echo "$OUT2" | grep -q "auth_expired" \
   && pass "run 2 output contains auth_expired state token" \
   || fail "run 2 output lacks auth_expired state token"
+
+echo "$OUT2" | grep -qE "claude login|claude /login" \
+  && pass "run 2 output contains claude login command" \
+  || fail "run 2 output lacks claude login command"

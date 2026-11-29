@@ -2491,3 +2491,135 @@ exit 1
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("cmdStatus: auth_expired state shows auth_expired with login command for claude", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-status-auth-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["claude", "codex"], workspace: tmpDir })
+    );
+    const future = new Date(Date.now() + 5 * 3600_000).toISOString();
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub-state.json"),
+      JSON.stringify({
+        providers: {
+          claude: { status: "auth_expired", cooldownUntil: future, remediation: "openclaw models auth login --provider claude --force" },
+          codex: { status: "auth_expired", cooldownUntil: future, remediation: "openclaw models auth login --provider codex --force" },
+        },
+      })
+    );
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "status"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir },
+      encoding: "utf8",
+    });
+    assert.ok(result.stdout.includes("auth_expired"), `status output should include auth_expired; stdout: ${result.stdout}`);
+    assert.ok(result.stdout.includes("claude login"), `status output should include claude login; stdout: ${result.stdout}`);
+    assert.ok(result.stdout.includes("codex login"), `status output should include codex login; stdout: ${result.stdout}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("cmdStatus --json: auth_expired state includes loginHint field for each expired provider", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-status-auth-json-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["claude", "codex"], workspace: tmpDir })
+    );
+    const future = new Date(Date.now() + 5 * 3600_000).toISOString();
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub-state.json"),
+      JSON.stringify({
+        providers: {
+          claude: { status: "auth_expired", cooldownUntil: future, remediation: "openclaw models auth login --provider claude --force" },
+          codex: { status: "auth_expired", cooldownUntil: future, remediation: "openclaw models auth login --provider codex --force" },
+        },
+      })
+    );
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "status", "--json"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, `status --json should exit 0; stderr: ${result.stderr}`);
+    const json = JSON.parse(result.stdout);
+    const claudeRow = json.providers.find((p) => p.id === "claude");
+    assert.equal(claudeRow.status, "auth_expired", "claude status should be auth_expired");
+    assert.equal(claudeRow.loginHint, "claude login", "claude loginHint should be 'claude login'");
+    const codexRow = json.providers.find((p) => p.id === "codex");
+    assert.equal(codexRow.status, "auth_expired", "codex status should be auth_expired");
+    assert.equal(codexRow.loginHint, "codex login", "codex loginHint should be 'codex login'");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("cmdRun: auth_expired on primary surfaces warning with login hint; fallback succeeds", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-run-auth-"));
+  try {
+    const stubDir = path.join(tmpDir, "bin");
+    fs.mkdirSync(stubDir);
+    fs.writeFileSync(
+      path.join(stubDir, "claude"),
+      "#!/bin/sh\ncase \"$1\" in\n  --version) echo '1.0.0'; exit 0 ;;\n  *) echo 'OAuth token refresh failed' >&2; exit 1 ;;\nesac\n",
+      { mode: 0o755 }
+    );
+    fs.writeFileSync(
+      path.join(stubDir, "codex"),
+      "#!/bin/sh\ncase \"$1\" in\n  --version) echo '0.1.0'; exit 0 ;;\n  *) echo 'codex-response: ok'; exit 0 ;;\nesac\n",
+      { mode: 0o755 }
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["claude", "codex"], workspace: tmpDir })
+    );
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "run", "hello test"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: `${stubDir}:${process.env.PATH}` },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, `run should succeed via codex fallback; stderr: ${result.stderr}`);
+    assert.ok(result.stderr.includes("auth_expired"), `stderr should include auth_expired; stderr: ${result.stderr}`);
+    assert.ok(result.stderr.includes("claude login"), `stderr should include claude login; stderr: ${result.stderr}`);
+    assert.ok(result.stderr.includes("openclaw models auth login"), `stderr should include openclaw remediation; stderr: ${result.stderr}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("cmdRun: all providers auth_expired — output includes auth_expired token and login commands for all providers", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-run-all-auth-"));
+  try {
+    const stubDir = path.join(tmpDir, "bin");
+    fs.mkdirSync(stubDir);
+    fs.writeFileSync(
+      path.join(stubDir, "claude"),
+      "#!/bin/sh\ncase \"$1\" in\n  --version) echo '1.0.0'; exit 0 ;;\n  *) echo 'OAuth token refresh failed' >&2; exit 1 ;;\nesac\n",
+      { mode: 0o755 }
+    );
+    fs.writeFileSync(
+      path.join(stubDir, "codex"),
+      "#!/bin/sh\ncase \"$1\" in\n  --version) echo '0.1.0'; exit 0 ;;\n  *) echo 'not logged in' >&2; exit 1 ;;\nesac\n",
+      { mode: 0o755 }
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["claude", "codex"], workspace: tmpDir })
+    );
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "run", "hello test"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: `${stubDir}:${process.env.PATH}` },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, `run should fail when all providers have auth errors; stderr: ${result.stderr}`);
+    const combined = result.stdout + result.stderr;
+    assert.ok(combined.includes("auth_expired"), `output should include auth_expired; combined: ${combined}`);
+    assert.ok(combined.includes("claude login"), `output should include claude login; combined: ${combined}`);
+    assert.ok(combined.includes("codex login"), `output should include codex login; combined: ${combined}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
