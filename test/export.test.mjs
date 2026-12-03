@@ -576,3 +576,307 @@ test("CLI export+import round-trip preserves chain order, models, windows, and b
   const backupContent = JSON.parse(fs.readFileSync(path.join(targetStateDir, backupFiles[0]), "utf8"));
   assert.deepEqual(backupContent.chain, ["codex"], "backup contains pre-import state");
 });
+
+test("sanitizePaths uses left-boundary matching so /opt does not match /mnt/opt/tool", () => {
+  const home = "/home/alice";
+  const ws = "/opt";
+  const obj = { a: "/mnt/opt/tool", b: "/opt/something" };
+  const result = sanitizePaths(obj, home, ws);
+  assert.equal(result.a, "/mnt/opt/tool", "partial prefix not replaced");
+  assert.equal(result.b, "$WORKSPACE/something", "exact prefix replaced");
+});
+
+test("restorePaths with literal dollar signs in homedir round-trips without misexpansion", () => {
+  const home = "/home/dollar$user";
+  const ws = "/home/dollar$user/work";
+  const original = { p: ws + "/src", h: home + "/.config" };
+  const sanitized = sanitizePaths(original, home, ws);
+  const restored = restorePaths(sanitized, home, ws);
+  assert.deepEqual(restored, original);
+});
+
+test("restorePaths with backslash in workspace round-trips correctly", () => {
+  const home = "/home/bob";
+  const ws = "/home/bob/work/my\\backslash";
+  const original = { dir: ws + "/src" };
+  const sanitized = sanitizePaths(original, home, ws);
+  const restored = restorePaths(sanitized, home, ws);
+  assert.deepEqual(restored, original);
+});
+
+test("redactSecrets removes URL userinfo credentials (user:pass@host)", () => {
+  const obj = {
+    proxy: "https://admin:s3cr3t@proxy.internal:8080/",
+    normal: "https://safe.host/api",
+    args: ["--proxy", "http://user:token123@proxy.local"],
+  };
+  const result = redactSecrets(obj);
+  assert.ok(!JSON.stringify(result).includes("s3cr3t"), "password in userinfo redacted");
+  assert.ok(!JSON.stringify(result).includes("token123"), "password in args userinfo redacted");
+  assert.ok(JSON.stringify(result).includes("REDACTED@"), "REDACTED@ marker present");
+  assert.ok(result.normal === "https://safe.host/api", "clean URL preserved");
+});
+
+test("redactSecrets redacts value after a credential-like CLI flag in args array", () => {
+  const obj = {
+    args: ["--model", "opus", "--api-key", "sk-secret123", "--timeout", "30"],
+  };
+  const result = redactSecrets(obj);
+  assert.ok(!JSON.stringify(result).includes("sk-secret123"), "flag value redacted");
+  assert.equal(result.args[3], "REDACTED");
+  assert.equal(result.args[0], "--model");
+  assert.equal(result.args[1], "opus");
+  assert.equal(result.args[4], "--timeout");
+  assert.equal(result.args[5], "30");
+});
+
+test("importProfile rejects array profile (non-object JSON)", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const profilePath = path.join(profileDir, "bad.json");
+  fs.writeFileSync(profilePath, JSON.stringify([{ chain: ["claude"], failover: true }]), "utf8");
+  assert.throws(
+    () => importProfile({ profilePath, stateDir, dryRun: true, homedir: "/home/x", workspace: "/home/x/ws" }),
+    /Profile must be a JSON object/
+  );
+});
+
+test("validateProfile rejects out-of-range clock times", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const profilePath = path.join(profileDir, "bad.json");
+  fs.writeFileSync(
+    profilePath,
+    JSON.stringify({ chain: ["claude"], failover: true, quietWindows: ["99:99-99:99"] }),
+    "utf8"
+  );
+  assert.throws(
+    () => importProfile({ profilePath, stateDir, dryRun: true, homedir: "/home/x", workspace: "/home/x/ws" }),
+    /out-of-range/
+  );
+});
+
+test("validateProfile rejects negative cooldown", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const profilePath = path.join(profileDir, "bad.json");
+  fs.writeFileSync(
+    profilePath,
+    JSON.stringify({ chain: ["claude"], failover: true, defaultCooldownMinutes: -1 }),
+    "utf8"
+  );
+  assert.throws(
+    () => importProfile({ profilePath, stateDir, dryRun: true, homedir: "/home/x", workspace: "/home/x/ws" }),
+    /defaultCooldownMinutes/
+  );
+});
+
+test("validateProfile rejects infinite cooldown", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const profilePath = path.join(profileDir, "bad.json");
+  fs.writeFileSync(
+    profilePath,
+    JSON.stringify({ chain: ["claude"], failover: true, defaultCooldownMinutes: Infinity }),
+    "utf8"
+  );
+  assert.throws(
+    () => importProfile({ profilePath, stateDir, dryRun: true, homedir: "/home/x", workspace: "/home/x/ws" }),
+    /defaultCooldownMinutes/
+  );
+});
+
+test("validateProfile rejects array persona", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const profilePath = path.join(profileDir, "bad.json");
+  fs.writeFileSync(
+    profilePath,
+    JSON.stringify({ chain: ["claude"], failover: true, persona: ["not an object"] }),
+    "utf8"
+  );
+  assert.throws(
+    () => importProfile({ profilePath, stateDir, dryRun: true, homedir: "/home/x", workspace: "/home/x/ws" }),
+    /persona must be an object/
+  );
+});
+
+test("validateProfile rejects non-object plugin entry", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const profilePath = path.join(profileDir, "bad.json");
+  fs.writeFileSync(
+    profilePath,
+    JSON.stringify({ chain: ["claude"], failover: true, plugins: ["string-not-object"] }),
+    "utf8"
+  );
+  assert.throws(
+    () => importProfile({ profilePath, stateDir, dryRun: true, homedir: "/home/x", workspace: "/home/x/ws" }),
+    /plugins\[0\] must be an object/
+  );
+});
+
+test("validateProfile rejects invalid args in chain entry", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const profilePath = path.join(profileDir, "bad.json");
+  fs.writeFileSync(
+    profilePath,
+    JSON.stringify({ chain: [{ provider: "claude", args: [42] }], failover: true }),
+    "utf8"
+  );
+  assert.throws(
+    () => importProfile({ profilePath, stateDir, dryRun: true, homedir: "/home/x", workspace: "/home/x/ws" }),
+    /chain\[0\]\.args\[0\]/
+  );
+});
+
+test("importProfile rejects array existing config without touching target or creating backup", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const configPath = path.join(stateDir, "clawsub.json");
+  fs.writeFileSync(configPath, JSON.stringify([]), "utf8");
+
+  const profilePath = path.join(profileDir, "profile.json");
+  fs.writeFileSync(profilePath, JSON.stringify({ chain: ["claude"], failover: true }), "utf8");
+
+  assert.throws(
+    () => importProfile({ profilePath, stateDir, dryRun: false, homedir: "/home/x", workspace: "/home/x/ws" }),
+    /Failed to read existing config/
+  );
+
+  assert.equal(fs.readFileSync(configPath, "utf8"), JSON.stringify([]));
+  const files = fs.readdirSync(stateDir);
+  assert.ok(!files.some(f => f.includes(".bak.")), "no backup created on pre-validation failure");
+});
+
+test("importProfile rolls back config and persona when rules commit fails (rules is a directory)", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const home = "/home/rollbacktest";
+  const ws = "/home/rollbacktest/ws";
+
+  const originalConfig = { chain: ["codex"], failover: false, localData: "must-survive" };
+  fs.writeFileSync(path.join(stateDir, "clawsub.json"), JSON.stringify(originalConfig) + "\n", "utf8");
+  fs.writeFileSync(path.join(stateDir, "persona.md"), "original persona", "utf8");
+
+  fs.mkdirSync(path.join(stateDir, "rules.md"));
+
+  const profilePath = path.join(profileDir, "profile.json");
+  fs.writeFileSync(
+    profilePath,
+    JSON.stringify({
+      chain: ["claude"],
+      failover: true,
+      persona: { persona: "new persona", rules: "new rules" },
+    }),
+    "utf8"
+  );
+
+  assert.throws(
+    () => importProfile({ profilePath, stateDir, dryRun: false, homedir: home, workspace: ws }),
+    /commit failed|rolled back/i
+  );
+
+  const survivingConfig = JSON.parse(fs.readFileSync(path.join(stateDir, "clawsub.json"), "utf8"));
+  assert.deepEqual(survivingConfig, originalConfig, "original config restored after rollback");
+  assert.equal(fs.readFileSync(path.join(stateDir, "persona.md"), "utf8"), "original persona", "original persona restored");
+});
+
+test("importProfile creates tmp files with restrictive permissions", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const home = "/home/permtest";
+  const ws = "/home/permtest/ws";
+
+  const profilePath = path.join(profileDir, "profile.json");
+  fs.writeFileSync(
+    profilePath,
+    JSON.stringify({ chain: ["claude"], failover: true }),
+    "utf8"
+  );
+
+  importProfile({ profilePath, stateDir, dryRun: false, homedir: home, workspace: ws });
+
+  const configPath = path.join(stateDir, "clawsub.json");
+  const mode = fs.statSync(configPath).mode & 0o777;
+  assert.equal(mode, 0o600, `config file should have mode 0600, got 0${mode.toString(8)}`);
+});
+
+test("CLI export+import round-trip with distinct HOME dirs preserves exact chain entries including optional and failover", () => {
+  const exportHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-export-home-"));
+  const importHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-import-home-"));
+  const exportStateDir = tmpDir();
+  const importStateDir = tmpDir();
+  const exportDir = tmpDir();
+  const profilePath = path.join(exportDir, "profile.json");
+
+  fs.writeFileSync(
+    path.join(exportStateDir, "clawsub.json"),
+    JSON.stringify({
+      chain: [
+        { provider: "claude", model: "opus", failover: false, args: ["--workdir", exportHome + "/agent"] },
+        { provider: "codex", optional: true, failover: true },
+      ],
+      failover: true,
+      quietWindows: ["23:00-07:00"],
+      quotaReservationWindows: ["06:30-08:45"],
+      defaultCooldownMinutes: 60,
+      cooldownBufferMinutes: 5,
+    }) + "\n",
+    "utf8"
+  );
+
+  const exportResult = spawnSync(
+    process.execPath,
+    [CLI, "export", "--output", profilePath],
+    { env: { ...process.env, CLAWSUB_HOME: exportStateDir, HOME: exportHome }, encoding: "utf8" }
+  );
+  assert.equal(exportResult.status, 0, `export failed: ${exportResult.stderr}`);
+
+  const exported = JSON.parse(fs.readFileSync(profilePath, "utf8"));
+  assert.ok(!JSON.stringify(exported).includes(exportHome), "exportHome sanitized from profile");
+  assert.ok(JSON.stringify(exported).includes("$HOME"), "$HOME placeholder in profile");
+
+  fs.writeFileSync(
+    path.join(importStateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["codex"], failover: false, localSetting: "keep-me", proxyUrl: "https://user:realpass@proxy.internal" }) + "\n",
+    "utf8"
+  );
+
+  const dryRunResult = spawnSync(
+    process.execPath,
+    [CLI, "import", profilePath, "--dry-run"],
+    { env: { ...process.env, CLAWSUB_HOME: importStateDir, HOME: importHome }, encoding: "utf8" }
+  );
+  assert.equal(dryRunResult.status, 0, `dry-run failed: ${dryRunResult.stderr}`);
+  assert.ok(!dryRunResult.stdout.includes("realpass"), "existing credential not exposed in dry-run stdout");
+
+  const importResult = spawnSync(
+    process.execPath,
+    [CLI, "import", profilePath],
+    { env: { ...process.env, CLAWSUB_HOME: importStateDir, HOME: importHome }, encoding: "utf8" }
+  );
+  assert.equal(importResult.status, 0, `import failed: ${importResult.stderr}`);
+
+  const written = JSON.parse(fs.readFileSync(path.join(importStateDir, "clawsub.json"), "utf8"));
+
+  assert.equal(written.chain.length, 2, "chain has 2 entries");
+  assert.equal(written.chain[0].provider, "claude");
+  assert.equal(written.chain[0].model, "opus");
+  assert.equal(written.chain[0].failover, false, "per-entry failover preserved");
+  assert.equal(written.chain[1].provider, "codex");
+  assert.equal(written.chain[1].optional, true, "optional preserved");
+  assert.equal(written.chain[1].failover, true, "per-entry failover on second entry preserved");
+
+  assert.deepEqual(written.quotaReservationWindows, ["06:30-08:45"], "quotaReservationWindows preserved");
+  assert.deepEqual(written.quietWindows, ["23:00-07:00"]);
+
+  assert.ok(written.chain[0].args[1].includes(importHome), "path restored to importHome in args");
+  assert.ok(!written.chain[0].args[1].includes(exportHome), "exportHome not in imported args");
+
+  assert.equal(written.localSetting, "keep-me");
+
+  const backupFiles = fs.readdirSync(importStateDir).filter(f => f.startsWith("clawsub.json.bak."));
+  assert.ok(backupFiles.length > 0, "backup created");
+});
