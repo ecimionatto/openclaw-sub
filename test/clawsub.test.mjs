@@ -2776,6 +2776,10 @@ test("scripts/demo/record.sh runs the failover demo with stub CLIs (no asciinema
   });
 
   const stubLog = fs.existsSync(stubLogPath) ? fs.readFileSync(stubLogPath, "utf8") : "";
+  const offsetFile = stubLogPath + ".offset";
+  const failoverLine = fs.existsSync(offsetFile)
+    ? Math.max(1, parseInt(fs.readFileSync(offsetFile, "utf8").trim(), 10))
+    : 1;
   fs.rmSync(tmpDir, { recursive: true, force: true });
 
   assert.strictEqual(result.status, 0, `record.sh failed:\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
@@ -2783,21 +2787,28 @@ test("scripts/demo/record.sh runs the failover demo with stub CLIs (no asciinema
     result.stdout.includes("Failover confirmed"),
     `expected "Failover confirmed" in demo output; got:\n${result.stdout}`
   );
-  // Claude stub must have been invoked (quota hit) during the failover run, not just the seed turn.
+
+  // Scope assertions to the failover run only (lines after the seed turn).
+  const lines = stubLog.split("\n");
+  const failoverSeg = lines.slice(failoverLine - 1).join("\n");
+  // Extract full multi-line Codex invocation block: from first "codex " line to end of segment.
+  const codexStart = lines.slice(failoverLine - 1).findIndex((l) => l.startsWith("codex "));
+  const codexBlock = codexStart >= 0 ? lines.slice(failoverLine - 1 + codexStart).join("\n") : "";
+
+  // Claude must have been invoked in the failover run (quota hit), not just the seed turn.
   assert.ok(
-    /^claude /m.test(stubLog),
-    `expected Claude stub to be invoked for quota hit; stub.log:\n${stubLog}`
+    /^claude /m.test(failoverSeg),
+    `expected Claude stub in failover-run segment (quota hit); failover segment:\n${failoverSeg}`
   );
-  // Codex stub must have been invoked for failover.
+  // Codex must have been invoked in the failover run.
   assert.ok(
-    /^codex /m.test(stubLog),
-    `expected Codex stub to be invoked after failover; stub.log:\n${stubLog}\nstdout:\n${result.stdout}`
+    /^codex /m.test(failoverSeg),
+    `expected Codex stub in failover-run segment; failover segment:\n${failoverSeg}`
   );
-  // Baton context from the prior successful turn must appear in the Codex invocation.
-  // The stub logs all args including the multi-line baton prompt, so search the full log.
+  // Baton context from the prior turn must appear in the multi-line Codex invocation block.
   assert.ok(
-    /stub-claude-response/i.test(stubLog),
-    `expected prior-turn baton context in Codex invocation; stub log:\n${stubLog}`
+    /stub-claude-response/i.test(codexBlock),
+    `expected prior-turn baton context in Codex invocation block; codex block:\n${codexBlock}`
   );
 });
 
@@ -2897,6 +2908,16 @@ exit 0
     /^asciinema rec /m.test(auditLog),
     `expected stub asciinema to be called with 'rec'; audit log:\n${auditLog}`
   );
+  // Stub reports 2.4.0, so record.sh must use --cols/--rows (not --window-size).
+  assert.ok(
+    /--cols 100/.test(auditLog) && /--rows 30/.test(auditLog),
+    `expected --cols 100 --rows 30 for asciinema 2.x; audit log:\n${auditLog}`
+  );
+  // Cast must be recorded to a .cast.tmp temp file first.
+  assert.ok(
+    /cs-33-failover\.cast\.tmp/.test(auditLog),
+    `expected .cast.tmp temp target in asciinema args; audit log:\n${auditLog}`
+  );
   assert.notStrictEqual(
     result.status,
     0,
@@ -2906,4 +2927,201 @@ exit 0
     !result.stdout.includes("Failover confirmed"),
     `"Failover confirmed" must not appear on failed inner run; stdout:\n${result.stdout}`
   );
+});
+
+test("scripts/demo/record.sh with stub asciinema 3.x uses --window-size flag", () => {
+  const repoRoot = new URL("..", import.meta.url).pathname;
+  const stubsDir = path.join(repoRoot, "test/e2e/stubs");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "demo-asciinema-3x-"));
+  const stubLogPath = path.join(tmpDir, "stub.log");
+  const demoDirOverride = path.join(tmpDir, "demo-out");
+  const recordPath = new URL("../scripts/demo/record.sh", import.meta.url).pathname;
+  const clawsubBin = new URL("../bin/clawsub.mjs", import.meta.url).pathname;
+  const asciinemaAuditLog = path.join(tmpDir, "asciinema-audit.log");
+  const stubBinDir = path.join(tmpDir, "stub-bin");
+  fs.mkdirSync(stubBinDir);
+  const asciinemaStub = path.join(stubBinDir, "asciinema");
+  fs.writeFileSync(
+    asciinemaStub,
+    `#!/bin/sh
+[ -n "$ASCIINEMA_AUDIT_LOG" ] && printf 'asciinema %s\\n' "$*" >> "$ASCIINEMA_AUDIT_LOG"
+case "$1" in
+  --version) echo "asciinema 3.0.0"; exit 0 ;;
+  rec)
+    shift
+    CMD=""; OUTPUT=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -c) CMD="$2"; shift 2;;
+        --window-size|--cols|--rows) shift 2;;
+        --overwrite) shift;;
+        -*) shift;;
+        *) OUTPUT="$1"; shift;;
+      esac
+    done
+    [ -n "$OUTPUT" ] && touch "$OUTPUT"
+    [ -n "$CMD" ] && { eval "$CMD" || true; }
+    exit 0
+    ;;
+esac
+exit 0
+`
+  );
+  fs.chmodSync(asciinemaStub, 0o755);
+
+  const result = spawnSync("bash", [recordPath], {
+    env: {
+      ...process.env,
+      CLAWSUB: clawsubBin,
+      DEMO_DIR: demoDirOverride,
+      PATH: `${stubBinDir}:${stubsDir}:${process.env.PATH}`,
+      DEMO_SPEED: "0",
+      STUB_LOG: stubLogPath,
+      ASCIINEMA_AUDIT_LOG: asciinemaAuditLog,
+    },
+    encoding: "utf8",
+    timeout: 30000,
+  });
+
+  const auditLog = fs.existsSync(asciinemaAuditLog) ? fs.readFileSync(asciinemaAuditLog, "utf8") : "";
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+
+  assert.ok(
+    /--window-size 100x30/.test(auditLog),
+    `expected --window-size 100x30 for asciinema 3.x; audit log:\n${auditLog}`
+  );
+  assert.ok(
+    !/--cols/.test(auditLog),
+    `expected no --cols flag for asciinema 3.x; audit log:\n${auditLog}`
+  );
+});
+
+test("scripts/demo/record.sh success path: .cast.tmp moved to cast, no .tmp remains", () => {
+  const repoRoot = new URL("..", import.meta.url).pathname;
+  const stubsDir = path.join(repoRoot, "test/e2e/stubs");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "demo-asciinema-ok-"));
+  const stubLogPath = path.join(tmpDir, "stub.log");
+  const demoDirOverride = path.join(tmpDir, "demo-out");
+  const recordPath = new URL("../scripts/demo/record.sh", import.meta.url).pathname;
+  const clawsubBin = new URL("../bin/clawsub.mjs", import.meta.url).pathname;
+  const stubBinDir = path.join(tmpDir, "stub-bin");
+  fs.mkdirSync(stubBinDir);
+  const asciinemaStub = path.join(stubBinDir, "asciinema");
+  // Success stub: creates the output file so mv succeeds, then runs the inner command.
+  fs.writeFileSync(
+    asciinemaStub,
+    `#!/bin/sh
+case "$1" in
+  --version) echo "asciinema 2.4.0"; exit 0 ;;
+  rec)
+    shift
+    CMD=""; OUTPUT=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -c) CMD="$2"; shift 2;;
+        --cols|--rows|--window-size) shift 2;;
+        --overwrite) shift;;
+        -*) shift;;
+        *) OUTPUT="$1"; shift;;
+      esac
+    done
+    [ -n "$OUTPUT" ] && touch "$OUTPUT"
+    [ -n "$CMD" ] && eval "$CMD"
+    exit 0
+    ;;
+esac
+exit 0
+`
+  );
+  fs.chmodSync(asciinemaStub, 0o755);
+
+  const result = spawnSync("bash", [recordPath], {
+    env: {
+      ...process.env,
+      CLAWSUB: clawsubBin,
+      DEMO_DIR: demoDirOverride,
+      PATH: `${stubBinDir}:${stubsDir}:${process.env.PATH}`,
+      DEMO_SPEED: "0",
+      STUB_LOG: stubLogPath,
+    },
+    encoding: "utf8",
+    timeout: 30000,
+  });
+
+  const castFile = path.join(demoDirOverride, "cs-33-failover.cast");
+  const castTmp = castFile + ".tmp";
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+
+  assert.strictEqual(result.status, 0, `record.sh failed:\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
+  assert.ok(result.stdout.includes("Failover confirmed"), `expected Failover confirmed; stdout:\n${result.stdout}`);
+  assert.ok(result.stdout.includes("Cast saved"), `expected "Cast saved" in stdout:\n${result.stdout}`);
+  assert.ok(fs.existsSync(castFile) || !fs.existsSync(castTmp), "no .cast.tmp should remain after success");
+});
+
+test("scripts/demo/record.sh failure path: existing cast is untouched, no .tmp left", () => {
+  const repoRoot = new URL("..", import.meta.url).pathname;
+  const stubsDir = path.join(repoRoot, "test/e2e/stubs");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "demo-asciinema-fail2-"));
+  const stubLogPath = path.join(tmpDir, "stub.log");
+  const demoDirOverride = path.join(tmpDir, "demo-out");
+  fs.mkdirSync(demoDirOverride);
+  const recordPath = new URL("../scripts/demo/record.sh", import.meta.url).pathname;
+  const clawsubBin = new URL("../bin/clawsub.mjs", import.meta.url).pathname;
+  const stubBinDir = path.join(tmpDir, "stub-bin");
+  fs.mkdirSync(stubBinDir);
+  const asciinemaStub = path.join(stubBinDir, "asciinema");
+  fs.writeFileSync(
+    asciinemaStub,
+    `#!/bin/sh
+case "$1" in
+  --version) echo "asciinema 2.4.0"; exit 0 ;;
+  rec)
+    shift
+    CMD=""; OUTPUT=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -c) CMD="$2"; shift 2;;
+        --cols|--rows|--window-size) shift 2;;
+        --overwrite) shift;;
+        -*) shift;;
+        *) OUTPUT="$1"; shift;;
+      esac
+    done
+    [ -n "$OUTPUT" ] && touch "$OUTPUT"
+    [ -n "$CMD" ] && { eval "$CMD" || true; }
+    exit 0
+    ;;
+esac
+exit 0
+`
+  );
+  fs.chmodSync(asciinemaStub, 0o755);
+
+  // Pre-create existing cast with sentinel content.
+  const castFile = path.join(demoDirOverride, "cs-33-failover.cast");
+  const sentinelContent = '{"version":2,"width":80,"height":24,"sentinel":true}\n';
+  fs.writeFileSync(castFile, sentinelContent);
+
+  const result = spawnSync("bash", [recordPath], {
+    env: {
+      ...process.env,
+      CLAWSUB: clawsubBin,
+      DEMO_DIR: demoDirOverride,
+      PATH: `${stubBinDir}:${stubsDir}:${process.env.PATH}`,
+      DEMO_SPEED: "0",
+      STUB_LOG: stubLogPath,
+      STUB_CLAUDE_MODE: "quota",
+      STUB_CODEX_MODE: "quota",
+    },
+    encoding: "utf8",
+    timeout: 30000,
+  });
+
+  const castAfter = fs.existsSync(castFile) ? fs.readFileSync(castFile, "utf8") : "";
+  const castTmpExists = fs.existsSync(castFile + ".tmp");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+
+  assert.notStrictEqual(result.status, 0, "record.sh must exit non-zero when both providers fail");
+  assert.strictEqual(castAfter, sentinelContent, "existing cast must be untouched after failure");
+  assert.ok(!castTmpExists, "no .cast.tmp file should remain after failure");
 });

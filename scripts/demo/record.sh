@@ -73,6 +73,10 @@ _t "clawsub baton --session cs33-demo"
 "$CLAWSUB_BIN" baton --session cs33-demo 2>&1 || true
 _p
 
+# Capture log line count before the failover run; only this run's lines are verified below.
+_failover_line=$(( $(wc -l < "${STUB_LOG}" 2>/dev/null || echo "0") + 1 ))
+printf '%s\n' "$_failover_line" > "${STUB_LOG}.offset"
+
 # Step 4: next run — Claude hits quota; clawsub fails over to Codex with baton context
 _t "clawsub run --session cs33-demo \"summarise recent commits and open a draft PR\""
 CLAWSUB_RUN_RC=0
@@ -86,26 +90,31 @@ if [ "$CLAWSUB_RUN_RC" -ne 0 ]; then
   exit "$CLAWSUB_RUN_RC"
 fi
 
-# Step 5: verify STUB_LOG shows both providers were actually invoked in this run
-if ! grep -q '^claude ' "$STUB_LOG"; then
-  echo "ERROR: Claude stub was never invoked (expected quota hit)" >&2
+# Helper: emit only lines written during the failover run
+_failover_seg() { tail -n +"$_failover_line" "${STUB_LOG}"; }
+
+# Step 5: verify STUB_LOG shows both providers were actually invoked in the failover run
+if ! _failover_seg | grep -q '^claude '; then
+  echo "ERROR: Claude stub was never invoked in the failover run (expected quota hit)" >&2
   exit 1
 fi
-if ! grep -q '^codex ' "$STUB_LOG"; then
-  echo "ERROR: Codex stub was never invoked (expected failover)" >&2
+if ! _failover_seg | grep -q '^codex '; then
+  echo "ERROR: Codex stub was never invoked in the failover run (expected failover)" >&2
   exit 1
 fi
 
-# Step 6: verify baton context from the prior turn reached Codex.
-# The codex stub logs all args including the multi-line baton prompt; search the full log.
-if ! grep -q "stub-claude-response" "$STUB_LOG"; then
+# Step 6: verify baton context from the prior turn reached Codex — extract the full
+# multi-line Codex invocation block from the failover segment (from the first "^codex " line
+# to end of segment) and check for the prior-turn response text.
+_codex_block=$(_failover_seg | awk '/^codex /{found=1} found{print}')
+if ! printf '%s\n' "$_codex_block" | grep -q "stub-claude-response"; then
   echo "ERROR: Codex was not passed baton context from the prior turn" >&2
   exit 1
 fi
 
-# Step 7: show the baton context Codex actually received (excerpt around the prior turn)
+# Step 7: show the baton context Codex actually received (excerpt from the failover Codex invocation)
 _t "# Baton context Codex received (prior-turn excerpt):"
-grep -A 3 "stub-claude-response" "$STUB_LOG" | head -c 500
+printf '%s\n' "$_codex_block" | head -c 500 || true
 echo ""
 _p
 
@@ -120,7 +129,7 @@ chmod +x "$DEMO_SCRIPT"
 # ── detect asciinema version and choose the right terminal-size flags ─────────
 _asciinema_size_flags() {
   local ver major
-  ver=$(asciinema --version 2>&1 | grep -oE '[0-9]+\.[0-9]+' | head -1)
+  ver=$(asciinema --version 2>&1 | grep -oE '[0-9]+\.[0-9]+' | head -1) || true
   major="${ver%%.*}"
   if [ "${major:-2}" -ge 3 ]; then
     echo "--window-size 100x30"
