@@ -2993,13 +2993,53 @@ test("check-pack.sh exists and is executable", () => {
   assert.ok(stat.mode & 0o111, "scripts/check-pack.sh must be executable");
 });
 
-test("check-pack.sh exits 0 with current package (no bin/field warnings)", () => {
+test("check-pack.sh exits 0 when npm succeeds with no bin/field warnings", () => {
   const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
-  const root = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
-  const result = spawnSync("bash", [scriptPath], { encoding: "utf8", cwd: root });
-  assert.equal(result.status, 0, `check-pack.sh must exit 0. stderr: ${result.stderr}\nstdout: ${result.stdout}`);
-  assert.ok(!result.stdout.includes("was invalid and removed"), "must not report bin removed warning");
-  assert.ok(!result.stdout.includes("auto-corrected"), "must not report auto-corrected warning");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-pack-pass-"));
+  const fakeNpm = path.join(tmpDir, "npm");
+  fs.writeFileSync(fakeNpm, "#!/usr/bin/env bash\necho 'npm notice Tarball Details'\necho 'npm notice name: openclaw-sub'\nexit 0\n", { mode: 0o755 });
+  const result = spawnSync("bash", [scriptPath], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, REPO_ROOT: path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..") },
+  });
+  assert.equal(result.status, 0, `check-pack.sh must exit 0 when npm succeeds cleanly. stderr: ${result.stderr}\nstdout: ${result.stdout}`);
+  assert.ok(result.stdout.includes("PASS"), "must print PASS on clean run");
+});
+
+test("check-pack.sh exits 1 when npm output contains 'was invalid and removed' warning", () => {
+  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-pack-warn1-"));
+  const fakeNpm = path.join(tmpDir, "npm");
+  fs.writeFileSync(fakeNpm, "#!/usr/bin/env bash\necho 'was invalid and removed'\nexit 0\n", { mode: 0o755 });
+  const result = spawnSync("bash", [scriptPath], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, REPO_ROOT: path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..") },
+  });
+  assert.equal(result.status, 1, `check-pack.sh must exit 1 on 'was invalid and removed' warning; stdout: ${result.stdout}`);
+});
+
+test("check-pack.sh exits 1 when npm output contains 'auto-corrected' warning", () => {
+  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-pack-warn2-"));
+  const fakeNpm = path.join(tmpDir, "npm");
+  fs.writeFileSync(fakeNpm, "#!/usr/bin/env bash\necho 'auto-corrected bin entry'\nexit 0\n", { mode: 0o755 });
+  const result = spawnSync("bash", [scriptPath], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, REPO_ROOT: path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..") },
+  });
+  assert.equal(result.status, 1, `check-pack.sh must exit 1 on 'auto-corrected' warning; stdout: ${result.stdout}`);
+});
+
+test("check-pack.sh exits nonzero when npm fails without bin/field warnings", () => {
+  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-pack-fail-"));
+  const fakeNpm = path.join(tmpDir, "npm");
+  fs.writeFileSync(fakeNpm, "#!/usr/bin/env bash\necho 'npm ERR! some unrelated error'\nexit 1\n", { mode: 0o755 });
+  const result = spawnSync("bash", [scriptPath], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, REPO_ROOT: path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..") },
+  });
+  assert.notEqual(result.status, 0, `check-pack.sh must exit nonzero when npm fails; stdout: ${result.stdout}`);
 });
 
 test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
