@@ -3064,24 +3064,44 @@ test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
   assert.ok(ciYml.includes("check-pack:"), "ci.yml must have a check-pack job");
 });
 
-test("README Architecture Mermaid: edge labels with parentheses are quoted", () => {
+test("README Architecture Mermaid: both cooldown edges present and special-char labels quoted", () => {
   const readme = fs.readFileSync(
     new URL("../README.md", import.meta.url).pathname,
     "utf8"
   );
-  // Extract lines between ```mermaid and ``` fences
-  const mermaidBlocks = [...readme.matchAll(/```mermaid\n([\s\S]*?)```/g)].map(m => m[1]);
-  assert.ok(mermaidBlocks.length > 0, "README must contain at least one mermaid block");
-  for (const block of mermaidBlocks) {
-    // Find edge label segments: text between | delimiters in --> edges
-    const edgeLabels = [...block.matchAll(/-->\|([^|]+)\|/g)].map(m => m[1]);
-    for (const label of edgeLabels) {
-      if (label.includes("(") || label.includes(")")) {
-        assert.ok(
-          label.startsWith('"') && label.endsWith('"'),
-          `Mermaid edge label with parentheses must be quoted: |${label}|`
-        );
-      }
+  // Scope to the Architecture section only
+  const archMatch = readme.match(/## Architecture[\s\S]*?```mermaid\n([\s\S]*?)```/);
+  assert.ok(archMatch, "README must have an Architecture section containing a mermaid block");
+  const block = archMatch[1];
+
+  // Validate block opens with a GitHub-compatible flowchart directive
+  assert.ok(
+    /^\s*(flowchart|graph)\s+/m.test(block),
+    "Architecture mermaid block must start with flowchart or graph directive"
+  );
+
+  // Match both -->|label| and --> |label| spacing variants
+  const edgeLabels = [...block.matchAll(/-->\s*\|([^|]+)\|/g)].map(m => m[1]);
+
+  // Assert both cooldown edge labels are found before checking quoting
+  const primaryCooldown = edgeLabels.find(l => l.includes("cooldown") && l.includes("5h"));
+  const fallbackCooldown = edgeLabels.find(l => l.includes("cooldown") && l.includes("Fallback"));
+  assert.ok(
+    primaryCooldown,
+    `Architecture diagram must have a primary 5h cooldown edge; found labels: ${JSON.stringify(edgeLabels)}`
+  );
+  assert.ok(
+    fallbackCooldown,
+    `Architecture diagram must have a fallback cooldown edge; found labels: ${JSON.stringify(edgeLabels)}`
+  );
+
+  // Labels containing special chars must be quoted
+  for (const label of edgeLabels) {
+    if (/[()#]/.test(label)) {
+      assert.ok(
+        label.startsWith('"') && label.endsWith('"'),
+        `Mermaid edge label with special chars must be quoted: |${label}|`
+      );
     }
   }
 });
