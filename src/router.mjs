@@ -63,6 +63,7 @@ export function routePrompt(prompt, opts = {}) {
   const sessionKey = opts.sessionKey || "main";
   const runner = opts.runner || defaultCommandRunner;
   const checkBinary = opts.detectBinary || detectBinary;
+  const role = opts.role || null;
   const heartbeat = isHeartbeatPrompt(prompt);
   const rawPerAttempt = opts.perAttemptTimeoutMs ?? config.perAttemptTimeoutMs;
   if (rawPerAttempt != null && !(Number.isInteger(rawPerAttempt) && rawPerAttempt > 0)) {
@@ -99,7 +100,10 @@ export function routePrompt(prompt, opts = {}) {
     }
   }
 
-  const allEntries = resolveChainEntries(config);
+  const roleConfig = role && config.roles?.[role];
+  const allEntries = roleConfig
+    ? (roleConfig.chainEntries || resolveChainEntries(roleConfig))
+    : resolveChainEntries(config);
   const chain = opts.onlyProvider
     ? (() => {
         const match = allEntries.find(e => e.provider === opts.onlyProvider || e.key === opts.onlyProvider);
@@ -320,6 +324,7 @@ export function routePrompt(prompt, opts = {}) {
       promptChars: baton.prompt.length,
       responseChars: (result.stdout || "").length,
       now,
+      role,
     });
 
     attempts.push({

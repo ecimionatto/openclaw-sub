@@ -51,9 +51,22 @@ export function computeSavings(savingsStats, { now = new Date() } = {}) {
   const dailyAvgUsd = totalSavedUsd / daysTracked;
   const monthlyProjectionUsd = dailyAvgUsd * 30;
 
+  const byRole = [];
+  if (savingsStats?.byRole) {
+    for (const [roleName, stats] of Object.entries(savingsStats.byRole)) {
+      byRole.push({
+        role: roleName,
+        turnCount: stats.turnCount || 0,
+        promptChars: stats.promptChars || 0,
+        responseChars: stats.responseChars || 0,
+      });
+    }
+  }
+
   return {
     totalSavedUsd: Math.round(totalSavedUsd * 10000) / 10000,
     byProvider,
+    byRole,
     daysTracked: Math.round(daysTracked * 10) / 10,
     dailyAvgUsd: Math.round(dailyAvgUsd * 10000) / 10000,
     monthlyProjectionUsd: Math.round(monthlyProjectionUsd * 100) / 100,

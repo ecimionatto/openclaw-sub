@@ -38,7 +38,7 @@ Run OpenClaw 24/7 on flat-rate AI subscriptions (Claude, Codex, Antigravity/Gemi
 
 Usage:
   clawsub loop init [--workspace <path>] [--dry-run] [--force]
-  clawsub init [--chain claude,codex,agy] [--workspace <path>] [--install-openclaw] [--openclaw-version <ver>] [--install-skill] [--probe]
+  clawsub init [--chain claude,codex,agy] [--role worker=claude,codex] [--workspace <path>] [--install-openclaw] [--openclaw-version <ver>] [--install-skill] [--probe]
   clawsub install-ubuntu [--openclaw-version <ver>] [--chain claude,codex,agy] [--dry-run]
   clawsub install-systemd [--enable] [--migrate] [--dry-run]
   clawsub install-skill [--workspace <path>] [--global]
@@ -49,7 +49,7 @@ Usage:
   clawsub savings [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
   clawsub eval replay --task <id> [--tasks-dir <dir>] [--json] --dry-run
-  clawsub run [--session <key>] <prompt>
+  clawsub run [--role <name>] [--session <key>] <prompt>
   clawsub exec <provider> [--session <key>] [--] <prompt>
   clawsub test [--chain claude,codex,agy]
   clawsub uninstall [--dry-run]
@@ -182,13 +182,27 @@ function cmdInit(flags) {
   }
 
   console.log("\n[3/5] Writing Subscription-Saver Config, Cooldown Shims & Version Snapshot...");
-  const { chainEntries: _ce, ...existingClean } = existing;
+  const roleFlags = flags.role ? (Array.isArray(flags.role) ? flags.role : [flags.role]) : [];
+  const initRoles = roleFlags.length > 0 ? { ...(existingClean.roles || {}) } : undefined;
+  for (const rf of roleFlags) {
+    const eqIdx = rf.indexOf("=");
+    if (eqIdx < 0) {
+      console.error(`--role must be in format name=chain (e.g. --role worker=claude,codex), got: ${rf}`);
+      process.exit(1);
+    }
+    const roleName = rf.slice(0, eqIdx).trim();
+    const roleChainRaw = rf.slice(eqIdx + 1).trim().split(",").map((s) => s.trim()).filter(Boolean);
+    initRoles[roleName] = { chain: roleChainRaw };
+  }
+
+  const { chainEntries: _ce, roles: _roles, ...existingClean } = existing;
   const saved = saveConfig(
     {
       ...existingClean,
       chain: requestedChain,
       failover: normalized.failover,
       workspace,
+      ...(initRoles ? { roles: initRoles } : {}),
     },
     stateDir
   );
@@ -450,8 +464,15 @@ function cmdStatus(flags) {
   console.log(`Workspace:           ${config.workspace}`);
   console.log(`Last Active CLI:     ${state.lastActiveProvider || "(none yet)"}`);
   console.log(`Quiet Windows:       ${(config.quietWindows || []).join(", ") || "none"}`);
-  console.log(`Quota Reservation:   ${(config.quotaReservationWindows || []).join(", ") || "none"}\n`);
-  console.log("Providers:");
+  console.log(`Quota Reservation:   ${(config.quotaReservationWindows || []).join(", ") || "none"}`);
+  if (config.roles && Object.keys(config.roles).length > 0) {
+    console.log(`\nConfigured Roles:`);
+    for (const [roleName, roleCfg] of Object.entries(config.roles)) {
+      const roleChain = (roleCfg.chainEntries || roleCfg.chain || []).map((e) => (typeof e === "string" ? e : e.key)).join(" -> ");
+      console.log(`  • ${roleName}: ${roleChain}`);
+    }
+  }
+  console.log("\nProviders:");
   for (const r of rows) {
     const latency = r.lastLatencyMs ? ` (${r.lastLatencyMs}ms)` : "";
     const loginInfo = r.loginHint ? ` — run \`${r.loginHint}\`` : "";
@@ -652,6 +673,16 @@ function cmdSavings(flags) {
         `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens → $${p.savedUsd.toFixed(4)} saved`
     );
   }
+  if (flags["by-role"]) {
+    console.log("\nBy Role:");
+    if (!result.byRole || result.byRole.length === 0) {
+      console.log("  No role-based data recorded yet.");
+    } else {
+      for (const r of result.byRole) {
+        console.log(`  • ${r.role.padEnd(12)}: ${r.turnCount} turns, ${r.promptChars} prompt chars, ${r.responseChars} response chars`);
+      }
+    }
+  }
 }
 
 function cmdLoopInit(flags) {
@@ -846,11 +877,12 @@ function main() {
   if (subcmd === "run") {
     const prompt = positional.slice(1).join(" ").trim() || readStdinIfPiped();
     if (!prompt) {
-      console.error("Usage: clawsub run [--session <key>] <prompt>");
+      console.error("Usage: clawsub run [--role <name>] [--session <key>] <prompt>");
       process.exit(1);
     }
     const sessionKey = typeof flags.session === "string" ? flags.session : "main";
-    const res = routePrompt(prompt, { sessionKey });
+    const role = typeof flags.role === "string" ? flags.role : undefined;
+    const res = routePrompt(prompt, { sessionKey, role });
     if (res.authExpiredHints?.length) {
       for (const h of res.authExpiredHints) {
         const nativeCmd = h.loginHint ? ` run \`${h.loginHint}\` then` : "";
