@@ -182,6 +182,7 @@ function cmdInit(flags) {
   }
 
   console.log("\n[3/5] Writing Subscription-Saver Config, Cooldown Shims & Version Snapshot...");
+  const { chainEntries: _ce, roles: _roles, ...existingClean } = existing;
   const roleFlags = flags.role ? (Array.isArray(flags.role) ? flags.role : [flags.role]) : [];
   const initRoles = roleFlags.length > 0 ? { ...(existingClean.roles || {}) } : undefined;
   for (const rf of roleFlags) {
@@ -194,8 +195,6 @@ function cmdInit(flags) {
     const roleChainRaw = rf.slice(eqIdx + 1).trim().split(",").map((s) => s.trim()).filter(Boolean);
     initRoles[roleName] = { chain: roleChainRaw };
   }
-
-  const { chainEntries: _ce, roles: _roles, ...existingClean } = existing;
   const saved = saveConfig(
     {
       ...existingClean,
