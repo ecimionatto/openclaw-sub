@@ -31,6 +31,7 @@ import { evalMetrics } from "../src/eval/metrics.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
+import { createBackup, planRestore, restoreBackup } from "../src/backup.mjs";
 
 function printHelp() {
   console.log(`🦞 clawsub (openclaw-sub v${CLAWSUB_VERSION})
@@ -52,6 +53,8 @@ Usage:
   clawsub run [--session <key>] <prompt>
   clawsub exec <provider> [--session <key>] [--] <prompt>
   clawsub test [--chain claude,codex,agy]
+  clawsub backup [--output <file.tar.gz>] [--include-secrets]
+  clawsub restore <file.tar.gz> [--dry-run] [--yes] [--workspace <path>]
   clawsub uninstall [--dry-run]
   clawsub reset [provider]
   clawsub help
@@ -611,6 +614,59 @@ function cmdUninstall(flags) {
   if (!dryRun) console.log("\nDone. clawsub artifacts removed.");
 }
 
+function cmdBackup(flags) {
+  const stateDir = getDefaultStateDir();
+  const config = (() => { try { return loadConfig(stateDir); } catch { return {}; } })();
+  const workspace = flags.workspace || config.workspace || process.cwd();
+  const outputPath =
+    flags.output ||
+    `${stateDir}/clawsub-backup-${new Date().toISOString().replace(/[:.]/g, "-")}.tar.gz`;
+  const includeSecrets = Boolean(flags["include-secrets"]);
+
+  console.log(`🦞 clawsub backup\n`);
+  console.log(`  Workspace:  ${workspace}`);
+  console.log(`  Output:     ${outputPath}`);
+  if (!includeSecrets) console.log("  Secrets:    excluded (use --include-secrets to include)");
+
+  const result = createBackup({ stateDir, workspace, outputPath, includeSecrets });
+  console.log(`\n✓ Backup created: ${result.outputPath} (${result.fileCount} file(s))`);
+}
+
+function cmdRestore(archivePath, flags) {
+  if (!archivePath) {
+    console.error("Usage: clawsub restore <file.tar.gz> [--dry-run] [--yes] [--workspace <path>]");
+    process.exit(1);
+  }
+  const stateDir = getDefaultStateDir();
+  const config = (() => { try { return loadConfig(stateDir); } catch { return {}; } })();
+  const workspace = flags.workspace || config.workspace || process.cwd();
+  const dryRun = Boolean(flags["dry-run"]);
+
+  if (dryRun) {
+    console.log(`🦞 clawsub restore (dry-run)\n`);
+    const result = restoreBackup({ archivePath, stateDir, workspace, dryRun: true });
+    for (const entry of result.plan) {
+      const icon = entry.status === "new" ? "+" : entry.status === "overwrite" ? "~" : "=";
+      console.log(`  [${icon}] ${entry.status.padEnd(9)}  ${entry.absPath}`);
+    }
+    return;
+  }
+
+  if (!flags.yes) {
+    console.error("Add --yes to confirm restore (this will overwrite existing files).");
+    console.error("Use --dry-run to preview the plan first.");
+    process.exit(1);
+  }
+
+  console.log(`🦞 clawsub restore\n`);
+  const result = restoreBackup({ archivePath, stateDir, workspace });
+  console.log(`  ✓ Safety backup:  ${result.safetyBackupPath}`);
+  for (const p of result.restored) {
+    console.log(`  ✓ Restored:       ${p}`);
+  }
+  console.log(`\n✓ Restore complete (${result.restored.length} file(s))`);
+}
+
 function cmdReset(targetProvider) {
   const stateDir = getDefaultStateDir();
   const state = loadState(stateDir);
@@ -793,6 +849,16 @@ function main() {
 
   if (subcmd === "test") {
     cmdTest(flags);
+    return;
+  }
+
+  if (subcmd === "backup") {
+    cmdBackup(flags);
+    return;
+  }
+
+  if (subcmd === "restore") {
+    cmdRestore(positional[1], flags);
     return;
   }
 
