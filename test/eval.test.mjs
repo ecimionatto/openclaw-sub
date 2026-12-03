@@ -6,7 +6,8 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { computeMetrics, parseBoard, parseLog } from "../src/eval/metrics.mjs";
+import { computeMetrics, computeReviewerMetrics, extractReviewerFamily, parseBoard, parseLog } from "../src/eval/metrics.mjs";
+import { renderDashboard } from "../src/eval/dashboard.mjs";
 import { listTasks, loadTask, replayDryRun } from "../src/eval/replay.mjs";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "clawsub.mjs");
@@ -477,4 +478,123 @@ test("computeMetrics: same taskId in two different repos yields separate per-rep
   assert.equal(metrics["org/beta"].taskCount, 1);
   assert.equal(metrics["org/alpha"].firstPassApproveRate, 100);
   assert.equal(metrics["org/beta"].firstPassApproveRate, 0);
+});
+
+test("extractReviewerFamily: extracts family from agent tag", () => {
+  assert.equal(extractReviewerFamily("claude:opus"), "claude");
+  assert.equal(extractReviewerFamily("codex"), "codex");
+  assert.equal(extractReviewerFamily("gemini:flash"), "gemini");
+  assert.equal(extractReviewerFamily(undefined), "unknown");
+  assert.equal(extractReviewerFamily(""), "unknown");
+});
+
+test("computeReviewerMetrics: parses reviewer= tag from review events", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE reviewer=claude:opus
+2026-01-01T10:02:00Z repo:org/r task:T-01 merged
+2026-01-01T11:00:00Z repo:org/r task:T-02 spawned
+2026-01-01T11:01:00Z repo:org/r task:T-02 reviewed -> FIX reviewer=claude:sonnet
+2026-01-01T11:02:00Z repo:org/r task:T-02 fix attempt 1
+2026-01-01T11:03:00Z repo:org/r task:T-02 reviewed -> APPROVE reviewer=claude:sonnet
+2026-01-01T11:04:00Z repo:org/r task:T-02 merged
+2026-01-01T12:00:00Z repo:org/r task:T-03 spawned
+2026-01-01T12:01:00Z repo:org/r task:T-03 reviewed -> APPROVE reviewer=codex
+2026-01-01T12:02:00Z repo:org/r task:T-03 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+
+  assert.ok("claude" in rm, "expected claude family");
+  assert.ok("codex" in rm, "expected codex family");
+
+  assert.equal(rm.claude.reviewCount, 3, `claude reviewCount: ${rm.claude.reviewCount}`);
+  assert.equal(rm.codex.reviewCount, 1);
+  assert.equal(rm.codex.firstPassApproveRate, 100);
+  assert.equal(rm.codex.primaryQuotaSaved, 1);
+});
+
+test("computeReviewerMetrics: fix convergence rate counts only tasks that reached APPROVE after FIX", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX reviewer=gemini:flash
+2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE reviewer=gemini:flash
+2026-01-01T10:04:00Z repo:org/r task:T-01 merged
+2026-01-01T11:00:00Z repo:org/r task:T-02 spawned
+2026-01-01T11:01:00Z repo:org/r task:T-02 reviewed -> FIX reviewer=gemini:flash
+2026-01-01T11:02:00Z repo:org/r task:T-02 fix attempt 1
+2026-01-01T11:03:00Z repo:org/r task:T-02 reviewed -> BLOCK reviewer=gemini:flash
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("gemini" in rm);
+  assert.equal(rm.gemini.fixConvergenceRate, 50, `expected 50%, got ${rm.gemini.fixConvergenceRate}`);
+});
+
+test("computeReviewerMetrics: events without reviewer= tag grouped as 'unknown'", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE
+2026-01-01T10:02:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("unknown" in rm, "untagged reviews should appear under 'unknown'");
+  assert.equal(rm.unknown.firstPassApproveRate, 100);
+});
+
+test("renderDashboard: returns non-empty string with header", () => {
+  const metrics = {
+    "org/repo": {
+      taskCount: 2,
+      firstPassApproveRate: 50,
+      fixRunsPerMergedPR: 1,
+      fixConvergenceRate: 100,
+      rescopeRate: 0,
+      medianTimeToMergeMinutes: 60,
+    },
+  };
+  const reviewerMetrics = {
+    claude: { reviewCount: 2, firstPassApproveRate: 50, fixConvergenceRate: 100, primaryQuotaSaved: 1 },
+  };
+  const out = renderDashboard(metrics, reviewerMetrics);
+  assert.ok(out.includes("SDLC Metrics Dashboard"), `missing header: ${out}`);
+  assert.ok(out.includes("By Reviewer Family"), `missing reviewer section: ${out}`);
+  assert.ok(out.includes("claude"), `missing claude family: ${out}`);
+});
+
+test("eval metrics --by-reviewer outputs reviewer section via CLI", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-rv-"));
+  const logFile = path.join(tmpDir, "log.txt");
+  fs.writeFileSync(logFile, [
+    "2026-01-01T10:00:00Z repo:org/r task:T-01 spawned",
+    "2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE reviewer=claude:opus",
+    "2026-01-01T10:02:00Z repo:org/r task:T-01 merged",
+  ].join("\n") + "\n");
+  try {
+    const r = spawnSync("node", [BIN, "eval", "metrics", "--log", logFile, "--by-reviewer"], { encoding: "utf8" });
+    assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+    assert.ok(r.stdout.includes("By Reviewer Family"), `expected reviewer section: ${r.stdout}`);
+    assert.ok(r.stdout.includes("claude"), `expected claude family: ${r.stdout}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("eval dashboard command outputs dashboard table", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-dash-"));
+  const logFile = path.join(tmpDir, "log.txt");
+  fs.writeFileSync(logFile, [
+    "2026-01-01T10:00:00Z repo:org/r task:T-01 spawned",
+    "2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE reviewer=codex",
+    "2026-01-01T10:02:00Z repo:org/r task:T-01 merged",
+  ].join("\n") + "\n");
+  try {
+    const r = spawnSync("node", [BIN, "eval", "dashboard", "--log", logFile], { encoding: "utf8" });
+    assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+    assert.ok(r.stdout.includes("SDLC Metrics Dashboard"), `expected dashboard: ${r.stdout}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
 });

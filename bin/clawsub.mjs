@@ -28,6 +28,7 @@ import {
 } from "../src/versions.mjs";
 import { installSystemdService } from "../src/ubuntu-systemd.mjs";
 import { evalMetrics } from "../src/eval/metrics.mjs";
+import { evalDashboard } from "../src/eval/dashboard.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
@@ -818,7 +819,15 @@ function main() {
         console.error("Usage: clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]");
         process.exit(1);
       }
-      evalMetrics({ logPath: flags.log, boardPath: flags.board, repo: flags.repo, json: flags.json });
+      evalMetrics({ logPath: flags.log, boardPath: flags.board, repo: flags.repo, json: flags.json, byReviewer: flags["by-reviewer"] });
+      return;
+    }
+    if (evalSubcmd === "dashboard") {
+      if (!flags.log) {
+        console.error("Usage: clawsub eval dashboard --log <file> [--board <file>] [--repo <repo>] [--json]");
+        process.exit(1);
+      }
+      evalDashboard({ logPath: flags.log, boardPath: flags.board, repo: flags.repo, json: flags.json });
       return;
     }
     if (evalSubcmd === "replay") {
