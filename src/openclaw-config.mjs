@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PROVIDERS, detectBinary, inspectProvider } from "./providers.mjs";
+import { PROVIDERS, detectBinary, inspectProvider, probeProvider } from "./providers.mjs";
 import { getDefaultStateDir, getProviderCooldown, loadConfig, loadState } from "./state.mjs";
 import { CLAWSUB_BACKUP_SUFFIX } from "./uninstall.mjs";
 
@@ -265,6 +265,7 @@ export function runDoctor(opts = {}) {
   const config = loadConfig(stateDir);
   const state = loadState(stateDir);
   const now = opts.now || new Date();
+  const checkedAt = now.toISOString();
 
   const openclawBin = detectBinary("openclaw");
   const chain = config.chain || ["claude", "codex", "agy"];
@@ -279,7 +280,28 @@ export function runDoctor(opts = {}) {
     };
   });
 
-  const installedReady = providers.filter((p) => p.installed && p.authenticated);
+  if (opts.probe) {
+    for (const p of providers) {
+      if (p.installed || opts.commandRunner) {
+        const chainEntries = config.chainEntries || [];
+        const chainEntry = chainEntries.filter((e) => e.provider === p.id).at(0);
+        p.probe = probeProvider(p.id, {
+          homeDir: opts.homeDir,
+          model: chainEntry?.model,
+          workspace: config.workspace,
+          commandRunner: opts.commandRunner,
+          providerOptions: config.providerOptions?.[p.id],
+          args: chainEntry?.args,
+        });
+      }
+    }
+  }
+
+  const installedReady = providers.filter((p) => {
+    if (!p.installed) return false;
+    if (opts.probe && p.probe) return p.probe.status === "success";
+    return p.configured;
+  });
   const issues = [];
   const recommendations = [];
 
@@ -302,7 +324,9 @@ export function runDoctor(opts = {}) {
   for (const p of providers) {
     if (!p.installed) {
       issues.push(`${p.name} (\`${p.binary}\`) is not installed. Install: ${p.installHint}`);
-    } else if (!p.authenticated) {
+    } else if (opts.probe && p.probe && p.probe.status !== "success") {
+      issues.push(`${p.name} (\`${p.binary}\`) probe failed (${p.probe.status}). Run: ${p.loginHint}`);
+    } else if (!opts.probe && !p.configured) {
       issues.push(`${p.name} (\`${p.binary}\`) is installed but not logged in. Run: ${p.loginHint}`);
     }
     for (const w of p.warnings || []) {
@@ -331,8 +355,14 @@ export function runDoctor(opts = {}) {
     openclawJson = { issues: [readErr], recommendations: [] };
   }
 
+  const userInfo = (() => { try { return os.userInfo(); } catch { return { username: null, uid: null }; } })();
   return {
     ok: issues.length === 0 && installedReady.length > 0,
+    checkedAt,
+    homeDir: opts.homeDir ?? os.homedir(),
+    workspace: config.workspace ?? null,
+    user: userInfo.username,
+    uid: userInfo.uid,
     openclaw: openclawBin,
     config,
     providers,
