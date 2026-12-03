@@ -3069,8 +3069,8 @@ test("README Architecture Mermaid: GitHub-compatible full-diagram parse, both co
     new URL("../README.md", import.meta.url).pathname,
     "utf8"
   );
-  // Scope to the Architecture section only — anchored at the heading and stops at the next ## heading
-  const archSection = readme.match(/## Architecture\b[\s\S]*?(?=\n## |\n# |$)/)?.[0] ?? '';
+  // Scope to the Architecture section only — (?:^|\n) anchors ## at start of line
+  const archSection = readme.match(/(?:^|\n)(## Architecture\b[\s\S]*?)(?=\n## |\n# |$)/)?.[1] ?? '';
   assert.ok(archSection, "README must have an Architecture section");
   const archMatch = archSection.match(/```mermaid\n([\s\S]*?)```/);
   assert.ok(archMatch, "Architecture section must contain a mermaid block");
@@ -3083,13 +3083,18 @@ test("README Architecture Mermaid: GitHub-compatible full-diagram parse, both co
     `Architecture mermaid block must start with flowchart or graph directive, got: ${diagramLines[0]}`
   );
 
-  // Full-diagram structural parse: every non-empty content line must be an edge or node def
+  // Strict structural parse: every non-empty content line must match valid Mermaid flowchart syntax.
+  // Accepts: edge (src with optional inline label --> optional |edge-label| dest with optional inline label)
+  //          or standalone node definition (nodeId["label"] with no arrow).
+  // Rejects HTML comments, bare text, or any line with --> that is not a valid Mermaid edge.
+  const edgeLineRe = /^[A-Za-z0-9_]+(?:\["[^"]*"\])?\s*-->\s*(?:\|"?[^|"]*"?\|\s*)?[A-Za-z0-9_]+(?:\["[^"]*"\])?$/;
+  const pureNodeRe = /^[A-Za-z0-9_]+\[/;
   for (const rawLine of diagramLines.slice(1)) {
     const line = rawLine.trim();
     if (!line) continue;
     assert.ok(
-      line.includes('-->') || /^[A-Za-z0-9_]+(\[|$)/.test(line),
-      `Architecture diagram contains unparseable line: "${line}"`
+      edgeLineRe.test(line) || (!line.includes('-->') && pureNodeRe.test(line)),
+      `Architecture diagram contains unparseable Mermaid line: "${line}"`
     );
   }
 
