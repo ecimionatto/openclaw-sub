@@ -3233,9 +3233,9 @@ test("recordQuotaHealthTransition: warning and recovery notices survive saveStat
     const s1r = loadState(tmpDir);
     assert.equal(s1r.quotaHealth.level, "warning");
     assert.equal(s1r.quotaHealth.notices.length, 1);
-    const { emitted: warningReplay } = recordQuotaHealthTransition(s1r, "warning", "pool at 85%");
+    const { state: warningReplayState, emitted: warningReplay } = recordQuotaHealthTransition(s1r, "warning", "pool at 85%");
     assert.equal(warningReplay, false);
-    assert.equal(s1r.quotaHealth.notices.length, 1);
+    assert.equal(warningReplayState.quotaHealth.notices.length, 1);
     const { state: s2 } = recordQuotaHealthTransition(s1r, "ok", "all quota pools healthy");
     saveState(s2, tmpDir);
     const s2r = loadState(tmpDir);
@@ -3334,7 +3334,72 @@ test("normalizeQuotaTelemetry: ratio overflow is capped, unknown:false, serializ
   assert.equal(result.unknown, false);
   assert.ok(Number.isFinite(result.ratio), "ratio must be finite");
   assert.ok(Number.isFinite(result.pct), "pct must be finite");
+  assert.ok(result.ratio > 100, "overflow ratio must exceed 100 to preserve threshold ordering");
   const serialized = JSON.parse(JSON.stringify(result));
   assert.notEqual(serialized.ratio, null);
   assert.notEqual(serialized.pct, null);
+  assert.ok(serialized.ratio > 100, "serialized ratio must exceed 100");
+});
+
+test("assessQuotaHealth: overflow pool triggers alert and serializes pool values and reason", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: Number.MAX_VALUE, allowanceTotal: Number.MIN_VALUE, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1]);
+  assert.equal(result.level, "critical");
+  const serialized = JSON.parse(JSON.stringify(result));
+  assert.ok(serialized.pools[0].pct > 100, "serialized pool pct must exceed 100");
+  assert.ok(serialized.reason.includes("%"), "reason must include percentage");
+});
+
+// ── CS-53: noidentity pool must not count as independent verified route (issue #357) ────
+
+test("assessQuotaHealth: noidentity pool (no source, no accountId) does not count as independent verified route", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.pools.length, 1);
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /degraded redundancy/);
+});
+
+test("assessQuotaHealth: same source different accountId — both pools counted via explicit accountId", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude:sonnet", source: "anthropic", accountId: "acct-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "claude:opus", source: "anthropic", accountId: "acct-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.pools.length, 2);
+  assert.ok(result.pools.every((p) => p.accountId != null), "each pool must have explicit accountId");
+  assert.equal(result.level, "ok");
+});
+
+// ── CS-53: CS-50 readiness evidence integration (issue #422) ─────────────────
+
+test("assessQuotaHealth: routes with fresh low-usage quota but readiness=false do not count as verified", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2], {}, { claude: false, codex: false });
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /0 verified independent routes remain/);
+});
+
+test("assessQuotaHealth: verified route without allowance data counts via readiness evidence", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", checkedAt: now.toISOString() }, now);
+  assert.equal(t1.unknown, true);
+  assert.equal(t2.unknown, true);
+  const result = assessQuotaHealth([t1, t2], {}, { claude: true, codex: true });
+  assert.equal(result.level, "ok");
+});
+
+test("assessQuotaHealth: recovery when only readiness changes (not quota data)", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const unavailable = assessQuotaHealth([t1, t2], {}, { claude: false, codex: false });
+  assert.equal(unavailable.level, "warning");
+  const recovered = assessQuotaHealth([t1, t2], {}, { claude: true, codex: true });
+  assert.equal(recovered.level, "ok");
 });

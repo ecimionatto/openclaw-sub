@@ -342,7 +342,7 @@ export function normalizeQuotaTelemetry(raw, now = new Date()) {
     now.getTime() - checkedAtMs > QUOTA_STALE_MS;
   const stale = freshnessBad;
   const rawRatio = hasData ? (allowanceUsed / allowanceTotal) * 100 : null;
-  const ratio = rawRatio !== null && !Number.isFinite(rawRatio) ? 100 : rawRatio;
+  const ratio = rawRatio !== null && !Number.isFinite(rawRatio) ? Number.MAX_SAFE_INTEGER : rawRatio;
   const pct = ratio !== null ? Math.round(ratio) : null;
   return {
     providerId: providerId ?? null,
@@ -395,9 +395,10 @@ function _buildQuotaPools(normalizedList) {
  *
  * @param {Array} telemetryList  Results of normalizeQuotaTelemetry()
  * @param {{ warningPct?: number, criticalPct?: number }} [config]
+ * @param {Record<string,boolean>|null} [readinessMap]  CS-50 verified-readiness evidence (providerId → isReady)
  * @returns {{ level: 'ok'|'warning'|'critical', reason: string, shouldDeferBackground: boolean, pools: Array }}
  */
-export function assessQuotaHealth(telemetryList, config = {}) {
+export function assessQuotaHealth(telemetryList, config = {}, readinessMap = null) {
   const warningPct = config.warningPct ?? DEFAULT_QUOTA_CONFIG.warningPct;
   const criticalPct = config.criticalPct ?? DEFAULT_QUOTA_CONFIG.criticalPct;
   const pools = _buildQuotaPools(telemetryList || []);
@@ -426,7 +427,21 @@ export function assessQuotaHealth(telemetryList, config = {}) {
   }
 
   // Degraded redundancy: fewer than 2 independent pools have fresh, known, healthy quota data
-  const knownHealthyPools = pools.filter((p) => !p.stale && !p.unknown && p.ratio !== null && p.ratio < warningPct);
+  const hasReadiness = readinessMap != null && Object.keys(readinessMap).length > 0;
+  let knownHealthyPools;
+  if (hasReadiness) {
+    knownHealthyPools = pools.filter((p) => {
+      const hasReadyEntry = p.entries.some((e) => readinessMap[e.providerId] === true);
+      if (!hasReadyEntry) return false;
+      if (p.stale) return false;
+      return p.unknown || (p.ratio !== null && p.ratio < warningPct);
+    });
+  } else {
+    knownHealthyPools = pools.filter((p) =>
+      !p.stale && !p.unknown && p.ratio !== null && p.ratio < warningPct &&
+      (p.accountId != null || p.source != null)
+    );
+  }
   const verifiedCount = knownHealthyPools.length;
   if (pools.length > 0 && verifiedCount < 2) {
     const routeWord = verifiedCount === 1 ? "route" : "routes";
