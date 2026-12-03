@@ -33,6 +33,7 @@ import {
   saveState,
 } from "../src/index.mjs";
 import { inspectOpenClawJson } from "../src/openclaw-config.mjs";
+import { inspectProvider } from "../src/providers.mjs";
 import { generateSystemdService, installSystemdService, resolvePATHDirs } from "../src/ubuntu-systemd.mjs";
 import pluginEntry, { buildAgyCliBackend, parseAgyJsonlEvent, parseGeminiJsonlEvent, parseJSONL, resolveAgyCommand } from "../src/plugin.mjs";
 
@@ -2951,6 +2952,137 @@ test("cmdDoctor --probe --json: report includes checkedAt field", () => {
     const json = JSON.parse(result.stdout);
     assert.ok(json.checkedAt, `report must include checkedAt; stdout: ${result.stdout}`);
     assert.ok(new Date(json.checkedAt).getTime() > 0, "checkedAt must be valid ISO string");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("checkAuth: codex directory-only (no auth.json) must NOT report authenticated:true", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-auth-dironly-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".codex"), { recursive: true });
+    const result = PROVIDERS.codex.checkAuth(tmpDir);
+    assert.ok(!("authenticated" in result), "checkAuth must NOT return authenticated field");
+    assert.ok("configured" in result, "checkAuth must return configured field");
+    const inspection = inspectProvider("codex", { homeDir: tmpDir });
+    assert.ok(!("authenticated" in inspection), "inspectProvider must NOT return authenticated field");
+    assert.ok("configured" in inspection, "inspectProvider must return configured field");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("probeProvider: passes HOME env to commandRunner when homeDir provided", () => {
+  let capturedEnv;
+  const mockRunner = (opts) => { capturedEnv = opts.env; return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null }; };
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-probe-home-"));
+  try {
+    probeProvider("claude", { commandRunner: mockRunner, homeDir: tmpDir, model: "claude-3-haiku", workspace: tmpDir, timeoutMs: 5000 });
+    assert.ok(capturedEnv, "runner must receive env");
+    assert.equal(capturedEnv.HOME, tmpDir, "HOME in env must equal homeDir");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("probeProvider: success result includes command, model, homeDir, workspace", () => {
+  const mockRunner = () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-probe-identity-"));
+  try {
+    const result = probeProvider("claude", { commandRunner: mockRunner, homeDir: tmpDir, model: "claude-3-haiku", workspace: tmpDir, timeoutMs: 5000 });
+    assert.equal(result.status, "success");
+    assert.ok(result.command, "result must include command");
+    assert.equal(result.model, "claude-3-haiku", "result must include selected model");
+    assert.equal(result.homeDir, tmpDir, "result must include homeDir");
+    assert.equal(result.workspace, tmpDir, "result must include workspace");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("probeProvider: quota error not misclassified as auth (token-limit text)", () => {
+  const mockRunner = () => ({ exitCode: 1, stdout: "", stderr: "Error 429: token limit exceeded, quota over limit", latencyMs: 30, error: null });
+  const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "quota", `token-limit error must classify as quota, got: ${result.status}`);
+});
+
+test("probeProvider: usage-hint text does not misclassify as quota", () => {
+  const mockRunner = () => ({ exitCode: 1, stdout: "Usage: claude [options] <prompt>", stderr: "unknown command", latencyMs: 30, error: null });
+  const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.notEqual(result.status, "quota", `usage hint in stdout must not classify as quota; got: ${result.status}`);
+});
+
+test("probeProvider: undefined stderr and stdout do not throw", () => {
+  const mockRunner = () => ({ exitCode: 1, stdout: undefined, stderr: undefined, latencyMs: 30, error: null });
+  assert.doesNotThrow(() => probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 }));
+});
+
+test("runDoctor: no model calls happen by default when probe is false/omitted", () => {
+  let runnerCalled = false;
+  const mockRunner = () => { runnerCalled = true; return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null }; };
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-noprobe-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["ollama"], workspace: tmpDir }));
+    runDoctor({ stateDir: tmpDir, homeDir: tmpDir, commandRunner: mockRunner });
+    assert.ok(!runnerCalled, "commandRunner must NOT be called when probe is false/omitted");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runDoctor: no credential copying or config/state mutation", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-nomut-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["ollama"], workspace: tmpDir }));
+    const before = JSON.stringify(fs.readdirSync(tmpDir).sort());
+    runDoctor({ stateDir: tmpDir, homeDir: tmpDir });
+    const after = JSON.stringify(fs.readdirSync(tmpDir).sort());
+    assert.equal(before, after, "runDoctor must not create or delete files in stateDir");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runDoctor --probe: ok:false and issues populated when probe fails", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-probe-fail-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["ollama"], workspace: tmpDir }));
+    const mockRunner = () => ({ exitCode: 1, stdout: "", stderr: "Error: 401 Unauthorized", latencyMs: 30, error: null });
+    const report = runDoctor({ stateDir: tmpDir, homeDir: tmpDir, probe: true, commandRunner: mockRunner });
+    assert.ok(!report.ok, "report.ok must be false when probe fails");
+    assert.ok(report.issues.length > 0, "issues must be populated when probe fails");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("cmdDoctor --probe --json: probe status and runtime identity in JSON output", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-probe-json2-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: [{ provider: "ollama", optional: true }], workspace: tmpDir })
+    );
+    const mockBinDir = path.join(tmpDir, "mockbin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\necho 'openclaw 1.0.0'\nexit 0\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(mockBinDir, "ollama"), "#!/bin/sh\necho 'ollama 0.9'\nexit 0\n", { mode: 0o755 });
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "doctor", "--probe", "--json"], {
+      env: { CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: mockBinDir },
+      encoding: "utf8",
+    });
+    const json = JSON.parse(result.stdout);
+    assert.ok(json.checkedAt, "must include checkedAt");
+    assert.ok("homeDir" in json, "JSON must include homeDir");
+    assert.ok("workspace" in json, "JSON must include workspace");
+    const ollamaEntry = json.providers?.find((p) => p.id === "ollama");
+    if (ollamaEntry?.probe) {
+      assert.ok(
+        ["success", "auth", "quota", "timeout", "unavailable"].includes(ollamaEntry.probe.status),
+        `probe.status must be known; got: ${ollamaEntry.probe.status}`
+      );
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

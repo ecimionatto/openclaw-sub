@@ -283,18 +283,25 @@ export function runDoctor(opts = {}) {
   if (opts.probe) {
     for (const p of providers) {
       if (p.installed || opts.commandRunner) {
-        const chainEntry = (config.chainEntries || []).find((e) => e.provider === p.id);
+        const chainEntries = config.chainEntries || [];
+        const chainEntry = chainEntries.filter((e) => e.provider === p.id).at(-1);
         p.probe = probeProvider(p.id, {
           homeDir: opts.homeDir,
           model: chainEntry?.model,
           workspace: config.workspace,
           commandRunner: opts.commandRunner,
+          providerOptions: config.providerOptions?.[p.id],
+          args: chainEntry?.args,
         });
       }
     }
   }
 
-  const installedReady = providers.filter((p) => p.installed && p.authenticated);
+  const installedReady = providers.filter((p) => {
+    if (!p.installed) return false;
+    if (opts.probe && p.probe) return p.probe.status === "success";
+    return p.configured;
+  });
   const issues = [];
   const recommendations = [];
 
@@ -317,7 +324,9 @@ export function runDoctor(opts = {}) {
   for (const p of providers) {
     if (!p.installed) {
       issues.push(`${p.name} (\`${p.binary}\`) is not installed. Install: ${p.installHint}`);
-    } else if (!p.authenticated) {
+    } else if (opts.probe && p.probe && p.probe.status !== "success") {
+      issues.push(`${p.name} (\`${p.binary}\`) probe failed (${p.probe.status}). Run: ${p.loginHint}`);
+    } else if (!opts.probe && !p.configured) {
       issues.push(`${p.name} (\`${p.binary}\`) is installed but not logged in. Run: ${p.loginHint}`);
     }
     for (const w of p.warnings || []) {
@@ -349,6 +358,8 @@ export function runDoctor(opts = {}) {
   return {
     ok: issues.length === 0 && installedReady.length > 0,
     checkedAt,
+    homeDir: opts.homeDir ?? null,
+    workspace: config.workspace ?? null,
     openclaw: openclawBin,
     config,
     providers,
