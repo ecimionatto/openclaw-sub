@@ -512,6 +512,65 @@ test("computeReviewerMetrics: parses reviewer= tag from review events", () => {
   assert.equal(rm.codex.reviewCount, 1);
   assert.equal(rm.codex.firstPassApproveRate, 100);
   assert.equal(rm.codex.primaryQuotaSaved, 1);
+  assert.equal(rm.claude.firstPassApproveRate, 50, `claude 1st-pass: 1 approve in 2 first-reviews = 50%`);
+});
+
+test("computeReviewerMetrics: reviewer tag in free-form reason does not override verdict reviewer", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX reviewer=codex reason: fix reviewer=hacked
+2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE reviewer=codex
+2026-01-01T10:04:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("codex" in rm, "should use codex from verdict, not hacked");
+  assert.ok(!("hacked" in rm), "free-form reviewer= in reason must not create a family");
+});
+
+test("computeReviewerMetrics: fix convergence requires merge after qualifying approval", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 merged
+2026-01-01T10:02:00Z repo:org/r task:T-01 reviewed -> FIX reviewer=codex
+2026-01-01T10:03:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:04:00Z repo:org/r task:T-01 reviewed -> APPROVE reviewer=codex
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.equal(rm.codex.fixConvergenceRate, 0, "merge before approval must not count as convergence");
+});
+
+test("computeReviewerMetrics: filters by repo", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/alpha task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/alpha task:T-01 reviewed -> APPROVE reviewer=claude:opus
+2026-01-01T10:02:00Z repo:org/alpha task:T-01 merged
+2026-01-01T11:00:00Z repo:org/beta task:T-02 spawned
+2026-01-01T11:01:00Z repo:org/beta task:T-02 reviewed -> APPROVE reviewer=gemini:flash
+2026-01-01T11:02:00Z repo:org/beta task:T-02 merged
+`;
+  const events = parseLog(log);
+  const rmAlpha = computeReviewerMetrics(events, { repo: "org/alpha" });
+  const rmBeta = computeReviewerMetrics(events, { repo: "org/beta" });
+  assert.ok("claude" in rmAlpha, "alpha should have claude");
+  assert.ok(!("gemini" in rmAlpha), "alpha should not have gemini");
+  assert.ok("gemini" in rmBeta, "beta should have gemini");
+  assert.ok(!("claude" in rmBeta), "beta should not have claude");
+});
+
+test("computeReviewerMetrics: __proto__ family name does not pollute result object", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE reviewer=__proto__:opus
+2026-01-01T10:02:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  const keys = Object.keys(rm);
+  assert.ok(keys.includes("__proto__"), "__proto__ family must appear as an own key in result");
+  assert.equal(rm["__proto__"].reviewCount, 1, "proto family data must be accessible");
 });
 
 test("computeReviewerMetrics: fix convergence rate counts only tasks that reached APPROVE after FIX", () => {
@@ -573,16 +632,20 @@ test("eval metrics --by-reviewer outputs reviewer section via CLI", () => {
     "2026-01-01T10:02:00Z repo:org/r task:T-01 merged",
   ].join("\n") + "\n");
   try {
-    const r = spawnSync("node", [BIN, "eval", "metrics", "--log", logFile, "--by-reviewer"], { encoding: "utf8" });
+    const r = spawnSync("node", [BIN, "eval", "metrics", "--log", logFile, "--by-reviewer"], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: tmpDir },
+    });
     assert.equal(r.status, 0, `stderr: ${r.stderr}`);
     assert.ok(r.stdout.includes("By Reviewer Family"), `expected reviewer section: ${r.stdout}`);
     assert.ok(r.stdout.includes("claude"), `expected claude family: ${r.stdout}`);
+    assert.ok(r.stdout.includes("100%"), `expected 100% first-pass rate: ${r.stdout}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true });
   }
 });
 
-test("eval dashboard command outputs dashboard table", () => {
+test("eval dashboard command outputs dashboard table with reviewer breakdown", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-dash-"));
   const logFile = path.join(tmpDir, "log.txt");
   fs.writeFileSync(logFile, [
@@ -591,9 +654,15 @@ test("eval dashboard command outputs dashboard table", () => {
     "2026-01-01T10:02:00Z repo:org/r task:T-01 merged",
   ].join("\n") + "\n");
   try {
-    const r = spawnSync("node", [BIN, "eval", "dashboard", "--log", logFile], { encoding: "utf8" });
+    const r = spawnSync("node", [BIN, "eval", "dashboard", "--log", logFile], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: tmpDir },
+    });
     assert.equal(r.status, 0, `stderr: ${r.stderr}`);
     assert.ok(r.stdout.includes("SDLC Metrics Dashboard"), `expected dashboard: ${r.stdout}`);
+    assert.ok(r.stdout.includes("By Reviewer Family"), `expected reviewer section: ${r.stdout}`);
+    assert.ok(r.stdout.includes("codex"), `expected codex family: ${r.stdout}`);
+    assert.ok(r.stdout.includes("100%"), `expected 100% first-pass rate: ${r.stdout}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true });
   }

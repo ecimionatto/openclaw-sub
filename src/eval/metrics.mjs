@@ -272,7 +272,7 @@ export function computeMetrics(events, { repo, boardRows = [] } = {}) {
   return result;
 }
 
-const REVIEWER_TAG_RE = /\breviewer=(\S+)/;
+const REVIEWER_TAG_RE = /^reviewed\s*->\s*(?:APPROVE|FIX|BLOCK)\s+reviewer=(\S+)/;
 
 export function extractReviewerFamily(agent) {
   if (!agent) return "unknown";
@@ -280,9 +280,10 @@ export function extractReviewerFamily(agent) {
   return colon > 0 ? agent.slice(0, colon) : agent;
 }
 
-export function computeReviewerMetrics(events) {
+export function computeReviewerMetrics(events, { repo } = {}) {
+  const filtered = repo ? events.filter((e) => e.repo === repo) : events;
   const byTask = new Map();
-  for (const ev of events) {
+  for (const ev of filtered) {
     const key = `${ev.repo}::${ev.taskId}`;
     if (!byTask.has(key)) byTask.set(key, []);
     byTask.get(key).push(ev);
@@ -294,6 +295,7 @@ export function computeReviewerMetrics(events) {
     if (!reviewerStats.has(family)) {
       reviewerStats.set(family, {
         reviewCount: 0,
+        firstPassOpportunities: 0,
         firstPassApprove: 0,
         fixRequested: 0,
         fixConverged: 0,
@@ -308,7 +310,6 @@ export function computeReviewerMetrics(events) {
     if (reviews.length === 0) continue;
 
     const fixes = taskEvents.filter((e) => /^fix(?: .+)? attempt \d+/.test(e.event));
-    const isMerged = taskEvents.some((e) => e.event === "merged" || e.event.startsWith("merged "));
 
     for (let i = 0; i < reviews.length; i++) {
       const ev = reviews[i];
@@ -321,24 +322,35 @@ export function computeReviewerMetrics(events) {
       const isApprove = ev.event.startsWith("reviewed -> APPROVE");
       const isFix = ev.event.startsWith("reviewed -> FIX");
 
-      if (i === 0 && isApprove) {
-        s.firstPassApprove++;
-        s.primaryQuotaSaved++;
+      if (i === 0) {
+        s.firstPassOpportunities++;
+        if (isApprove) {
+          s.firstPassApprove++;
+          if (fixes.length === 0) s.primaryQuotaSaved++;
+        }
       }
       if (isFix) {
         s.fixRequested++;
-        const laterApprove = reviews.slice(i + 1).some((r) => r.event.startsWith("reviewed -> APPROVE"));
-        if (laterApprove && isMerged) s.fixConverged++;
+        const laterApproveIdx = reviews.findIndex((r, j) => j > i && r.event.startsWith("reviewed -> APPROVE"));
+        if (laterApproveIdx >= 0) {
+          const qualifyingApprove = reviews[laterApproveIdx];
+          const mergedAfterApprove = taskEvents.some(
+            (e) => (e.event === "merged" || e.event.startsWith("merged ")) && e.ts >= qualifyingApprove.ts
+          );
+          if (mergedAfterApprove) s.fixConverged++;
+        }
       }
     }
   }
 
-  const result = {};
+  const result = Object.create(null);
   for (const [family, s] of reviewerStats) {
     result[family] = {
       reviewCount: s.reviewCount,
       firstPassApproveRate:
-        s.reviewCount > 0 ? Math.round((s.firstPassApprove / s.reviewCount) * 1000) / 10 : null,
+        s.firstPassOpportunities > 0
+          ? Math.round((s.firstPassApprove / s.firstPassOpportunities) * 1000) / 10
+          : null,
       fixConvergenceRate:
         s.fixRequested > 0 ? Math.round((s.fixConverged / s.fixRequested) * 1000) / 10 : null,
       primaryQuotaSaved: s.primaryQuotaSaved,
@@ -379,7 +391,7 @@ export function evalMetrics({ logPath, boardPath, repo, json, byReviewer } = {})
   }
 
   if (byReviewer) {
-    const reviewerMetrics = computeReviewerMetrics(events);
+    const reviewerMetrics = computeReviewerMetrics(events, { repo });
     if (json) {
       console.log(JSON.stringify({ metrics, reviewerMetrics }, null, 2));
     } else {

@@ -76,7 +76,7 @@ export function evalDashboard({ logPath, boardPath, repo, json } = {}) {
   }
   const events = parseLog(text);
   const metrics = computeMetrics(events, { repo, boardRows });
-  const reviewerMetrics = computeReviewerMetrics(events);
+  const reviewerMetrics = computeReviewerMetrics(events, { repo });
 
   if (json) {
     console.log(JSON.stringify({ metrics, reviewerMetrics }, null, 2));
