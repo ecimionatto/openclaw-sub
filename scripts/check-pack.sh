@@ -6,8 +6,8 @@ REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 cd "$REPO_ROOT"
 
 echo "==> check-pack: running npm publish --dry-run to validate bin entries..."
-OUTPUT=$(npm publish --dry-run 2>&1)
-NPM_STATUS=$?
+NPM_STATUS=0
+OUTPUT=$(npm publish --dry-run 2>&1) || NPM_STATUS=$?
 echo "$OUTPUT"
 
 if grep -qE "was invalid and removed|auto-corrected" <<< "$OUTPUT"; then
