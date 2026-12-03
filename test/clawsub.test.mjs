@@ -3063,3 +3063,25 @@ test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
   assert.ok(ciYml.includes("scripts/check-pack.sh"), "ci.yml must reference scripts/check-pack.sh");
   assert.ok(ciYml.includes("check-pack:"), "ci.yml must have a check-pack job");
 });
+
+test("README Architecture Mermaid: edge labels with parentheses are quoted", () => {
+  const readme = fs.readFileSync(
+    new URL("../README.md", import.meta.url).pathname,
+    "utf8"
+  );
+  // Extract lines between ```mermaid and ``` fences
+  const mermaidBlocks = [...readme.matchAll(/```mermaid\n([\s\S]*?)```/g)].map(m => m[1]);
+  assert.ok(mermaidBlocks.length > 0, "README must contain at least one mermaid block");
+  for (const block of mermaidBlocks) {
+    // Find edge label segments: text between | delimiters in --> edges
+    const edgeLabels = [...block.matchAll(/-->\|([^|]+)\|/g)].map(m => m[1]);
+    for (const label of edgeLabels) {
+      if (label.includes("(") || label.includes(")")) {
+        assert.ok(
+          label.startsWith('"') && label.endsWith('"'),
+          `Mermaid edge label with parentheses must be quoted: |${label}|`
+        );
+      }
+    }
+  }
+});

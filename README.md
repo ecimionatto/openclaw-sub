@@ -84,8 +84,8 @@ flowchart TD
     U["User (Telegram / Discord / WhatsApp / Heartbeat)"] --> OC["OpenClaw Gateway"]
     OC --> CS["clawsub Cooldown Router & Guardrails"]
     CS -->|1. Primary healthy| P1["claude CLI (Claude Pro / Max)"]
-    CS -->|2. Primary in 5h/weekly cooldown (0ms skip)| P2["codex CLI (ChatGPT Plus / Pro)"]
-    CS -->|3. Fallback #1 in cooldown (0ms skip)| P3["agy / gemini CLI (Google AI / Free Tier)"]
+    CS -->|"2. Primary in 5h/weekly cooldown (0ms skip)"| P2["codex CLI (ChatGPT Plus / Pro)"]
+    CS -->|"3. Fallback #1 in cooldown (0ms skip)"| P3["agy / gemini CLI (Google AI / Free Tier)"]
     CS -->|4. Optional offline fallback| P4["ollama CLI (Local Hardware)"]
     CS -->|All in cooldown| PAUSE["Auto-Pause Heartbeats (NO_REPLY) + Exact Reset Notice"]
 ```
