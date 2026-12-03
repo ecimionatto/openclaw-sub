@@ -141,7 +141,7 @@ export function routePrompt(prompt, opts = {}) {
       !heartbeat && config.enableSessionBaton !== false
         ? injectSessionBaton(batonStore, {
             sessionKey,
-            targetProvider: providerId,
+            targetProvider: entryKey,
             prompt,
           })
         : { prompt, handoffInjected: false, header: null };
@@ -208,7 +208,7 @@ export function routePrompt(prompt, opts = {}) {
       if (!heartbeat && config.enableSessionBaton !== false) {
         recordMidTurnCreditExhaustion(batonStore, {
           sessionKey,
-          failedProvider: providerId,
+          failedProvider: entryKey,
           prompt,
           partialOutput: result.stdout || "",
           cwd: config.workspace,
@@ -239,6 +239,19 @@ export function routePrompt(prompt, opts = {}) {
         lastError: combinedOutput.slice(-400) || `exit code ${result.exitCode}`,
       };
       stateDirty = true;
+
+      if (!heartbeat && config.enableSessionBaton !== false && effectiveFailover !== false) {
+        recordMidTurnCreditExhaustion(batonStore, {
+          sessionKey,
+          failedProvider: entryKey,
+          prompt,
+          partialOutput: result.stdout || "",
+          cwd: config.workspace,
+          now,
+        });
+        batonDirty = true;
+      }
+
       attempts.push({
         provider: providerId,
         key: entryKey,
@@ -263,7 +276,7 @@ export function routePrompt(prompt, opts = {}) {
     if (!heartbeat && config.enableSessionBaton !== false && result.stdout !== "NO_REPLY") {
       recordCompletedTurn(batonStore, {
         sessionKey,
-        provider: providerId,
+        provider: entryKey,
         prompt,
         response: result.stdout,
         now,

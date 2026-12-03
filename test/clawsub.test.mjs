@@ -30,6 +30,12 @@ import {
   runDoctor,
   saveState,
 } from "../src/index.mjs";
+import {
+  buildSessionHandoffHeader,
+  recordCompletedTurn,
+  recordMidTurnCreditExhaustion,
+  redactSecrets,
+} from "../src/baton.mjs";
 import { inspectOpenClawJson } from "../src/openclaw-config.mjs";
 import { generateSystemdService, installSystemdService, resolvePATHDirs } from "../src/ubuntu-systemd.mjs";
 import pluginEntry, { buildAgyCliBackend, parseAgyJsonlEvent, parseGeminiJsonlEvent, parseJSONL, resolveAgyCommand } from "../src/plugin.mjs";
@@ -2739,4 +2745,173 @@ test("gate-v1.sh exits 1 when a blocked scenario unexpectedly passes", () => {
   });
   fs.rmSync(tmpDir, { recursive: true, force: true });
   assert.strictEqual(result.status, 1, `gate should exit 1 on unexpected pass; stderr: ${result.stderr}`);
+});
+
+// ── CS-49: entryKey watermarks, exec_error handoff, secret redaction ─────────
+
+test("claude:opus -> claude:sonnet intra-provider baton handoff uses entryKey not providerId", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-entrykey-"));
+  const now = new Date(2026, 10, 25, 16, 0);
+  const config = {
+    chainEntries: [
+      { key: "claude:opus", provider: "claude", model: "opus", optional: false },
+      { key: "claude:sonnet", provider: "claude", model: "sonnet", optional: false },
+    ],
+    workspace: tmpDir,
+    defaultCooldownMinutes: 60,
+    cooldownBufferMinutes: 5,
+    quietWindows: [],
+    quotaReservationWindows: [],
+  };
+  const state = { providers: {} };
+  const batonStore = { sessions: {} };
+  let callIndex = 0;
+  const capturedPrompts = [];
+
+  // Turn 1: claude:opus succeeds; recorded as entryKey "claude:opus" in baton store
+  routePrompt("Plan the feature", {
+    stateDir: tmpDir,
+    config,
+    state,
+    batonStore,
+    now,
+    runner: ({ input, args }) => {
+      capturedPrompts.push(input || args[args.length - 1]);
+      return { exitCode: 0, stdout: "Here is the plan.", stderr: "", latencyMs: 100 };
+    },
+  });
+  assert.equal(batonStore.sessions?.main?.turns?.[0]?.provider, "claude:opus", "turn 1 must be keyed by entryKey");
+  capturedPrompts.length = 0;
+
+  // Turn 2: claude:opus exhausts quota -> claude:sonnet should receive baton with entryKey-keyed history
+  callIndex = 0;
+  const res2 = routePrompt("Implement the feature", {
+    stateDir: tmpDir,
+    config,
+    state,
+    batonStore,
+    now: new Date(now.getTime() + 60_000),
+    runner: ({ input, args }) => {
+      const idx = callIndex++;
+      const prompt = input || args[args.length - 1];
+      capturedPrompts.push(prompt);
+      if (idx === 0) {
+        return {
+          exitCode: 1,
+          stdout: "partial work done\n{\"type\":\"result\",\"error\":\"usage_limit_reached: resets 6:50pm\"}",
+          stderr: "",
+          latencyMs: 150,
+        };
+      }
+      return { exitCode: 0, stdout: "Implementation complete.", stderr: "", latencyMs: 200 };
+    },
+  });
+
+  assert.equal(res2.ok, true);
+  assert.equal(res2.provider, "claude");
+  assert.equal(callIndex, 2, "both entries should have been tried");
+  const sonnetPrompt = capturedPrompts[1];
+  assert.match(sonnetPrompt, /CLAWSUB SHARED SESSION BATON — HANDOFF TO CLAUDE:SONNET/);
+  assert.match(sonnetPrompt, /Here is the plan/);
+  assert.match(sonnetPrompt, /Mid-Turn Credit Exhaustion Handoff from claude:opus/);
+  assert.equal(batonStore.sessions?.main?.pendingMidTurnHandoff, null, "handoff cleared on success");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("exec_error mid-turn handoff: non-quota crash triggers recordMidTurnCreditExhaustion and next provider receives baton", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-exec-error-"));
+  const now = new Date(2026, 10, 25, 16, 0);
+  const config = {
+    chain: ["claude", "codex"],
+    workspace: tmpDir,
+    defaultCooldownMinutes: 60,
+    cooldownBufferMinutes: 5,
+    quietWindows: [],
+    quotaReservationWindows: [],
+  };
+  const state = { providers: {} };
+  const batonStore = { sessions: {} };
+
+  // Turn 1: claude succeeds so codex has something to catch up on
+  routePrompt("Start the task", {
+    stateDir: tmpDir,
+    config,
+    state,
+    batonStore,
+    now,
+    runner: () => ({ exitCode: 0, stdout: "Task started.", stderr: "", latencyMs: 100 }),
+  });
+
+  // Turn 2: claude crashes (exec_error, not quota) with partial stdout
+  let codexReceivedPrompt = null;
+  const res = routePrompt("Continue the task", {
+    stateDir: tmpDir,
+    config,
+    state,
+    batonStore,
+    now: new Date(now.getTime() + 60_000),
+    runner: ({ command, input, args }) => {
+      if (command === "claude") {
+        return { exitCode: 1, stdout: "Partial: edited src/foo.mjs", stderr: "Segmentation fault", latencyMs: 50 };
+      }
+      codexReceivedPrompt = input || args[args.length - 1];
+      return { exitCode: 0, stdout: "Finished the task.", stderr: "", latencyMs: 200 };
+    },
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.provider, "codex");
+  assert.equal(res.handoffInjected, true);
+  assert.ok(codexReceivedPrompt, "codex must have been called");
+  assert.match(codexReceivedPrompt, /CLAWSUB SHARED SESSION BATON — HANDOFF TO CODEX/);
+  assert.match(codexReceivedPrompt, /Mid-Turn Credit Exhaustion Handoff from claude/);
+  assert.match(codexReceivedPrompt, /Partial: edited src\/foo\.mjs/);
+  assert.equal(batonStore.sessions?.main?.pendingMidTurnHandoff, null, "handoff cleared on success");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("redactSecrets scrubs sk-*, ghp_*, github_pat_*, AKIA*, and Bearer tokens", () => {
+  assert.equal(redactSecrets("key: sk-abcdefghij1234567890XYZ"), "key: [REDACTED]");
+  assert.equal(redactSecrets("token: ghp_" + "A".repeat(36)), "token: [REDACTED]");
+  assert.equal(redactSecrets("pat: github_pat_" + "B".repeat(82)), "pat: [REDACTED]");
+  assert.equal(redactSecrets("aws: AKIA" + "C".repeat(16)), "aws: [REDACTED]");
+  assert.equal(redactSecrets("Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.payload.sig"), "Authorization: [REDACTED]");
+  assert.equal(redactSecrets("no secrets here"), "no secrets here");
+  assert.equal(redactSecrets(""), "");
+  assert.equal(redactSecrets(null), null);
+});
+
+test("redactSecrets is applied before storing prompt and response in baton turns", () => {
+  const store = { sessions: {} };
+  const secret = "sk-" + "x".repeat(25);
+  recordCompletedTurn(store, {
+    sessionKey: "main",
+    provider: "claude",
+    prompt: `Here is my key: ${secret}`,
+    response: `Acknowledged token ${secret} received`,
+    now: new Date(),
+  });
+  const turn = store.sessions.main.turns[0];
+  assert.ok(!turn.prompt.includes(secret), "prompt secret must be redacted");
+  assert.ok(!turn.response.includes(secret), "response secret must be redacted");
+  assert.match(turn.prompt, /\[REDACTED\]/);
+  assert.match(turn.response, /\[REDACTED\]/);
+});
+
+test("redactSecrets is applied before storing partialOutput in mid-turn handoff", () => {
+  const store = { sessions: {} };
+  const secret = "ghp_" + "y".repeat(36);
+  recordMidTurnCreditExhaustion(store, {
+    sessionKey: "main",
+    failedProvider: "claude",
+    prompt: `Use token ${secret} for auth`,
+    partialOutput: `Calling API with token ${secret}`,
+    cwd: null,
+    now: new Date(),
+  });
+  const handoff = store.sessions.main.pendingMidTurnHandoff;
+  assert.ok(!handoff.prompt.includes(secret), "handoff prompt secret must be redacted");
+  assert.ok(!handoff.partialOutput.includes(secret), "handoff partialOutput secret must be redacted");
+  assert.match(handoff.prompt, /\[REDACTED\]/);
+  assert.match(handoff.partialOutput, /\[REDACTED\]/);
 });

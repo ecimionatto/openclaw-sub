@@ -61,6 +61,23 @@ function truncateText(text, maxChars = MAX_TEXT_CHARS) {
   return cleaned.slice(0, maxChars) + "... [truncated]";
 }
 
+const SECRET_PATTERNS = [
+  /sk-[A-Za-z0-9]{20,}/g,
+  /ghp_[A-Za-z0-9]{36}/g,
+  /github_pat_[A-Za-z0-9_]{82}/g,
+  /AKIA[A-Z0-9]{16}/g,
+  /Bearer\s+[A-Za-z0-9\-._~+/]+=*/g,
+];
+
+export function redactSecrets(text) {
+  if (!text || typeof text !== "string") return text;
+  let result = text;
+  for (const pattern of SECRET_PATTERNS) {
+    result = result.replace(pattern, "[REDACTED]");
+  }
+  return result;
+}
+
 /**
  * Captures git workspace/worktree state (modified/untracked files + diff stat)
  * when a model runs out of credits mid-task so the fallback model knows what was already changed.
@@ -111,8 +128,8 @@ export function recordMidTurnCreditExhaustion(
   session.pendingMidTurnHandoff = {
     failedProvider,
     failedAt: now.toISOString(),
-    prompt: truncateText(prompt, 800),
-    partialOutput: truncateText(partialOutput, 800),
+    prompt: truncateText(redactSecrets(prompt), 800),
+    partialOutput: truncateText(redactSecrets(partialOutput), 800),
     worktree,
   };
   return session.pendingMidTurnHandoff;
@@ -144,8 +161,8 @@ export function recordCompletedTurn(
     turnId,
     timestamp: now.toISOString(),
     provider,
-    prompt: truncateText(prompt),
-    response: truncateText(response),
+    prompt: truncateText(redactSecrets(prompt)),
+    response: truncateText(redactSecrets(response)),
   });
 
   if (session.turns.length > MAX_TURNS_STORED) {
