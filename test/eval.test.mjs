@@ -511,16 +511,16 @@ test("computeReviewerMetrics: parses reviewer= tag from review events", () => {
   assert.equal(rm.claude.reviewCount, 3, `claude reviewCount: ${rm.claude.reviewCount}`);
   assert.equal(rm.codex.reviewCount, 1);
   assert.equal(rm.codex.firstPassApproveRate, 100);
-  assert.equal(rm.codex.primaryQuotaSaved, 1);
+  assert.equal(rm.codex.avoidedFix, 1);
   assert.equal(rm.claude.firstPassApproveRate, 50, `claude 1st-pass: 1 approve in 2 first-reviews = 50%`);
 });
 
 test("computeReviewerMetrics: reviewer tag in free-form reason does not override verdict reviewer", () => {
   const log = `\
 2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
-2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX reviewer=codex reason: fix reviewer=hacked
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX reason: fix reviewer=hacked sha=abc reviewer=codex
 2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
-2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE reviewer=codex
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=def reviewer=codex
 2026-01-01T10:04:00Z repo:org/r task:T-01 merged
 `;
   const events = parseLog(log);
@@ -591,6 +591,63 @@ test("computeReviewerMetrics: fix convergence rate counts only tasks that reache
   assert.equal(rm.gemini.fixConvergenceRate, 50, `expected 50%, got ${rm.gemini.fixConvergenceRate}`);
 });
 
+test("computeReviewerMetrics: FIX reason with embedded reviewer= does not confuse parser", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX bad reviewer= usage sha=abc reviewer=codex:gpt-4o
+2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=def reviewer=codex:gpt-4o
+2026-01-01T10:04:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("codex" in rm, "codex family not found");
+  assert.equal(rm.codex.fixConvergenceRate, 100, `expected 100 got ${rm.codex.fixConvergenceRate}`);
+});
+
+test("computeReviewerMetrics: approval preceded by fix does not count as avoidedFix", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX bad reason sha=abc reviewer=claude:opus
+2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=def reviewer=claude:opus
+2026-01-01T10:04:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("claude" in rm);
+  assert.equal(rm.claude.avoidedFix, 0, `expected 0 avoidedFix got ${rm.claude.avoidedFix}`);
+});
+
+test("computeReviewerMetrics: unknown family is ineligible for avoidedFix", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE
+2026-01-01T10:02:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("unknown" in rm);
+  assert.equal(rm.unknown.avoidedFix, 0, `unknown family should not get avoidedFix credit`);
+});
+
+test("computeReviewerMetrics: convergence not credited when merge is from later cycle", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX reason1 sha=abc reviewer=claude:opus
+2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=def reviewer=claude:opus
+2026-01-01T10:04:00Z repo:org/r task:T-01 reviewed -> FIX reason2 sha=ghi reviewer=claude:opus
+2026-01-01T10:05:00Z repo:org/r task:T-01 fix attempt 2
+2026-01-01T10:06:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=jkl reviewer=claude:opus
+2026-01-01T10:07:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("claude" in rm);
+  assert.equal(rm.claude.fixConvergenceRate, 50, `only 2nd fix should converge; got ${rm.claude.fixConvergenceRate}`);
+});
+
 test("computeReviewerMetrics: events without reviewer= tag grouped as 'unknown'", () => {
   const log = `\
 2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
@@ -615,12 +672,16 @@ test("renderDashboard: returns non-empty string with header", () => {
     },
   };
   const reviewerMetrics = {
-    claude: { reviewCount: 2, firstPassApproveRate: 50, fixConvergenceRate: 100, primaryQuotaSaved: 1 },
+    claude: { reviewCount: 2, firstPassApproveRate: 50, fixConvergenceRate: 100, avoidedFix: 1 },
   };
   const out = renderDashboard(metrics, reviewerMetrics);
   assert.ok(out.includes("SDLC Metrics Dashboard"), `missing header: ${out}`);
   assert.ok(out.includes("By Reviewer Family"), `missing reviewer section: ${out}`);
   assert.ok(out.includes("claude"), `missing claude family: ${out}`);
+  const claudeLine = out.split("\n").find(l => l.includes("claude") && !l.includes("Reviewer"));
+  assert.ok(claudeLine, `missing claude data row: ${out}`);
+  assert.ok(claudeLine.includes("50%"), `claude row missing 50%: ${claudeLine}`);
+  assert.ok(claudeLine.includes("100%"), `claude row missing 100%: ${claudeLine}`);
 });
 
 test("eval metrics --by-reviewer outputs reviewer section via CLI", () => {
@@ -628,7 +689,7 @@ test("eval metrics --by-reviewer outputs reviewer section via CLI", () => {
   const logFile = path.join(tmpDir, "log.txt");
   fs.writeFileSync(logFile, [
     "2026-01-01T10:00:00Z repo:org/r task:T-01 spawned",
-    "2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE reviewer=claude:opus",
+    "2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=abc123 reviewer=claude:opus",
     "2026-01-01T10:02:00Z repo:org/r task:T-01 merged",
   ].join("\n") + "\n");
   try {
@@ -662,8 +723,33 @@ test("eval dashboard command outputs dashboard table with reviewer breakdown", (
     assert.ok(r.stdout.includes("SDLC Metrics Dashboard"), `expected dashboard: ${r.stdout}`);
     assert.ok(r.stdout.includes("By Reviewer Family"), `expected reviewer section: ${r.stdout}`);
     assert.ok(r.stdout.includes("codex"), `expected codex family: ${r.stdout}`);
-    assert.ok(r.stdout.includes("100%"), `expected 100% first-pass rate: ${r.stdout}`);
+    const codexLine = r.stdout.split("\n").find(l => l.startsWith("codex") || (l.includes("codex") && !l.includes("Reviewer")));
+    assert.ok(codexLine, `missing codex data row: ${r.stdout}`);
+    assert.ok(codexLine.includes("100%"), `codex row missing 100%: ${codexLine}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("clawsub run --role validates and rejects unknown roles", () => {
+  const r = spawnSync("node", [BIN, "run", "--role", "unknown-role", "hello"], {
+    encoding: "utf8",
+  });
+  assert.notEqual(r.status, 0, "should exit non-zero for unknown role");
+  assert.ok(r.stderr.includes("unknown role") || r.stderr.includes("valid roles"), `stderr: ${r.stderr}`);
+});
+
+test("clawsub run --role accepts all four valid roles (dispatch routes)", () => {
+  const VALID_ROLES = ["worker", "reviewer", "pm", "research"];
+  for (const role of VALID_ROLES) {
+    const r = spawnSync("node", [BIN, "run", "--role", role, "test prompt"], {
+      encoding: "utf8",
+      env: { ...process.env },
+    });
+    const combined = r.stdout + r.stderr;
+    assert.ok(
+      !combined.includes(`unknown role "${role}"`),
+      `role ${role} must not be rejected as invalid; output: ${combined}`
+    );
   }
 });

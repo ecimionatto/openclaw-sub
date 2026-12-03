@@ -39,7 +39,7 @@ export function renderDashboard(metrics, reviewerMetrics, { repo } = {}) {
 
   if (Object.keys(reviewerMetrics).length > 0) {
     lines.push("\n--- By Reviewer Family ---");
-    const rvCols = ["Reviewer", "Reviews", "1st-Pass%", "FixConv%", "QuotaSaved"];
+    const rvCols = ["Reviewer", "Reviews", "1st-Pass%", "FixConv%", "AvoidedFix"];
     lines.push(rvCols.map((c, i) => padEnd(c, [18, 8, 10, 9, 11][i])).join("  "));
     for (const [family, s] of Object.entries(reviewerMetrics)) {
       lines.push(
@@ -48,7 +48,7 @@ export function renderDashboard(metrics, reviewerMetrics, { repo } = {}) {
           padStart(s.reviewCount, 8),
           padStart(fmt(s.firstPassApproveRate, "%"), 10),
           padStart(fmt(s.fixConvergenceRate, "%"), 9),
-          padStart(s.primaryQuotaSaved, 11),
+          padStart(s.avoidedFix, 11),
         ].join("  ")
       );
     }

@@ -272,7 +272,7 @@ export function computeMetrics(events, { repo, boardRows = [] } = {}) {
   return result;
 }
 
-const REVIEWER_TAG_RE = /^reviewed\s*->\s*(?:APPROVE|FIX|BLOCK)\s+reviewer=(\S+)/;
+const REVIEWER_TAG_RE = /^reviewed\s*->\s*(?:APPROVE|FIX|BLOCK).*\breviewer=(\S+)/;
 
 export function extractReviewerFamily(agent) {
   if (!agent) return "unknown";
@@ -299,7 +299,7 @@ export function computeReviewerMetrics(events, { repo } = {}) {
         firstPassApprove: 0,
         fixRequested: 0,
         fixConverged: 0,
-        primaryQuotaSaved: 0,
+        avoidedFix: 0,
       });
     }
     return reviewerStats.get(family);
@@ -326,7 +326,7 @@ export function computeReviewerMetrics(events, { repo } = {}) {
         s.firstPassOpportunities++;
         if (isApprove) {
           s.firstPassApprove++;
-          if (fixes.length === 0) s.primaryQuotaSaved++;
+          if (fixes.length === 0 && agent !== "unknown") s.avoidedFix++;
         }
       }
       if (isFix) {
@@ -334,8 +334,12 @@ export function computeReviewerMetrics(events, { repo } = {}) {
         const laterApproveIdx = reviews.findIndex((r, j) => j > i && r.event.startsWith("reviewed -> APPROVE"));
         if (laterApproveIdx >= 0) {
           const qualifyingApprove = reviews[laterApproveIdx];
+          const nextReview = laterApproveIdx + 1 < reviews.length ? reviews[laterApproveIdx + 1] : null;
           const mergedAfterApprove = taskEvents.some(
-            (e) => (e.event === "merged" || e.event.startsWith("merged ")) && e.ts >= qualifyingApprove.ts
+            (e) =>
+              (e.event === "merged" || e.event.startsWith("merged ")) &&
+              e.ts > qualifyingApprove.ts &&
+              (!nextReview || e.ts < nextReview.ts)
           );
           if (mergedAfterApprove) s.fixConverged++;
         }
@@ -353,7 +357,7 @@ export function computeReviewerMetrics(events, { repo } = {}) {
           : null,
       fixConvergenceRate:
         s.fixRequested > 0 ? Math.round((s.fixConverged / s.fixRequested) * 1000) / 10 : null,
-      primaryQuotaSaved: s.primaryQuotaSaved,
+      avoidedFix: s.avoidedFix,
     };
   }
   return result;
@@ -414,7 +418,7 @@ export function evalMetrics({ logPath, boardPath, repo, json, byReviewer } = {})
           console.log(`    Reviews:               ${s.reviewCount}`);
           console.log(`    First-pass APPROVE:    ${s.firstPassApproveRate != null ? s.firstPassApproveRate + "%" : "n/a"}`);
           console.log(`    Fix convergence rate:  ${s.fixConvergenceRate != null ? s.fixConvergenceRate + "%" : "n/a"}`);
-          console.log(`    Primary quota saved:   ${s.primaryQuotaSaved}`);
+          console.log(`    Avoided-fix count:     ${s.avoidedFix}`);
         }
       }
     }

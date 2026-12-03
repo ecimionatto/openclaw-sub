@@ -816,7 +816,7 @@ function main() {
     const evalSubcmd = positional[1];
     if (evalSubcmd === "metrics") {
       if (!flags.log) {
-        console.error("Usage: clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]");
+        console.error("Usage: clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--by-reviewer] [--json]");
         process.exit(1);
       }
       evalMetrics({ logPath: flags.log, boardPath: flags.board, repo: flags.repo, json: flags.json, byReviewer: flags["by-reviewer"] });
@@ -853,12 +853,19 @@ function main() {
   }
 
   if (subcmd === "run") {
-    const prompt = positional.slice(1).join(" ").trim() || readStdinIfPiped();
-    if (!prompt) {
-      console.error("Usage: clawsub run [--session <key>] <prompt>");
+    const VALID_ROLES = ["worker", "reviewer", "pm", "research"];
+    const role = typeof flags.role === "string" ? flags.role : null;
+    if (role && !VALID_ROLES.includes(role)) {
+      console.error(`error: unknown role "${role}"; valid roles: ${VALID_ROLES.join(", ")}`);
       process.exit(1);
     }
-    const sessionKey = typeof flags.session === "string" ? flags.session : "main";
+    const prompt = positional.slice(1).join(" ").trim() || readStdinIfPiped();
+    if (!prompt) {
+      console.error(`Usage: clawsub run [--role <${VALID_ROLES.join("|")}>] [--session <key>] <prompt>`);
+      process.exit(1);
+    }
+    if (role) process.env.CLAWSUB_ROLE = role;
+    const sessionKey = typeof flags.session === "string" ? flags.session : (role ?? "main");
     const res = routePrompt(prompt, { sessionKey });
     if (res.authExpiredHints?.length) {
       for (const h of res.authExpiredHints) {

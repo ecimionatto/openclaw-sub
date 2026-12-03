@@ -27,7 +27,7 @@ FIX <concise reason (one line)> sha=<HEAD commit sha> reviewer=<your-cli>:<model
 BLOCK <concise reason (one line)> sha=<HEAD commit sha> reviewer=<your-cli>:<model>
 ```
 
-Replace `<your-cli>:<model>` with your actual subscription CLI and model (e.g. `claude:opus`, `codex:gpt-4o`, `gemini:flash`). The `reviewer=` tag is parsed by `clawsub eval metrics --by-reviewer` to compare cross-family review effectiveness.
+When launched via `clawsub run --role reviewer`, the dispatcher sets `CLAWSUB_CLI` and `CLAWSUB_MODEL`. Use these to populate the tag: `reviewer=$CLAWSUB_CLI:$CLAWSUB_MODEL`. When running manually, substitute your CLI and model directly (e.g. `claude:opus`). The `reviewer=` tag is parsed by `clawsub eval metrics --by-reviewer` to compare cross-family review effectiveness.
 
 ## Verdict criteria
 - **APPROVE** — all acceptance criteria met, tests pass, no blocking issues.
