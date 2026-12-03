@@ -2826,7 +2826,8 @@ test("exec_error mid-turn handoff: non-quota crash triggers recordMidTurnCreditE
   fs.writeFileSync(path.join(tmpDir, "tracked.mjs"), "export const x = 1;\n");
   spawnSync("git", ["add", "."], { cwd: tmpDir });
   spawnSync("git", ["commit", "-m", "init"], { cwd: tmpDir });
-  // Now create an untracked file to appear in git status
+  // Modify tracked file so git diff --stat shows output, and add an untracked file for git status
+  fs.writeFileSync(path.join(tmpDir, "tracked.mjs"), "export const x = 2;\n");
   fs.writeFileSync(path.join(tmpDir, "new-work.mjs"), "export const y = 2;\n");
 
   const now = new Date(2026, 10, 25, 16, 0);
@@ -2913,6 +2914,10 @@ test("exec_error mid-turn handoff: effectiveFailover=false stops failover withou
 
   assert.equal(res.ok, false, "should not succeed when failover is disabled");
   assert.equal(codexCalled, false, "codex must not be called when effectiveFailover=false");
+  assert.ok(
+    batonStore.sessions?.main?.pendingMidTurnHandoff == null,
+    "step 6c guard: no handoff should be recorded in batonStore when effectiveFailover=false"
+  );
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
