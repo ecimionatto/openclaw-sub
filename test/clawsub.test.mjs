@@ -24,6 +24,8 @@ import {
   loopInit,
   parseResetTime,
   PROVIDER_PRICING,
+  probeProvider,
+  PROVIDERS,
   recordTurnSavings,
   recordVersionSnapshot,
   routePrompt,
@@ -2739,4 +2741,246 @@ test("gate-v1.sh exits 1 when a blocked scenario unexpectedly passes", () => {
   });
   fs.rmSync(tmpDir, { recursive: true, force: true });
   assert.strictEqual(result.status, 1, `gate should exit 1 on unexpected pass; stderr: ${result.stderr}`);
+});
+
+// CS-50: checkAuth returns `configured` (not `authenticated`) from directory existence
+test("checkAuth: claude returns configured:true when ~/.claude exists", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-auth-claude-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
+    const result = PROVIDERS.claude.checkAuth(tmpDir);
+    assert.ok("configured" in result, "checkAuth must return configured field");
+    assert.ok(!("authenticated" in result), "checkAuth must NOT return authenticated field");
+    assert.equal(result.configured, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("checkAuth: codex returns configured:false when ~/.codex absent", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-auth-codex-"));
+  try {
+    const result = PROVIDERS.codex.checkAuth(tmpDir);
+    assert.ok("configured" in result, "checkAuth must return configured field");
+    assert.equal(result.configured, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("checkAuth: agy returns configured:true when ~/.gemini exists", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-auth-agy-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".gemini"), { recursive: true });
+    const result = PROVIDERS.agy.checkAuth(tmpDir);
+    assert.ok("configured" in result, "checkAuth must return configured field");
+    assert.equal(result.configured, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("checkAuth: ollama returns configured:true unconditionally", () => {
+  const result = PROVIDERS.ollama.checkAuth();
+  assert.ok("configured" in result, "checkAuth must return configured field");
+  assert.equal(result.configured, true);
+});
+
+test("checkAuth: detail string says 'not runtime-verified' when config dir found (not 'authenticated')", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-auth-detail-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
+    const result = PROVIDERS.claude.checkAuth(tmpDir);
+    assert.ok(
+      !result.detail.toLowerCase().includes("authenticated"),
+      `detail must not claim authentication; got: ${result.detail}`
+    );
+    assert.ok(
+      result.detail.includes("not runtime-verified") || result.detail.includes("not verified"),
+      `detail must mention not runtime-verified; got: ${result.detail}`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// CS-50: probeProvider unit tests with injectable commandRunner (fixture-based, no model calls)
+test("probeProvider: success — exits 0", () => {
+  const mockRunner = () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 50, error: null });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-probe-success-"));
+  try {
+    const mockBinDir = path.join(tmpDir, "bin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+    assert.equal(result.status, "success");
+    assert.equal(result.providerId, "claude");
+    assert.ok(result.checkedAt, "checkedAt must be present");
+    assert.ok(new Date(result.checkedAt).getTime() > 0, "checkedAt must be valid ISO date");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("probeProvider: auth failure — exit 1 with 401 in stderr", () => {
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "Error: 401 Unauthorized — not logged in",
+    latencyMs: 30,
+    error: null,
+  });
+  const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "auth");
+  assert.equal(result.providerId, "claude");
+  assert.ok(result.checkedAt);
+});
+
+test("probeProvider: quota exceeded — exit 1 with quota in stderr", () => {
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "Error 429: quota exceeded, rate limit reached",
+    latencyMs: 30,
+    error: null,
+  });
+  const result = probeProvider("codex", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "quota");
+  assert.equal(result.providerId, "codex");
+  assert.ok(result.checkedAt);
+});
+
+test("probeProvider: timeout — commandRunner returns timeout error", () => {
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "",
+    latencyMs: 10000,
+    error: "spawnSync ETIMEDOUT",
+  });
+  const result = probeProvider("agy", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "timeout");
+  assert.ok(result.checkedAt);
+});
+
+test("probeProvider: unavailable — binary not on PATH", () => {
+  const mockRunner = () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 50, error: null });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-probe-unavail-"));
+  try {
+    const result = probeProvider("ollama", {
+      commandRunner: mockRunner,
+      timeoutMs: 5000,
+    });
+    // ollama always passes binary check since it has its own detectBinary call,
+    // but the mock runner exits 0 so it should be success when mock is used directly
+    // The real "unavailable" is when the binary detection fails. Test that path:
+    const origPath = process.env.PATH;
+    process.env.PATH = tmpDir;
+    try {
+      const r2 = probeProvider("ollama", { timeoutMs: 1000 });
+      assert.equal(r2.status, "unavailable", `expected unavailable when binary missing; got ${r2.status}`);
+      assert.ok(r2.checkedAt);
+    } finally {
+      process.env.PATH = origPath;
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runDoctor: checkedAt field present in report", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-checkedat-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["ollama"], workspace: tmpDir })
+    );
+    const report = runDoctor({ stateDir: tmpDir, homeDir: tmpDir });
+    assert.ok(report.checkedAt, "runDoctor report must include checkedAt");
+    assert.ok(new Date(report.checkedAt).getTime() > 0, "checkedAt must be valid ISO string");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runDoctor --probe: provider entry includes probe result with status and checkedAt", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-probe-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["ollama"], workspace: tmpDir })
+    );
+    const mockRunner = () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null });
+    const report = runDoctor({
+      stateDir: tmpDir,
+      homeDir: tmpDir,
+      probe: true,
+      commandRunner: mockRunner,
+    });
+    const ollamaEntry = report.providers.find((p) => p.id === "ollama");
+    assert.ok(ollamaEntry, "ollama provider must be in report");
+    // ollama always reports installed:true (local daemon, no cloud login)
+    // so probe must run when probe:true and commandRunner is injected
+    assert.ok(ollamaEntry.probe, "probe field must be present when probe:true and binary installed");
+    assert.ok(ollamaEntry.probe.checkedAt, "probe must have checkedAt");
+    assert.ok(
+      ["success", "auth", "quota", "timeout", "unavailable"].includes(ollamaEntry.probe.status),
+      `probe.status must be a known value; got: ${ollamaEntry.probe.status}`
+    );
+    assert.equal(ollamaEntry.probe.status, "success", "mock runner exit 0 must yield success status");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("cmdDoctor --probe --json: report includes checkedAt field", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-probe-json-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: [{ provider: "ollama", optional: true }], workspace: tmpDir })
+    );
+    const mockBinDir = path.join(tmpDir, "mockbin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\necho 'openclaw 1.0.0'\nexit 0\n", { mode: 0o755 });
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "doctor", "--probe", "--json"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: `${mockBinDir}:${process.env.PATH}` },
+      encoding: "utf8",
+    });
+    const json = JSON.parse(result.stdout);
+    assert.ok(json.checkedAt, `report must include checkedAt; stdout: ${result.stdout}`);
+    assert.ok(new Date(json.checkedAt).getTime() > 0, "checkedAt must be valid ISO string");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("doctor text output: configured (unverified) instead of authenticated when no probe", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-text-cfg-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["ollama"], workspace: tmpDir })
+    );
+    const mockBinDir = path.join(tmpDir, "mockbin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\necho 'openclaw 1.0.0'\nexit 0\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(mockBinDir, "ollama"), "#!/bin/sh\necho 'ollama 0.9'\nexit 0\n", { mode: 0o755 });
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "doctor"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: mockBinDir },
+      encoding: "utf8",
+    });
+    assert.ok(
+      result.stdout.includes("configured (unverified)") || result.stdout.includes("not configured"),
+      `text output must say 'configured (unverified)' or 'not configured', not 'authenticated'; stdout: ${result.stdout}`
+    );
+    assert.ok(
+      !result.stdout.includes("✓ authenticated"),
+      `text output must NOT say '✓ authenticated' without probe; stdout: ${result.stdout}`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PROVIDERS, detectBinary, inspectProvider } from "./providers.mjs";
+import { PROVIDERS, detectBinary, inspectProvider, probeProvider } from "./providers.mjs";
 import { getDefaultStateDir, getProviderCooldown, loadConfig, loadState } from "./state.mjs";
 import { CLAWSUB_BACKUP_SUFFIX } from "./uninstall.mjs";
 
@@ -265,6 +265,7 @@ export function runDoctor(opts = {}) {
   const config = loadConfig(stateDir);
   const state = loadState(stateDir);
   const now = opts.now || new Date();
+  const checkedAt = now.toISOString();
 
   const openclawBin = detectBinary("openclaw");
   const chain = config.chain || ["claude", "codex", "agy"];
@@ -278,6 +279,20 @@ export function runDoctor(opts = {}) {
       remainingMinutes: cooldown.remainingMinutes,
     };
   });
+
+  if (opts.probe) {
+    for (const p of providers) {
+      if (p.installed || opts.commandRunner) {
+        const chainEntry = (config.chainEntries || []).find((e) => e.provider === p.id);
+        p.probe = probeProvider(p.id, {
+          homeDir: opts.homeDir,
+          model: chainEntry?.model,
+          workspace: config.workspace,
+          commandRunner: opts.commandRunner,
+        });
+      }
+    }
+  }
 
   const installedReady = providers.filter((p) => p.installed && p.authenticated);
   const issues = [];
@@ -333,6 +348,7 @@ export function runDoctor(opts = {}) {
 
   return {
     ok: issues.length === 0 && installedReady.length > 0,
+    checkedAt,
     openclaw: openclawBin,
     config,
     providers,

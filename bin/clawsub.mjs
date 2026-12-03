@@ -45,7 +45,7 @@ Usage:
   clawsub version [--json]
   clawsub status [--short] [--json]
   clawsub baton [--session <key>] [--clear] [--json]
-  clawsub doctor [--json]
+  clawsub doctor [--json] [--probe]
   clawsub savings [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
   clawsub eval replay --task <id> [--tasks-dir <dir>] [--json] --dry-run
@@ -477,7 +477,7 @@ function cmdDoctor(flags) {
     )
   );
 
-  const report = runDoctor({ stateDir });
+  const report = runDoctor({ stateDir, probe: Boolean(flags.probe) });
 
   // Downgrade only the missing-binary case for optional providers
   const optionalNotInstalled = new Set(
@@ -515,10 +515,15 @@ function cmdDoctor(flags) {
     if (!p.installed && isOptional) {
       console.log(`Provider [${p.id}]${optTag}: ℹ not installed — optional CLI, skipped automatically`);
     } else {
+      const authLabel = p.probe
+        ? p.probe.status === "success"
+          ? "✓ authenticated (verified)"
+          : `✗ probe: ${p.probe.status}`
+        : p.configured
+        ? "configured (unverified)"
+        : "✗ not configured";
       console.log(
-        `Provider [${p.id}]${optTag}: ${p.installed ? `✓ ${p.version}` : "✗ missing"} · ${
-          p.authenticated ? "✓ authenticated" : "✗ not logged in"
-        } · ${p.headlessSafe ? "✓ headless-safe" : "⚠ check headless settings"}`
+        `Provider [${p.id}]${optTag}: ${p.installed ? `✓ ${p.version}` : "✗ missing"} · ${authLabel} · ${p.headlessSafe ? "✓ headless-safe" : "⚠ check headless settings"}`
       );
     }
   }
