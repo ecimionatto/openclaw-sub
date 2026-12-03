@@ -3043,6 +3043,18 @@ test("check-pack.sh exits nonzero when npm fails without bin/field warnings", ()
   assert.ok(result.stdout.includes("npm ERR! some unrelated error"), `captured diagnostic must appear in output; stdout: ${result.stdout}`);
 });
 
+test("check-pack.sh preserves npm exit status when npm fails and emits a matching warning", () => {
+  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-pack-fail-warn-"));
+  const fakeNpm = path.join(tmpDir, "npm");
+  fs.writeFileSync(fakeNpm, "#!/usr/bin/env bash\necho 'was invalid and removed'\nexit 7\n", { mode: 0o755 });
+  const result = spawnSync("bash", [scriptPath], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, REPO_ROOT: path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..") },
+  });
+  assert.equal(result.status, 7, `check-pack.sh must preserve npm exit status 7 even when a matching warning is present; stdout: ${result.stdout}`);
+});
+
 test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
   const ciYml = fs.readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url).pathname,
