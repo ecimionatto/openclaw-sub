@@ -31,7 +31,7 @@ import { evalMetrics } from "../src/eval/metrics.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
-import { createBackup, planRestore, restoreBackup } from "../src/backup.mjs";
+import { createBackup, planRestore, readBackupManifest, restoreBackup } from "../src/backup.mjs";
 
 function printHelp() {
   console.log(`🦞 clawsub (openclaw-sub v${CLAWSUB_VERSION})
@@ -617,7 +617,11 @@ function cmdUninstall(flags) {
 function cmdBackup(flags) {
   const stateDir = getDefaultStateDir();
   const config = (() => { try { return loadConfig(stateDir); } catch { return {}; } })();
-  const workspace = flags.workspace || config.workspace || process.cwd();
+  const workspace = flags.workspace || config.workspace;
+  if (!workspace) {
+    console.error("Cannot determine workspace: use --workspace <path> to specify the backup source.");
+    process.exit(1);
+  }
   const outputPath =
     flags.output ||
     `${stateDir}/clawsub-backup-${new Date().toISOString().replace(/[:.]/g, "-")}.tar.gz`;
@@ -641,9 +645,11 @@ function cmdRestore(archivePath, flags) {
   const config = (() => { try { return loadConfig(stateDir); } catch { return {}; } })();
   let workspace = flags.workspace || config.workspace;
   if (!workspace) {
-    let mf;
-    try { mf = readBackupManifest({ archivePath }); } catch { mf = {}; }
-    workspace = mf.workspace;
+    try {
+      workspace = readBackupManifest({ archivePath }).workspace;
+    } catch (e) {
+      console.error(`Cannot read workspace from archive manifest: ${e.message}`);
+    }
   }
   if (!workspace) {
     console.error("Cannot determine workspace: use --workspace <path> to specify the restore destination.");

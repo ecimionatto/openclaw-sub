@@ -113,15 +113,20 @@ NOTE_CONTENT=$(cat "$RESTORE_WORKSPACE/memory/note.md")
 # ── 12d: restored environment produces valid doctor output ────────────────────
 DOCTOR_OUT=$("$CLAWSUB" doctor --json 2>&1) && DOCTOR_EXIT=0 || DOCTOR_EXIT=$?
 
+[ "$DOCTOR_EXIT" -eq 0 ] \
+  && pass "12d: doctor exited 0 (healthy)" \
+  || fail "12d: doctor exited $DOCTOR_EXIT: $DOCTOR_OUT"
+
 echo "$DOCTOR_OUT" | python3 -c "
 import sys, json
 try:
     d = json.loads(sys.stdin.read())
     assert isinstance(d, dict), 'not a dict'
+    assert d.get('ok') == True, f'doctor ok={d.get(\"ok\")}'
     sys.exit(0)
 except Exception as e:
     sys.stderr.write(str(e) + '\n')
     sys.exit(1)
 " 2>/dev/null \
-  && pass "12d: doctor returns valid JSON object" \
-  || fail "12d: doctor JSON invalid: $DOCTOR_OUT"
+  && pass "12d: doctor returns valid JSON with ok=true" \
+  || fail "12d: doctor JSON invalid or ok!=true: $DOCTOR_OUT"
