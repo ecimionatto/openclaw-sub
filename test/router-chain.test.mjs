@@ -445,3 +445,129 @@ test("onlyProvider respects per-entry cooldown keyed by provider:model", () => {
   assert.equal(result.attempts[0].status, "skipped_cooldown");
   assert.equal(result.attempts[0].key, "claude:opus");
 });
+
+// ── CS-51: Timeout forwarding, chain deadline, timed_out classification ──
+
+test("perAttemptTimeoutMs is forwarded to runner as timeoutMs", () => {
+  const captured = [];
+  const capturingRunner = (spec) => { captured.push(spec); return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 5, error: null }; };
+
+  routePrompt("hello", {
+    config: { ...baseConfig(["claude"]), perAttemptTimeoutMs: 42000 },
+    state: { providers: {} },
+    batonStore: {},
+    runner: capturingRunner,
+  });
+
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].timeoutMs, 42000, `expected timeoutMs=42000, got ${captured[0].timeoutMs}`);
+});
+
+test("ETIMEDOUT runner result is classified as timed_out, chain continues to healthy second entry", () => {
+  let call = 0;
+  const runner = () => {
+    if (call++ === 0) return { exitCode: 1, stdout: "", stderr: "", latencyMs: 100, error: "spawnSync claude ETIMEDOUT" };
+    return { exitCode: 0, stdout: "codex-ok", stderr: "", latencyMs: 5, error: null };
+  };
+
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude", "codex"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner,
+    perAttemptTimeoutMs: 100,
+  });
+
+  assert.equal(result.ok, true, "should succeed via codex after claude times out");
+  assert.equal(result.output, "codex-ok");
+  assert.equal(result.attempts.length, 2);
+  assert.equal(result.attempts[0].status, "timed_out");
+  assert.equal(result.attempts[0].provider, "claude");
+  assert.equal(result.attempts[1].status, "ok");
+});
+
+test("all-failed chain terminates without spinning: exactly N attempts for N entries", () => {
+  let callCount = 0;
+  const runner = () => { callCount++; return { exitCode: 1, stdout: "", stderr: "err", latencyMs: 5, error: null }; };
+
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude", "codex", "agy"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner,
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(callCount, 3, "runner called exactly once per entry");
+  assert.equal(result.attempts.length, 3);
+});
+
+test("chainDeadlineMs clips effectiveTimeoutMs for subsequent entries", () => {
+  const capturedTimeouts = [];
+  const runner = (spec) => {
+    capturedTimeouts.push(spec.timeoutMs);
+    return { exitCode: 1, stdout: "", stderr: "err", latencyMs: 80, error: null };
+  };
+
+  routePrompt("hello", {
+    config: baseConfig(["claude", "codex"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner,
+    perAttemptTimeoutMs: 1000,
+    chainDeadlineMs: 150,
+  });
+
+  assert.equal(capturedTimeouts.length, 2);
+  assert.equal(capturedTimeouts[0], 150, "first entry gets full remaining budget (min of perAttempt and chainDeadline)");
+  assert.equal(capturedTimeouts[1], 70, "second entry gets 150-80=70ms remaining (min of 1000 and 70)");
+});
+
+test("skipped_budget when no chain budget remains after first attempt", () => {
+  const runner = () => ({ exitCode: 1, stdout: "", stderr: "err", latencyMs: 200, error: null });
+
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude", "codex"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner,
+    chainDeadlineMs: 100,
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.attempts[0].status, "exec_error");
+  assert.equal(result.attempts[1].status, "skipped_budget");
+});
+
+test("exhausted chain message includes per-entry causes for timed_out entries", () => {
+  const runner = () => ({ exitCode: 1, stdout: "", stderr: "", latencyMs: 10, error: "spawnSync claude ETIMEDOUT" });
+
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner,
+    perAttemptTimeoutMs: 10,
+  });
+
+  assert.equal(result.ok, false);
+  assert.match(result.output, /timed_out/, "output should mention timed_out");
+});
+
+test("failover:false on ETIMEDOUT stops chain and sets stoppedByFailover", () => {
+  const result = routePrompt("hello", {
+    config: baseConfig([
+      { provider: "claude", optional: false, failover: false },
+      { provider: "codex", optional: false },
+    ]),
+    state: { providers: {} },
+    batonStore: {},
+    runner: () => ({ exitCode: 1, stdout: "", stderr: "", latencyMs: 10, error: "spawnSync ETIMEDOUT" }),
+    perAttemptTimeoutMs: 10,
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.stoppedByFailover, true);
+  assert.equal(result.attempts.length, 1);
+  assert.equal(result.attempts[0].status, "timed_out");
+});

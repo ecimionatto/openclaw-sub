@@ -25,6 +25,10 @@ export const AUTH_PATTERNS = [
   /RefreshTokenFailed/i,
   /authentication required/i,
   /auth_expired/i,
+  /\bbearer token\b/i,
+  /\bbasic auth(?:entication)?\b/i,
+  /\bHTTP\s*401\b/i,
+  /\b401\s+Unauthorized\b/i,
 ];
 
 const MONTHS = {

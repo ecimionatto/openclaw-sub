@@ -63,6 +63,8 @@ export function routePrompt(prompt, opts = {}) {
   const runner = opts.runner || defaultCommandRunner;
   const checkBinary = opts.detectBinary || detectBinary;
   const heartbeat = isHeartbeatPrompt(prompt);
+  const perAttemptTimeoutMs = opts.perAttemptTimeoutMs ?? config.perAttemptTimeoutMs ?? 900_000;
+  const chainDeadlineMs = opts.chainDeadlineMs ?? config.chainDeadlineMs ?? null;
 
   // 1. Check quiet windows & quota-reservation windows for background heartbeats
   if (heartbeat) {
@@ -148,6 +150,14 @@ export function routePrompt(prompt, opts = {}) {
 
     // 5. Build and execute the headless CLI command, forwarding entry.model and entry.args
     // Entry-level values take precedence over provider-level options
+    const elapsedMs = attempts.reduce((sum, a) => sum + (a.latencyMs || 0), 0);
+    const remaining = chainDeadlineMs !== null ? chainDeadlineMs - elapsedMs : null;
+    if (remaining !== null && remaining <= 0) {
+      attempts.push({ provider: providerId, key: entryKey, status: "skipped_budget" });
+      break;
+    }
+    const effectiveTimeoutMs = remaining !== null ? Math.min(perAttemptTimeoutMs, remaining) : perAttemptTimeoutMs;
+
     const provOpts = config.providerOptions?.[providerId] || {};
     const cmdSpec = provider.buildCommand(baton.prompt, {
       workspace: config.workspace,
@@ -159,6 +169,7 @@ export function routePrompt(prompt, opts = {}) {
     const result = runner({
       ...cmdSpec,
       cwd: config.workspace,
+      timeoutMs: effectiveTimeoutMs,
     });
 
     const combinedOutput = [result.stdout, result.stderr, result.error].filter(Boolean).join("\n");
@@ -166,7 +177,14 @@ export function routePrompt(prompt, opts = {}) {
     // Effective failover: entry-level overrides top-level config.failover
     const effectiveFailover = entry.failover !== undefined ? entry.failover : topLevelFailover;
 
-    // 6a. Auth/credential failure → 6h cooldown, remediation hint
+    // 6a-pre. Timed-out attempt — classify distinctly, no cooldown recorded
+    if (result.error && /ETIMEDOUT/i.test(result.error)) {
+      attempts.push({ provider: providerId, key: entryKey, status: "timed_out", latencyMs: result.latencyMs, timeoutMs: effectiveTimeoutMs });
+      if (effectiveFailover === false) { stoppedByFailover = true; break; }
+      continue;
+    }
+
+    // 6b. Auth/credential failure → 6h cooldown, remediation hint
     if ((result.exitCode !== 0 || result.error) && isAuthError(combinedOutput)) {
       const until = new Date(now.getTime() + 6 * 3600_000);
       state.providers[entryKey] = {
@@ -183,6 +201,7 @@ export function routePrompt(prompt, opts = {}) {
         key: entryKey,
         status: "auth_expired",
         cooldownUntil: until.toISOString(),
+        latencyMs: result.latencyMs,
         remediation: `openclaw models auth login --provider ${providerId} --force`,
         error: combinedOutput.slice(-200),
       });
@@ -190,7 +209,7 @@ export function routePrompt(prompt, opts = {}) {
       continue;
     }
 
-    // 6b. Subscription quota / rate-limit exhaustion
+    // 6c. Subscription quota / rate-limit exhaustion
     if (isQuotaError(combinedOutput)) {
       const until = computeCooldownUntil(combinedOutput, {
         now,
@@ -230,7 +249,7 @@ export function routePrompt(prompt, opts = {}) {
       continue;
     }
 
-    // 6c. Non-quota execution failure → record and fail over (or stop if failover:false)
+    // 6d. Non-quota execution failure → record and fail over (or stop if failover:false)
     if (result.exitCode !== 0 || !result.stdout) {
       state.providers[entryKey] = {
         ...(state.providers[entryKey] || {}),
@@ -244,6 +263,7 @@ export function routePrompt(prompt, opts = {}) {
         key: entryKey,
         status: "exec_error",
         exitCode: result.exitCode,
+        latencyMs: result.latencyMs,
         error: combinedOutput.slice(-200),
       });
       if (effectiveFailover === false) { stoppedByFailover = true; break; }
@@ -367,6 +387,14 @@ export function routePrompt(prompt, opts = {}) {
 
   const chainLabel = chain.map((e) => e.key).join(" -> ");
 
+  const otherCauses = attempts
+    .filter(a => a.status === "timed_out" || a.status === "exec_error" || a.status === "skipped_budget")
+    .map(a => {
+      if (a.status === "timed_out") return `  ${a.key}: timed_out (${a.latencyMs}ms, limit ${a.timeoutMs}ms)`;
+      if (a.status === "skipped_budget") return `  ${a.key}: skipped (chain budget exceeded)`;
+      return `  ${a.key}: exec_error (exit ${a.exitCode ?? "?"})`;
+    }).join("\n");
+
   let resetMsg;
   if (authExpiredKeys.length > 0 && quotaCooldowns.length === 0) {
     resetMsg = `All configured subscription CLIs (${chainLabel}) have expired credentials:\n${authLines}`;
@@ -377,6 +405,7 @@ export function routePrompt(prompt, opts = {}) {
     const authNote = authExpiredKeys.length > 0 ? `\nAuth expired:\n${authLines}` : "";
     resetMsg = `All configured subscription CLIs (${chainLabel}) failed to respond. Run \`clawsub doctor\` to check CLI login state.${authNote}`;
   }
+  if (otherCauses) resetMsg += `\n${otherCauses}`;
 
   return {
     ok: false,
