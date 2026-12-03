@@ -100,7 +100,8 @@ export function routePrompt(prompt, opts = {}) {
     }
   }
 
-  const roleConfig = role && config.roles?.[role];
+  const roleConfig = role && config.roles && Object.hasOwn(config.roles, role) ? config.roles[role] : null;
+  const roleLevelFailover = roleConfig?.failover !== undefined ? roleConfig.failover : topLevelFailover;
   const allEntries = roleConfig
     ? (roleConfig.chainEntries || resolveChainEntries(roleConfig))
     : resolveChainEntries(config);
@@ -175,7 +176,10 @@ export function routePrompt(prompt, opts = {}) {
     const effectiveTimeoutMs = remaining !== null ? Math.min(perAttemptTimeoutMs, remaining) : perAttemptTimeoutMs;
 
     const provOpts = config.providerOptions?.[providerId] || {};
-    const cmdSpec = provider.buildCommand(baton.prompt, {
+    const effectivePrompt = roleConfig?.systemPrompt
+      ? `${roleConfig.systemPrompt}\n\n${baton.prompt}`
+      : baton.prompt;
+    const cmdSpec = provider.buildCommand(effectivePrompt, {
       workspace: config.workspace,
       ...provOpts,
       ...(entry.model !== undefined ? { model: entry.model } : {}),
@@ -190,8 +194,8 @@ export function routePrompt(prompt, opts = {}) {
 
     const combinedOutput = [result.stdout, result.stderr, result.error].filter(Boolean).join("\n");
 
-    // Effective failover: entry-level overrides top-level config.failover
-    const effectiveFailover = entry.failover !== undefined ? entry.failover : topLevelFailover;
+    // Effective failover: entry-level overrides role-level, role-level overrides top-level config.failover
+    const effectiveFailover = entry.failover !== undefined ? entry.failover : roleLevelFailover;
 
     // 6a-pre. Timed-out attempt — classify distinctly, no cooldown recorded
     if (result.timedOut) {
@@ -316,12 +320,13 @@ export function routePrompt(prompt, opts = {}) {
         prompt,
         response: result.stdout,
         now,
+        role,
       });
       batonDirty = true;
     }
 
     recordTurnSavings(state, providerId, {
-      promptChars: baton.prompt.length,
+      promptChars: effectivePrompt.length,
       responseChars: (result.stdout || "").length,
       now,
       role,

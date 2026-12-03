@@ -147,6 +147,7 @@ export function recordCompletedTurn(
     prompt,
     response,
     now = new Date(),
+    role = null,
   }
 ) {
   const session = getSessionBaton(store, sessionKey);
@@ -163,6 +164,7 @@ export function recordCompletedTurn(
     provider,
     prompt: truncateText(redactSecrets(prompt)),
     response: truncateText(redactSecrets(response)),
+    ...(role != null ? { role } : {}),
   });
 
   if (session.turns.length > MAX_TURNS_STORED) {

@@ -89,7 +89,7 @@ export function normalizeRoles(rolesRaw) {
   if (!rolesRaw || typeof rolesRaw !== "object" || Array.isArray(rolesRaw)) {
     throw new Error("roles must be an object");
   }
-  const result = {};
+  const result = Object.create(null);
   for (const [name, raw] of Object.entries(rolesRaw)) {
     if (!raw || typeof raw !== "object") throw new Error(`role "${name}" must be an object`);
     const normalized = normalizeChain({ chain: raw.chain || [], failover: raw.failover });
@@ -202,7 +202,7 @@ export function recordTurnSavings(state, providerId, { promptChars, responseChar
   p.responseChars += responseChars || 0;
   if (role) {
     if (!s.byRole) s.byRole = {};
-    if (!s.byRole[role]) s.byRole[role] = { turnCount: 0, promptChars: 0, responseChars: 0 };
+    if (!Object.hasOwn(s.byRole, role)) s.byRole[role] = { turnCount: 0, promptChars: 0, responseChars: 0 };
     const r = s.byRole[role];
     r.turnCount += 1;
     r.promptChars += promptChars || 0;

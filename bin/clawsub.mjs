@@ -183,25 +183,53 @@ function cmdInit(flags) {
 
   console.log("\n[3/5] Writing Subscription-Saver Config, Cooldown Shims & Version Snapshot...");
   const { chainEntries: _ce, roles: _roles, ...existingClean } = existing;
-  const roleFlags = flags.role ? (Array.isArray(flags.role) ? flags.role : [flags.role]) : [];
-  const initRoles = roleFlags.length > 0 ? { ...(existingClean.roles || {}) } : undefined;
+  if (flags.role === true) {
+    console.error("--role must be in format name=chain (e.g. --role worker=claude,codex), got no value");
+    process.exit(1);
+  }
+  const roleFlags = flags.role
+    ? (Array.isArray(flags.role) ? flags.role.filter((r) => typeof r === "string") : (typeof flags.role === "string" ? [flags.role] : []))
+    : [];
   for (const rf of roleFlags) {
-    const eqIdx = rf.indexOf("=");
-    if (eqIdx < 0) {
-      console.error(`--role must be in format name=chain (e.g. --role worker=claude,codex), got: ${rf}`);
+    if (typeof rf !== "string" || !rf.includes("=")) {
+      console.error(`--role must be in format name=chain (e.g. --role worker=claude,codex), got: ${JSON.stringify(rf)}`);
       process.exit(1);
     }
+  }
+  const initRoles = roleFlags.length > 0
+    ? Object.assign(Object.create(null), _roles || {})
+    : (_roles ? Object.assign(Object.create(null), _roles) : null);
+  for (const rf of roleFlags) {
+    const eqIdx = rf.indexOf("=");
     const roleName = rf.slice(0, eqIdx).trim();
     const roleChainRaw = rf.slice(eqIdx + 1).trim().split(",").map((s) => s.trim()).filter(Boolean);
+    if (!roleName) {
+      console.error("--role name cannot be empty");
+      process.exit(1);
+    }
+    if (roleChainRaw.length === 0) {
+      console.error(`--role "${roleName}" chain cannot be empty`);
+      process.exit(1);
+    }
+    const knownProviders = Object.keys(PROVIDERS);
+    for (const p of roleChainRaw) {
+      if (!knownProviders.includes(p)) {
+        console.error(`--role "${roleName}" references unknown provider "${p}". Known: ${knownProviders.join(", ")}`);
+        process.exit(1);
+      }
+    }
     initRoles[roleName] = { chain: roleChainRaw };
   }
+  const rolesForSave = initRoles && Object.keys(Object.assign({}, initRoles)).length > 0
+    ? Object.assign({}, initRoles)
+    : undefined;
   const saved = saveConfig(
     {
       ...existingClean,
       chain: requestedChain,
       failover: normalized.failover,
       workspace,
-      ...(initRoles ? { roles: initRoles } : {}),
+      ...(rolesForSave ? { roles: rolesForSave } : {}),
     },
     stateDir
   );
@@ -877,6 +905,14 @@ function main() {
     const prompt = positional.slice(1).join(" ").trim() || readStdinIfPiped();
     if (!prompt) {
       console.error("Usage: clawsub run [--role <name>] [--session <key>] <prompt>");
+      process.exit(1);
+    }
+    if (flags.role === true) {
+      console.error("clawsub run --role requires a value (e.g. --role worker)");
+      process.exit(1);
+    }
+    if (Array.isArray(flags.role)) {
+      console.error("clawsub run --role may only be specified once");
       process.exit(1);
     }
     const sessionKey = typeof flags.session === "string" ? flags.session : "main";
