@@ -7,6 +7,7 @@ import {
 } from "./baton.mjs";
 import { PROVIDERS, defaultCommandRunner, detectBinary } from "./providers.mjs";
 import { computeCooldownUntil, isAuthError, isHeartbeatPrompt, isQuotaError } from "./quota.mjs";
+import { performance } from "node:perf_hooks";
 import {
   findActiveTimeWindow,
   getProviderCooldown,
@@ -64,9 +65,15 @@ export function routePrompt(prompt, opts = {}) {
   const checkBinary = opts.detectBinary || detectBinary;
   const heartbeat = isHeartbeatPrompt(prompt);
   const rawPerAttempt = opts.perAttemptTimeoutMs ?? config.perAttemptTimeoutMs;
-  const perAttemptTimeoutMs = (Number.isInteger(rawPerAttempt) && rawPerAttempt > 0) ? rawPerAttempt : 900_000;
+  if (rawPerAttempt != null && !(Number.isInteger(rawPerAttempt) && rawPerAttempt > 0)) {
+    return { ok: false, provider: null, output: `config error: perAttemptTimeoutMs must be a positive integer, got ${JSON.stringify(rawPerAttempt)}`, attempts: [], configError: true };
+  }
+  const perAttemptTimeoutMs = rawPerAttempt ?? 900_000;
   const rawChainDeadline = opts.chainDeadlineMs ?? config.chainDeadlineMs ?? null;
-  const chainDeadlineMs = (Number.isInteger(rawChainDeadline) && rawChainDeadline > 0) ? rawChainDeadline : null;
+  if (rawChainDeadline != null && !(Number.isInteger(rawChainDeadline) && rawChainDeadline > 0)) {
+    return { ok: false, provider: null, output: `config error: chainDeadlineMs must be a positive integer, got ${JSON.stringify(rawChainDeadline)}`, attempts: [], configError: true };
+  }
+  const chainDeadlineMs = rawChainDeadline;
 
   // 1. Check quiet windows & quota-reservation windows for background heartbeats
   if (heartbeat) {
@@ -100,7 +107,7 @@ export function routePrompt(prompt, opts = {}) {
       })()
     : allEntries;
 
-  const routeStartMs = Date.now();
+  const routeStartMs = performance.now();
   const attempts = [];
   let successResult = null;
   let stateDirty = false;
@@ -153,8 +160,8 @@ export function routePrompt(prompt, opts = {}) {
 
     // 5. Build and execute the headless CLI command, forwarding entry.model and entry.args
     // Entry-level values take precedence over provider-level options
-    const elapsedMs = Math.max(Date.now() - routeStartMs, attempts.reduce((sum, a) => sum + (a.latencyMs || 0), 0));
-    const remaining = chainDeadlineMs !== null ? chainDeadlineMs - elapsedMs : null;
+    const elapsedMs = Math.max(Math.round(performance.now() - routeStartMs), attempts.reduce((sum, a) => sum + (a.latencyMs || 0), 0));
+    const remaining = chainDeadlineMs !== null ? Math.floor(chainDeadlineMs - elapsedMs) : null;
     if (remaining !== null && remaining <= 0) {
       for (const skipped of chain.slice(chain.indexOf(entry))) {
         attempts.push({ provider: skipped.provider, key: skipped.key, status: "skipped_budget" });
@@ -396,7 +403,7 @@ export function routePrompt(prompt, opts = {}) {
     .filter(a => !["quota_exhausted", "auth_expired", "skipped_cooldown"].includes(a.status))
     .map(a => {
       switch (a.status) {
-        case "timed_out": return `  ${a.key}: timed_out (${a.latencyMs}ms, limit ${a.timeoutMs}ms)`;
+        case "timed_out": return `  ${a.key}: timed_out (${a.latencyMs ?? "?"}ms, limit ${a.timeoutMs ?? "?"}ms)`;
         case "skipped_budget": return `  ${a.key}: skipped (chain budget exceeded)`;
         case "skipped_optional": return `  ${a.key}: skipped (not installed)`;
         case "unknown_provider": return `  ${a.key}: unknown provider`;

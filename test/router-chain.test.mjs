@@ -638,3 +638,32 @@ test("mixed failure output: reset ETA appears only for quota entry, not for time
   assert.ok(codexLine, "output has a dedicated entry line for codex");
   assert.ok(!codexLine.includes("reset") && !codexLine.includes("min."), "codex entry line has no reset ETA");
 });
+
+test("defaultCommandRunner: returns timedOut:true via ETIMEDOUT when child ignores SIGTERM", async () => {
+  const { defaultCommandRunner } = await import("../src/providers.mjs");
+  const script = `process.on('SIGTERM', () => {}); setTimeout(() => {}, 60000);`;
+  const start = Date.now();
+  const res = defaultCommandRunner({
+    command: process.execPath,
+    args: ["-e", script],
+    input: undefined,
+    timeoutMs: 200,
+    cwd: process.cwd(),
+  });
+  const elapsed = Date.now() - start;
+  assert.ok(elapsed < 2000, `should complete within 2s, took ${elapsed}ms`);
+  assert.equal(res.timedOut, true, "should be marked timedOut");
+});
+
+test("defaultCommandRunner: non-timeout SIGKILL is NOT marked timedOut", async () => {
+  const { defaultCommandRunner } = await import("../src/providers.mjs");
+  const script = `process.kill(process.pid, 'SIGKILL');`;
+  const res = defaultCommandRunner({
+    command: process.execPath,
+    args: ["-e", script],
+    input: undefined,
+    timeoutMs: 5000,
+    cwd: process.cwd(),
+  });
+  assert.equal(res.timedOut, false, "external SIGKILL should NOT be timedOut");
+});

@@ -249,7 +249,7 @@ export function defaultCommandRunner({ command, args, input, cwd, timeoutMs = 90
   const stdout = (res.stdout || "").trim();
   const stderr = (res.stderr || "").trim();
   const exitCode = res.status ?? (res.error ? 1 : 0);
-  const timedOut = res.signal === "SIGKILL" || res.error?.code === "ETIMEDOUT";
+  const timedOut = res.error?.code === "ETIMEDOUT";
   return {
     exitCode,
     stdout,

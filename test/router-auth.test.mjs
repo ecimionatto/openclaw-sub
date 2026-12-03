@@ -249,7 +249,7 @@ test("router classifies missing bearer token as auth_expired, not quota_exhauste
 
   assert.equal(result.ok, false);
   assert.equal(result.attempts[0].status, "auth_expired", "bearer token missing should be auth_expired not quota_exhausted");
-  assert.ok(!result.attempts[0].cooldownUntil || !result.output.includes("Earliest reset"), "auth failure should not produce a quota reset ETA");
+  assert.ok(!result.output.includes("Earliest reset"), "auth failure should not produce a quota reset ETA");
 });
 
 test("quota response that incidentally mentions bearer token is NOT misclassified as auth_expired", () => {
@@ -262,4 +262,38 @@ test("quota response that incidentally mentions bearer token is NOT misclassifie
 
   assert.equal(result.ok, false);
   assert.equal(result.attempts[0].status, "quota_exhausted", "quota response with incidental bearer mention should be quota_exhausted not auth_expired");
+});
+
+test("basic auth combined phrasing classifies as auth_expired", () => {
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner: () => ({ exitCode: 1, stdout: "", stderr: "Missing bearer or basic authentication in header", latencyMs: 5, error: null }),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.attempts[0].status, "auth_expired");
+  assert.ok(!result.output.includes("Earliest reset"), "combined auth failure should not produce a quota reset ETA");
+});
+
+test("missing basic authentication classifies as auth_expired", () => {
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner: () => ({ exitCode: 1, stdout: "", stderr: "missing basic authentication", latencyMs: 5, error: null }),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.attempts[0].status, "auth_expired");
+});
+
+test("quota message mentioning bearer token not misclassified as auth_expired", () => {
+  const msg = "no requests remaining for this bearer token";
+  assert.equal(isAuthError(msg), false, "should NOT be auth error");
+  assert.equal(isQuotaError("rate_limit_error: " + msg), true, "rate_limit_error should still be quota");
+});
+
+test("quota message mentioning basic auth credentials not misclassified as auth_expired", () => {
+  const msg = "usage limit reached for basic auth credentials";
+  assert.equal(isAuthError(msg), false, "should NOT be auth error");
 });
