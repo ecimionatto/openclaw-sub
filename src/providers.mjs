@@ -284,7 +284,7 @@ export function probeProvider(providerId, opts = {}) {
   try {
     result = runner({ ...cmd, cwd: opts.workspace, timeoutMs, env: runnerEnv });
   } catch (err) {
-    return { providerId, status: "unavailable", checkedAt, detail: err.message, ...identityFields };
+    return { providerId, status: "unavailable", checkedAt, detail: redactSecrets(err.message), ...identityFields };
   }
 
   if (result.error && /timeout|ETIMEDOUT|ESRCH/i.test(result.error)) {
@@ -312,7 +312,7 @@ export function probeProvider(providerId, opts = {}) {
     return { providerId, status: "auth", checkedAt, exitCode: result.exitCode, detail: "authentication required", ...identityFields, command: selectedBinary };
   }
 
-  const rawDetail = redactSecrets((stderr || stdout).slice(0, 200));
+  const rawDetail = redactSecrets(stderr || stdout).slice(0, 200);
   return {
     providerId,
     status: "unavailable",

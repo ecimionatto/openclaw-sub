@@ -3262,3 +3262,108 @@ test("doctor text output: configured (unverified) instead of authenticated when 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("probeProvider: runner throw containing secret token is redacted in detail", () => {
+  const fakeToken = "sk-ant-api03-" + "A".repeat(40);
+  const mockRunner = () => { throw new Error(`authentication failed: ${fakeToken}`); };
+  const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "unavailable");
+  assert.ok(result.detail, "must have detail field");
+  assert.ok(!result.detail.includes(fakeToken), "thrown error must not leak raw token in detail");
+  assert.ok(result.detail.includes("[REDACTED]"), "thrown error detail must contain [REDACTED]");
+});
+
+test("probeProvider: boundary-straddling secret in stderr is redacted before truncation", () => {
+  // Token starts at position 180 (after a space at 179) and runs 50 chars to position 229.
+  // Old order .slice(0,200) first leaves only 20 chars of token — below the 40-char regex threshold — so it leaks.
+  // Correct order: redact on full string first, then truncate.
+  const prefix = "auth error: " + "x".repeat(167) + " "; // 180 chars; space ensures word boundary
+  const secret = "A".repeat(50);
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: prefix + secret,
+    latencyMs: 30,
+    error: null,
+  });
+  const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.ok(result.detail, "must have detail");
+  assert.ok(!result.detail.includes("A".repeat(20)), "straddling secret must be fully redacted before truncation");
+});
+
+test("probeProvider: extra args in opts.args reach the runner command", () => {
+  let capturedCmd;
+  const mockRunner = (opts) => {
+    capturedCmd = opts;
+    return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null };
+  };
+  probeProvider("claude", { commandRunner: mockRunner, args: ["--dangerously-skip-permissions"], timeoutMs: 5000 });
+  assert.ok(capturedCmd, "runner must have been called");
+  assert.ok(Array.isArray(capturedCmd.args), "args must be an array");
+  assert.ok(capturedCmd.args.includes("--dangerously-skip-permissions"), "extra args from opts.args must reach runner");
+});
+
+test("probeProvider: providerOptions model reaches the runner command", () => {
+  let capturedCmd;
+  const mockRunner = (opts) => {
+    capturedCmd = opts;
+    return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null };
+  };
+  probeProvider("claude", { commandRunner: mockRunner, providerOptions: { model: "prov-model-override" }, timeoutMs: 5000 });
+  assert.ok(capturedCmd, "runner must have been called");
+  assert.ok(capturedCmd.args.includes("prov-model-override"), "providerOptions model must reach runner args");
+});
+
+test("runDoctor: first chain entry model and args used for probe when provider appears twice", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-chain-dup-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({
+        chain: [
+          { provider: "claude", model: "claude-opus-4", args: ["--first-entry-flag"] },
+          { provider: "claude", model: "claude-haiku" },
+        ],
+      })
+    );
+    const capturedCalls = [];
+    const mockRunner = (opts) => {
+      capturedCalls.push(opts);
+      return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null };
+    };
+    runDoctor({ stateDir: tmpDir, homeDir: tmpDir, probe: true, commandRunner: mockRunner });
+    assert.ok(capturedCalls.length > 0, "runner must have been called at least once");
+    for (const call of capturedCalls) {
+      assert.ok(call.args.includes("claude-opus-4"), "all probe calls must use first chain entry model");
+      assert.ok(call.args.includes("--first-entry-flag"), "all probe calls must use first chain entry args");
+      assert.ok(!call.args.includes("claude-haiku"), "second chain entry model must not be used");
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI status --json: provider shows configured:true and no authenticated field (migration from authenticated)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-status-json-migration-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["ollama"] }));
+    const mockBinDir = path.join(tmpDir, "mockbin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "ollama"), "#!/bin/sh\necho 'ollama 0.9'\nexit 0\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "status", "--json"], {
+      env: { CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: `${mockBinDir}:/usr/bin:/bin` },
+      encoding: "utf8",
+    });
+    const json = JSON.parse(result.stdout);
+    const ollamaRow = json.providers?.find((p) => p.id === "ollama");
+    assert.ok(ollamaRow, "ollama must be in providers list");
+    assert.ok("configured" in ollamaRow, "provider row must have configured field");
+    assert.ok(!("authenticated" in ollamaRow), "provider row must NOT have authenticated field");
+    assert.equal(ollamaRow.configured, true, "ollama configured must be true");
+    assert.equal(ollamaRow.status, "ready", "installed+configured ollama must have status ready");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
