@@ -147,6 +147,7 @@ export function loadState(stateDir = getDefaultStateDir()) {
       lastActiveProvider: raw.lastActiveProvider || null,
       updatedAt: raw.updatedAt || null,
       savings: raw.savings || { providers: {}, firstRecordedAt: null, lastRecordedAt: null },
+      quotaHealth: raw.quotaHealth || null,
     };
   } catch {
     return {
@@ -154,6 +155,7 @@ export function loadState(stateDir = getDefaultStateDir()) {
       lastActiveProvider: null,
       updatedAt: null,
       savings: { providers: {}, firstRecordedAt: null, lastRecordedAt: null },
+      quotaHealth: null,
     };
   }
 }
@@ -286,4 +288,60 @@ export function findActiveTimeWindow(windows = [], now = new Date()) {
     }
   }
   return null;
+}
+
+/**
+ * Records a quota health level transition in state, deduplicating same-level repeats.
+ * Returns { state, emitted } — emitted is true only when the level actually changed.
+ *
+ * @param {object} state
+ * @param {string} level  'ok'|'warning'|'critical'
+ * @param {string} reason
+ * @param {Date} [now]
+ * @returns {{ state: object, emitted: boolean }}
+ */
+export function recordQuotaHealthTransition(state, level, reason, now = new Date()) {
+  const qh = state.quotaHealth ?? { level: null, lastTransitionAt: null, notices: [] };
+  if (qh.level === level) {
+    return { state, emitted: false };
+  }
+  const notice = { level, reason, transitionedAt: now.toISOString(), read: false };
+  const updatedQh = {
+    level,
+    lastTransitionAt: now.toISOString(),
+    notices: [...(qh.notices ?? []), notice],
+  };
+  return { state: { ...state, quotaHealth: updatedQh }, emitted: true };
+}
+
+/**
+ * Returns unread quota health notices, optionally filtered to those after afterIso.
+ *
+ * @param {object} state
+ * @param {string|null} [afterIso]
+ * @returns {Array}
+ */
+export function getUnreadQuotaNotices(state, afterIso = null) {
+  const notices = state?.quotaHealth?.notices ?? [];
+  return notices.filter(
+    (n) => !n.read && (afterIso === null || n.transitionedAt > afterIso),
+  );
+}
+
+/**
+ * Returns state with all quota notices marked as read.
+ *
+ * @param {object} state
+ * @returns {object}
+ */
+export function markQuotaNoticesRead(state) {
+  const notices = state?.quotaHealth?.notices;
+  if (!notices?.length) return state;
+  return {
+    ...state,
+    quotaHealth: {
+      ...state.quotaHealth,
+      notices: notices.map((n) => ({ ...n, read: true })),
+    },
+  };
 }
