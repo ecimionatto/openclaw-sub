@@ -237,6 +237,21 @@ clawsub install-skill --workspace ~/clawbot/workspace
 - **Smart reset parsing** — parses `usage_limit_reached: resets 6:50pm` to an exact timestamp
   and skips that CLI in 0ms until it resets
 
+### Chain timeout budget
+
+| Setting | Default | Description |
+| :--- | :--- | :--- |
+| `perAttemptTimeoutMs` | `900000` (15 min) | Maximum ms to wait for a single provider attempt. If the CLI hangs, it is killed and the next provider is tried. |
+| `chainDeadlineMs` | *(none)* | Optional wall-clock budget for the entire fallback chain. Once elapsed, remaining providers are skipped. The per-attempt timeout is capped to the remaining budget. |
+
+Example `.clawsubrc`:
+```json
+{
+  "perAttemptTimeoutMs": 30000,
+  "chainDeadlineMs": 90000
+}
+```
+
 ---
 
 ## Versioning & Safe Upgrades
