@@ -213,9 +213,12 @@ function mapDestToAbsolute({ destPath, stateDir, workspace, homeDir }) {
   return null;
 }
 
-function checkDestForSymlinks(absPath) {
+function checkDestForSymlinks(absPath, root) {
+  // Stop at `root` (trusted caller-supplied dir) to avoid false positives from
+  // system-level symlinks like macOS /tmp -> /private/tmp.
+  const stopAt = path.resolve(root);
   let p = absPath;
-  while (p !== path.dirname(p)) {
+  while (p !== stopAt && p !== path.dirname(p)) {
     try {
       if (fs.lstatSync(p).isSymbolicLink()) {
         throw new Error(`Destination path contains a symlink: ${p}`);
@@ -322,7 +325,10 @@ export function restoreBackup({
       const srcPath = path.join(tmpDir, destPath);
       if (!fs.existsSync(srcPath)) continue;
 
-      checkDestForSymlinks(absPath);
+      const root = destPath.startsWith("workspace/") ? workspace
+        : destPath.startsWith("openclaw/") ? path.join(homeDir, ".openclaw")
+        : stateDir;
+      checkDestForSymlinks(absPath, root);
 
       let content = fs.readFileSync(srcPath);
       if (!manifest.includeSecrets && absPath.endsWith(".json") && fs.existsSync(absPath)) {
