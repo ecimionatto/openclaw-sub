@@ -63,8 +63,10 @@ export function routePrompt(prompt, opts = {}) {
   const runner = opts.runner || defaultCommandRunner;
   const checkBinary = opts.detectBinary || detectBinary;
   const heartbeat = isHeartbeatPrompt(prompt);
-  const perAttemptTimeoutMs = opts.perAttemptTimeoutMs ?? config.perAttemptTimeoutMs ?? 900_000;
-  const chainDeadlineMs = opts.chainDeadlineMs ?? config.chainDeadlineMs ?? null;
+  const rawPerAttempt = opts.perAttemptTimeoutMs ?? config.perAttemptTimeoutMs;
+  const perAttemptTimeoutMs = (Number.isInteger(rawPerAttempt) && rawPerAttempt > 0) ? rawPerAttempt : 900_000;
+  const rawChainDeadline = opts.chainDeadlineMs ?? config.chainDeadlineMs ?? null;
+  const chainDeadlineMs = (Number.isInteger(rawChainDeadline) && rawChainDeadline > 0) ? rawChainDeadline : null;
 
   // 1. Check quiet windows & quota-reservation windows for background heartbeats
   if (heartbeat) {
@@ -98,6 +100,7 @@ export function routePrompt(prompt, opts = {}) {
       })()
     : allEntries;
 
+  const routeStartMs = Date.now();
   const attempts = [];
   let successResult = null;
   let stateDirty = false;
@@ -150,10 +153,12 @@ export function routePrompt(prompt, opts = {}) {
 
     // 5. Build and execute the headless CLI command, forwarding entry.model and entry.args
     // Entry-level values take precedence over provider-level options
-    const elapsedMs = attempts.reduce((sum, a) => sum + (a.latencyMs || 0), 0);
+    const elapsedMs = Math.max(Date.now() - routeStartMs, attempts.reduce((sum, a) => sum + (a.latencyMs || 0), 0));
     const remaining = chainDeadlineMs !== null ? chainDeadlineMs - elapsedMs : null;
     if (remaining !== null && remaining <= 0) {
-      attempts.push({ provider: providerId, key: entryKey, status: "skipped_budget" });
+      for (const skipped of chain.slice(chain.indexOf(entry))) {
+        attempts.push({ provider: skipped.provider, key: skipped.key, status: "skipped_budget" });
+      }
       break;
     }
     const effectiveTimeoutMs = remaining !== null ? Math.min(perAttemptTimeoutMs, remaining) : perAttemptTimeoutMs;
@@ -178,7 +183,7 @@ export function routePrompt(prompt, opts = {}) {
     const effectiveFailover = entry.failover !== undefined ? entry.failover : topLevelFailover;
 
     // 6a-pre. Timed-out attempt — classify distinctly, no cooldown recorded
-    if (result.error && /ETIMEDOUT/i.test(result.error)) {
+    if (result.timedOut) {
       attempts.push({ provider: providerId, key: entryKey, status: "timed_out", latencyMs: result.latencyMs, timeoutMs: effectiveTimeoutMs });
       if (effectiveFailover === false) { stoppedByFailover = true; break; }
       continue;
@@ -388,15 +393,21 @@ export function routePrompt(prompt, opts = {}) {
   const chainLabel = chain.map((e) => e.key).join(" -> ");
 
   const otherCauses = attempts
-    .filter(a => a.status === "timed_out" || a.status === "exec_error" || a.status === "skipped_budget")
+    .filter(a => !["quota_exhausted", "auth_expired", "skipped_cooldown"].includes(a.status))
     .map(a => {
-      if (a.status === "timed_out") return `  ${a.key}: timed_out (${a.latencyMs}ms, limit ${a.timeoutMs}ms)`;
-      if (a.status === "skipped_budget") return `  ${a.key}: skipped (chain budget exceeded)`;
-      return `  ${a.key}: exec_error (exit ${a.exitCode ?? "?"})`;
+      switch (a.status) {
+        case "timed_out": return `  ${a.key}: timed_out (${a.latencyMs}ms, limit ${a.timeoutMs}ms)`;
+        case "skipped_budget": return `  ${a.key}: skipped (chain budget exceeded)`;
+        case "skipped_optional": return `  ${a.key}: skipped (not installed)`;
+        case "unknown_provider": return `  ${a.key}: unknown provider`;
+        default: return `  ${a.key}: exec_error (exit ${a.exitCode ?? "?"})`;
+      }
     }).join("\n");
 
+  const allFailedDueToAuth = attempts.length > 0 && attempts.every(a => a.status === "auth_expired");
+
   let resetMsg;
-  if (authExpiredKeys.length > 0 && quotaCooldowns.length === 0) {
+  if (allFailedDueToAuth && quotaCooldowns.length === 0) {
     resetMsg = `All configured subscription CLIs (${chainLabel}) have expired credentials:\n${authLines}`;
   } else if (earliest) {
     const authNote = authExpiredKeys.length > 0 ? `\nAuth expired:\n${authLines}` : "";

@@ -466,8 +466,8 @@ test("perAttemptTimeoutMs is forwarded to runner as timeoutMs", () => {
 test("ETIMEDOUT runner result is classified as timed_out, chain continues to healthy second entry", () => {
   let call = 0;
   const runner = () => {
-    if (call++ === 0) return { exitCode: 1, stdout: "", stderr: "", latencyMs: 100, error: "spawnSync claude ETIMEDOUT" };
-    return { exitCode: 0, stdout: "codex-ok", stderr: "", latencyMs: 5, error: null };
+    if (call++ === 0) return { exitCode: 1, stdout: "", stderr: "", latencyMs: 100, timedOut: true, error: null };
+    return { exitCode: 0, stdout: "codex-ok", stderr: "", latencyMs: 5, timedOut: false, error: null };
   };
 
   const result = routePrompt("hello", {
@@ -540,7 +540,7 @@ test("skipped_budget when no chain budget remains after first attempt", () => {
 });
 
 test("exhausted chain message includes per-entry causes for timed_out entries", () => {
-  const runner = () => ({ exitCode: 1, stdout: "", stderr: "", latencyMs: 10, error: "spawnSync claude ETIMEDOUT" });
+  const runner = () => ({ exitCode: 1, stdout: "", stderr: "", latencyMs: 10, timedOut: true, error: null });
 
   const result = routePrompt("hello", {
     config: baseConfig(["claude"]),
@@ -562,7 +562,7 @@ test("failover:false on ETIMEDOUT stops chain and sets stoppedByFailover", () =>
     ]),
     state: { providers: {} },
     batonStore: {},
-    runner: () => ({ exitCode: 1, stdout: "", stderr: "", latencyMs: 10, error: "spawnSync ETIMEDOUT" }),
+    runner: () => ({ exitCode: 1, stdout: "", stderr: "", latencyMs: 10, timedOut: true, error: null }),
     perAttemptTimeoutMs: 10,
   });
 
@@ -570,4 +570,71 @@ test("failover:false on ETIMEDOUT stops chain and sets stoppedByFailover", () =>
   assert.equal(result.stoppedByFailover, true);
   assert.equal(result.attempts.length, 1);
   assert.equal(result.attempts[0].status, "timed_out");
+});
+
+test("chain deadline: timed_out first entry forwards remaining budget to healthy second entry", () => {
+  const capturedTimeouts = [];
+  let call = 0;
+  const runner = (spec) => {
+    capturedTimeouts.push(spec.timeoutMs);
+    if (call++ === 0) return { exitCode: 1, stdout: "", stderr: "", latencyMs: 80, timedOut: true, error: null };
+    return { exitCode: 0, stdout: "codex-ok", stderr: "", latencyMs: 5, timedOut: false, error: null };
+  };
+
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude", "codex"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner,
+    perAttemptTimeoutMs: 1000,
+    chainDeadlineMs: 150,
+  });
+
+  assert.equal(result.ok, true, "should succeed via codex");
+  assert.equal(result.output, "codex-ok");
+  assert.equal(capturedTimeouts[0], 150, "first entry gets full 150ms remaining");
+  assert.equal(capturedTimeouts[1], 70, "second entry gets 150-80=70ms remaining");
+});
+
+test("chain deadline exhausted: all remaining entries recorded as skipped_budget", () => {
+  const runner = () => ({ exitCode: 1, stdout: "", stderr: "err", latencyMs: 200, timedOut: false, error: null });
+
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude", "codex", "agy"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner,
+    chainDeadlineMs: 100,
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.attempts[0].status, "exec_error", "first entry ran and failed");
+  assert.equal(result.attempts[1].status, "skipped_budget", "second entry skipped by budget");
+  assert.equal(result.attempts[2].status, "skipped_budget", "third entry also skipped by budget");
+  assert.equal(result.attempts.length, 3, "all three entries accounted for");
+});
+
+test("mixed failure output: reset ETA appears only for quota entry, not for timed_out entry", () => {
+  const quotaUntil = new Date(Date.now() + 90 * 60_000).toISOString();
+  const state = {
+    providers: {
+      claude: { status: "cooldown", cooldownUntil: quotaUntil, lastLimitAt: new Date().toISOString() },
+    },
+  };
+  const runner = () => ({ exitCode: 1, stdout: "", stderr: "", latencyMs: 10, timedOut: true, error: null });
+
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude", "codex"]),
+    state,
+    batonStore: {},
+    runner,
+    perAttemptTimeoutMs: 10,
+  });
+
+  assert.equal(result.ok, false);
+  assert.match(result.output, /timed_out/, "output includes timed_out for codex");
+  assert.match(result.output, /quota cooldown/, "output mentions quota cooldown for claude");
+  const codexLine = result.output.split("\n").find(l => l.trim().startsWith("codex:"));
+  assert.ok(codexLine, "output has a dedicated entry line for codex");
+  assert.ok(!codexLine.includes("reset") && !codexLine.includes("min."), "codex entry line has no reset ETA");
 });

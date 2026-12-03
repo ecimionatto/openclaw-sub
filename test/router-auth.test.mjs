@@ -244,9 +244,22 @@ test("router classifies missing bearer token as auth_expired, not quota_exhauste
     config: baseConfig(["claude"]),
     state: { providers: {} },
     batonStore: {},
-    runner: () => ({ exitCode: 1, stdout: "", stderr: "No bearer token provided (HTTP 401)", latencyMs: 5, error: null }),
+    runner: () => ({ exitCode: 1, stdout: "", stderr: "Error: bearer token is missing from the request", latencyMs: 5, error: null }),
   });
 
   assert.equal(result.ok, false);
   assert.equal(result.attempts[0].status, "auth_expired", "bearer token missing should be auth_expired not quota_exhausted");
+  assert.ok(!result.attempts[0].cooldownUntil || !result.output.includes("Earliest reset"), "auth failure should not produce a quota reset ETA");
+});
+
+test("quota response that incidentally mentions bearer token is NOT misclassified as auth_expired", () => {
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner: () => ({ exitCode: 1, stdout: "", stderr: "rate_limit_error: use bearer token for a paid plan", latencyMs: 5, error: null }),
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.attempts[0].status, "quota_exhausted", "quota response with incidental bearer mention should be quota_exhausted not auth_expired");
 });

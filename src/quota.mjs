@@ -25,8 +25,9 @@ export const AUTH_PATTERNS = [
   /RefreshTokenFailed/i,
   /authentication required/i,
   /auth_expired/i,
-  /\bbearer token\b/i,
-  /\bbasic auth(?:entication)?\b/i,
+  /\bbearer token\b[^.]*\b(?:missing|invalid|required|not (?:found|provided)|expired)\b/i,
+  /\b(?:missing|invalid|required|no)\b[^.]*\bbearer token\b/i,
+  /\bbasic auth(?:entication)?\b[^.]*(?:credentials?|failed|missing|invalid|required)/i,
   /\bHTTP\s*401\b/i,
   /\b401\s+Unauthorized\b/i,
 ];
