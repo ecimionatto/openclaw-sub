@@ -255,34 +255,40 @@ export function probeProvider(providerId, opts = {}) {
 
   let binInfo = detectBinary(provider.binary);
   if (!binInfo.installed && provider.altBinary) binInfo = detectBinary(provider.altBinary);
+
+  const effectiveHomeDir = opts.homeDir ?? os.homedir();
+  const identityFields = {
+    command: binInfo.installed ? binInfo.binary : provider.binary,
+    model: opts.model ?? null,
+    homeDir: effectiveHomeDir,
+    workspace: opts.workspace ?? null,
+  };
+
   if (!binInfo.installed && !isCustomRunner) {
-    return { providerId, status: "unavailable", checkedAt, detail: `${provider.binary} not found on PATH` };
+    return { providerId, status: "unavailable", checkedAt, detail: `${provider.binary} not found on PATH`, ...identityFields };
   }
 
-  const homeDir = opts.homeDir;
-  const selectedBinary = isCustomRunner
-    ? provider.altBinary || provider.binary
-    : binInfo.installed
-    ? binInfo.binary
-    : provider.altBinary || provider.binary;
+  const selectedBinary = binInfo.installed ? binInfo.binary : provider.binary;
 
   const cmd = provider.buildCommand("echo ok", {
+    binary: selectedBinary,
     model: opts.model,
     workspace: opts.workspace,
-    binary: selectedBinary,
+    ...(opts.providerOptions || {}),
+    extraArgs: opts.args,
   });
 
   const timeoutMs = opts.timeoutMs ?? 10_000;
-  const runnerEnv = homeDir ? { ...process.env, HOME: homeDir } : undefined;
+  const runnerEnv = opts.homeDir ? { ...process.env, HOME: opts.homeDir } : undefined;
   let result;
   try {
     result = runner({ ...cmd, cwd: opts.workspace, timeoutMs, env: runnerEnv });
   } catch (err) {
-    return { providerId, status: "unavailable", checkedAt, detail: err.message };
+    return { providerId, status: "unavailable", checkedAt, detail: err.message, ...identityFields };
   }
 
   if (result.error && /timeout|ETIMEDOUT|ESRCH/i.test(result.error)) {
-    return { providerId, status: "timeout", checkedAt, detail: "probe timed out" };
+    return { providerId, status: "timeout", checkedAt, detail: "probe timed out", ...identityFields };
   }
 
   if (result.exitCode === 0) {
@@ -291,35 +297,38 @@ export function probeProvider(providerId, opts = {}) {
       status: "success",
       checkedAt,
       exitCode: result.exitCode,
+      ...identityFields,
       command: selectedBinary,
-      model: opts.model ?? null,
-      homeDir: homeDir ?? null,
-      workspace: opts.workspace ?? null,
     };
   }
 
   const stdout = result.stdout ?? "";
   const stderr = result.stderr ?? "";
   const combined = `${stdout} ${stderr}`.toLowerCase();
-  if (/quota|rate.?limit|429|exceeded|over.?limit/.test(combined)) {
-    return { providerId, status: "quota", checkedAt, exitCode: result.exitCode, detail: "quota exceeded" };
+  if (/quota|rate.?limit|429|over.?limit/.test(combined)) {
+    return { providerId, status: "quota", checkedAt, exitCode: result.exitCode, detail: "quota exceeded", ...identityFields, command: selectedBinary };
   }
-  if (/auth|login|unauthorized|401|403|not logged|credential|sign.in/.test(combined)) {
-    return { providerId, status: "auth", checkedAt, exitCode: result.exitCode, detail: "authentication required" };
+  if (/auth(?!or\b)|login|unauthorized|401|403|not.?logged|credential|sign.in/.test(combined)) {
+    return { providerId, status: "auth", checkedAt, exitCode: result.exitCode, detail: "authentication required", ...identityFields, command: selectedBinary };
   }
 
-  const rawDetail = (stderr || stdout).slice(0, 200);
+  const rawDetail = redactSecrets((stderr || stdout).slice(0, 200));
   return {
     providerId,
     status: "unavailable",
     checkedAt,
     exitCode: result.exitCode,
     detail: rawDetail,
+    ...identityFields,
     command: selectedBinary,
-    model: opts.model ?? null,
-    homeDir: homeDir ?? null,
-    workspace: opts.workspace ?? null,
   };
+}
+
+function redactSecrets(text) {
+  return text
+    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/\b(?:sk|pk|api_key|token|key|secret)-[A-Za-z0-9_-]+/gi, "[REDACTED]")
+    .replace(/\b[A-Za-z0-9/+=]{40,}\b/g, "[REDACTED]");
 }
 
 /**

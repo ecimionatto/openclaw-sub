@@ -284,7 +284,7 @@ export function runDoctor(opts = {}) {
     for (const p of providers) {
       if (p.installed || opts.commandRunner) {
         const chainEntries = config.chainEntries || [];
-        const chainEntry = chainEntries.filter((e) => e.provider === p.id).at(-1);
+        const chainEntry = chainEntries.filter((e) => e.provider === p.id).at(0);
         p.probe = probeProvider(p.id, {
           homeDir: opts.homeDir,
           model: chainEntry?.model,
@@ -355,11 +355,14 @@ export function runDoctor(opts = {}) {
     openclawJson = { issues: [readErr], recommendations: [] };
   }
 
+  const userInfo = (() => { try { return os.userInfo(); } catch { return { username: null, uid: null }; } })();
   return {
     ok: issues.length === 0 && installedReady.length > 0,
     checkedAt,
-    homeDir: opts.homeDir ?? null,
+    homeDir: opts.homeDir ?? os.homedir(),
     workspace: config.workspace ?? null,
+    user: userInfo.username,
+    uid: userInfo.uid,
     openclaw: openclawBin,
     config,
     providers,

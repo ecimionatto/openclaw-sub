@@ -166,7 +166,7 @@ function cmdInit(flags) {
   const inspected = chainProviderIds.map((id) => inspectProvider(id));
   for (const p of inspected) {
     const binBadge = p.installed ? "✓" : "✗";
-    const authBadge = p.authenticated ? "logged in" : "needs login";
+    const authBadge = p.configured ? "configured" : "needs login";
     console.log(
       `  ${binBadge} ${p.id.padEnd(7)} (${p.name}) — ${
         p.installed ? `${p.version} · ${authBadge}` : `missing (install: ${p.installHint})`
@@ -174,7 +174,7 @@ function cmdInit(flags) {
     );
   }
 
-  const readyCount = inspected.filter((p) => p.installed && p.authenticated).length;
+  const readyCount = inspected.filter((p) => p.installed && p.configured).length;
   if (readyCount === 1 && !chainProviderIds.includes("agy") && !chainProviderIds.includes("ollama")) {
     console.log(
       "\n  💡 Tip: You have 1 paid subscription CLI configured. Add `agy` (Google Gemini/Antigravity free tier) or `ollama` via `--chain claude,agy` for automatic $0 failover when your 5-hour quota window hits."
@@ -402,12 +402,12 @@ function cmdStatus(flags) {
       subscription: info.subscription,
       version: info.version,
       installed: info.installed,
-      authenticated: info.authenticated,
+      configured: info.configured,
       status: pState.status === "auth_expired"
         ? "auth_expired"
         : cd.coolingDown
         ? `cooling_down (resets ${cd.until}, ~${cd.remainingMinutes}m)`
-        : info.installed && info.authenticated
+        : info.installed && info.configured
         ? "ready"
         : "not_ready",
       loginHint: pState.status === "auth_expired" ? (PROVIDERS[id]?.loginHint ?? null) : null,
@@ -577,8 +577,8 @@ function cmdTest(flags) {
     const id = chain[i];
     const token = i === 0 ? `${id.toUpperCase()}_DIRECT_OK` : `${id.toUpperCase()}_FALLBACK_OK`;
     const info = inspectProvider(id);
-    if (!info.installed || !info.authenticated) {
-      console.log(`  ⚠ [${id}] skipped (${!info.installed ? "not installed" : "not logged in"})`);
+    if (!info.installed || !info.configured) {
+      console.log(`  ⚠ [${id}] skipped (${!info.installed ? "not installed" : "not configured"})`);
       continue;
     }
     const res = routePrompt(`reply with exactly: ${token}`, {
