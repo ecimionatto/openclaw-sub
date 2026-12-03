@@ -310,3 +310,118 @@ export function isHeartbeatPrompt(prompt) {
     prompt.includes("If nothing needs attention, reply NO_REPLY")
   );
 }
+
+export const QUOTA_STALE_MS = 10 * 60_000;
+
+export const DEFAULT_QUOTA_CONFIG = {
+  warningPct: 80,
+  criticalPct: 90,
+};
+
+/**
+ * Normalizes a raw quota telemetry entry for a single provider/account.
+ * Returns a canonical form with unknown/stale flags and computed pct.
+ *
+ * @param {{ providerId?: string, source?: string, allowanceUsed?: number, allowanceTotal?: number, checkedAt?: string }} raw
+ * @param {Date} [now]
+ * @returns {{ providerId: string|null, source: string|null, allowanceUsed: number|null, allowanceTotal: number|null, pct: number|null, checkedAt: string|null, unknown: boolean, stale: boolean }}
+ */
+export function normalizeQuotaTelemetry(raw, now = new Date()) {
+  const { providerId, source, allowanceUsed, allowanceTotal, checkedAt } = raw || {};
+  const hasData =
+    typeof allowanceUsed === "number" &&
+    typeof allowanceTotal === "number" &&
+    allowanceTotal > 0;
+  const unknown = !hasData;
+  const checkedAtMs = checkedAt ? new Date(checkedAt).getTime() : null;
+  const stale =
+    !unknown &&
+    checkedAtMs !== null &&
+    !Number.isNaN(checkedAtMs) &&
+    now.getTime() - checkedAtMs > QUOTA_STALE_MS;
+  const pct = hasData ? Math.round((allowanceUsed / allowanceTotal) * 100) : null;
+  return {
+    providerId: providerId ?? null,
+    source: source ?? null,
+    allowanceUsed: hasData ? allowanceUsed : null,
+    allowanceTotal: hasData ? allowanceTotal : null,
+    pct,
+    checkedAt: checkedAt ?? null,
+    unknown,
+    stale,
+  };
+}
+
+function _buildQuotaPools(normalizedList) {
+  const sourceMap = new Map();
+  for (const entry of normalizedList) {
+    const key = entry.source != null ? `src:${entry.source}` : `solo:${entry.providerId}`;
+    if (!sourceMap.has(key)) {
+      sourceMap.set(key, { source: entry.source, entries: [] });
+    }
+    sourceMap.get(key).entries.push(entry);
+  }
+  const pools = [];
+  for (const [, pool] of sourceMap) {
+    const measuredEntries = pool.entries.filter((e) => !e.unknown && !e.stale);
+    if (measuredEntries.length === 0) {
+      pools.push({ source: pool.source, pct: null, unknown: true, stale: false, entries: pool.entries });
+    } else {
+      const maxPct = Math.max(...measuredEntries.map((e) => e.pct));
+      pools.push({ source: pool.source, pct: maxPct, unknown: false, stale: false, entries: pool.entries });
+    }
+  }
+  return pools;
+}
+
+/**
+ * Assesses overall quota health from a list of normalized telemetry entries.
+ * - Shared-account models (same non-null source) are treated as one pool.
+ * - Percentage thresholds apply only to pools with measured (non-unknown, non-stale) data.
+ * - Degraded redundancy (only one independent pool with healthy routes) triggers warning.
+ *
+ * @param {Array} telemetryList  Results of normalizeQuotaTelemetry()
+ * @param {{ warningPct?: number, criticalPct?: number }} [config]
+ * @returns {{ level: 'ok'|'warning'|'critical', reason: string, shouldDeferBackground: boolean, pools: Array }}
+ */
+export function assessQuotaHealth(telemetryList, config = {}) {
+  const warningPct = config.warningPct ?? DEFAULT_QUOTA_CONFIG.warningPct;
+  const criticalPct = config.criticalPct ?? DEFAULT_QUOTA_CONFIG.criticalPct;
+  const pools = _buildQuotaPools(telemetryList || []);
+
+  for (const pool of pools) {
+    if (pool.unknown || pool.pct === null) continue;
+    if (pool.pct >= criticalPct) {
+      return {
+        level: "critical",
+        reason: `quota pool '${pool.source ?? "unknown"}' at ${pool.pct}% (critical >= ${criticalPct}%)`,
+        shouldDeferBackground: true,
+        pools,
+      };
+    }
+  }
+  for (const pool of pools) {
+    if (pool.unknown || pool.pct === null) continue;
+    if (pool.pct >= warningPct) {
+      return {
+        level: "warning",
+        reason: `quota pool '${pool.source ?? "unknown"}' at ${pool.pct}% (warning >= ${warningPct}%)`,
+        shouldDeferBackground: true,
+        pools,
+      };
+    }
+  }
+
+  // Degraded redundancy: fewer than 2 independent pools have known-healthy routes
+  const knownHealthyPools = pools.filter((p) => !p.unknown && p.pct !== null && p.pct < warningPct);
+  if (pools.length > 0 && knownHealthyPools.length <= 1) {
+    return {
+      level: "warning",
+      reason: "degraded redundancy: only one verified independent route remains",
+      shouldDeferBackground: true,
+      pools,
+    };
+  }
+
+  return { level: "ok", reason: "all quota pools healthy", shouldDeferBackground: false, pools };
+}
