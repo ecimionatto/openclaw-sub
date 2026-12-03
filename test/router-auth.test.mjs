@@ -297,3 +297,23 @@ test("quota message mentioning basic auth credentials not misclassified as auth_
   const msg = "usage limit reached for basic auth credentials";
   assert.equal(isAuthError(msg), false, "should NOT be auth error");
 });
+
+test("router classifies HTTP 401 with overlapping quota wording as auth_expired, no reset ETA", () => {
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner: () => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: "HTTP 401 Unauthorized: usage_limit_reached - your bearer token is missing or invalid",
+      latencyMs: 5,
+      error: null,
+    }),
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.attempts[0].status, "auth_expired", "HTTP 401 with quota wording should be auth_expired not quota_exhausted");
+  assert.ok(!result.output.includes("Earliest reset"), "auth failure should not produce a quota reset ETA");
+  assert.ok(!result.output.includes("quota cooldown"), "auth failure should not describe quota cooldown");
+});
