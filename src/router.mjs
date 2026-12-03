@@ -63,6 +63,7 @@ export function routePrompt(prompt, opts = {}) {
   const sessionKey = opts.sessionKey || "main";
   const runner = opts.runner || defaultCommandRunner;
   const checkBinary = opts.detectBinary || detectBinary;
+  const role = opts.role || null;
   const heartbeat = isHeartbeatPrompt(prompt);
   const rawPerAttempt = opts.perAttemptTimeoutMs ?? config.perAttemptTimeoutMs;
   if (rawPerAttempt != null && !(Number.isInteger(rawPerAttempt) && rawPerAttempt > 0)) {
@@ -99,7 +100,11 @@ export function routePrompt(prompt, opts = {}) {
     }
   }
 
-  const allEntries = resolveChainEntries(config);
+  const roleConfig = role && config.roles && Object.hasOwn(config.roles, role) ? config.roles[role] : null;
+  const roleLevelFailover = roleConfig?.failover !== undefined ? roleConfig.failover : topLevelFailover;
+  const allEntries = roleConfig
+    ? (roleConfig.chainEntries || resolveChainEntries(roleConfig))
+    : resolveChainEntries(config);
   const chain = opts.onlyProvider
     ? (() => {
         const match = allEntries.find(e => e.provider === opts.onlyProvider || e.key === opts.onlyProvider);
@@ -171,7 +176,10 @@ export function routePrompt(prompt, opts = {}) {
     const effectiveTimeoutMs = remaining !== null ? Math.min(perAttemptTimeoutMs, remaining) : perAttemptTimeoutMs;
 
     const provOpts = config.providerOptions?.[providerId] || {};
-    const cmdSpec = provider.buildCommand(baton.prompt, {
+    const effectivePrompt = roleConfig?.systemPrompt
+      ? `${roleConfig.systemPrompt}\n\n${baton.prompt}`
+      : baton.prompt;
+    const cmdSpec = provider.buildCommand(effectivePrompt, {
       workspace: config.workspace,
       ...provOpts,
       ...(entry.model !== undefined ? { model: entry.model } : {}),
@@ -186,8 +194,8 @@ export function routePrompt(prompt, opts = {}) {
 
     const combinedOutput = [result.stdout, result.stderr, result.error].filter(Boolean).join("\n");
 
-    // Effective failover: entry-level overrides top-level config.failover
-    const effectiveFailover = entry.failover !== undefined ? entry.failover : topLevelFailover;
+    // Effective failover: entry-level overrides role-level, role-level overrides top-level config.failover
+    const effectiveFailover = entry.failover !== undefined ? entry.failover : roleLevelFailover;
 
     // 6a-pre. Timed-out attempt — classify distinctly, no cooldown recorded
     if (result.timedOut) {
@@ -312,14 +320,16 @@ export function routePrompt(prompt, opts = {}) {
         prompt,
         response: result.stdout,
         now,
+        role,
       });
       batonDirty = true;
     }
 
     recordTurnSavings(state, providerId, {
-      promptChars: baton.prompt.length,
+      promptChars: effectivePrompt.length,
       responseChars: (result.stdout || "").length,
       now,
+      role,
     });
 
     attempts.push({

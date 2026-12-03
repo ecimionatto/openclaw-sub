@@ -85,6 +85,24 @@ export function normalizeChain(config) {
   return { ...config, chain: entries, failover };
 }
 
+export function normalizeRoles(rolesRaw) {
+  if (!rolesRaw || typeof rolesRaw !== "object" || Array.isArray(rolesRaw)) {
+    throw new Error("roles must be an object");
+  }
+  const result = Object.create(null);
+  for (const [name, raw] of Object.entries(rolesRaw)) {
+    if (!raw || typeof raw !== "object") throw new Error(`role "${name}" must be an object`);
+    const normalized = normalizeChain({ chain: raw.chain || [], failover: raw.failover });
+    result[name] = {
+      chainEntries: normalized.chain,
+      chain: normalized.chain.map((e) => e.provider),
+      ...(raw.failover !== undefined ? { failover: normalized.failover } : {}),
+      ...(raw.systemPrompt !== undefined ? { systemPrompt: raw.systemPrompt } : {}),
+    };
+  }
+  return result;
+}
+
 export const DEFAULT_CONFIG = {
   chain: ["claude", "codex", "agy"],
   workspace: process.cwd(),
@@ -123,12 +141,16 @@ export function loadConfig(stateDir = getDefaultStateDir()) {
   }
   const merged = { ...DEFAULT_CONFIG, ...raw };
   const validated = normalizeChain(merged);
-  return {
+  const base = {
     ...merged,
     chain: validated.chain.map((e) => e.provider),
     chainEntries: validated.chain,
     failover: validated.failover,
   };
+  if (merged.roles) {
+    base.roles = normalizeRoles(merged.roles);
+  }
+  return base;
 }
 
 export function saveConfig(config, stateDir = getDefaultStateDir()) {
@@ -164,7 +186,7 @@ export function loadState(stateDir = getDefaultStateDir()) {
  * @param {string} providerId
  * @param {{ promptChars: number, responseChars: number, now?: Date }} opts
  */
-export function recordTurnSavings(state, providerId, { promptChars, responseChars, now = new Date() } = {}) {
+export function recordTurnSavings(state, providerId, { promptChars, responseChars, role, now = new Date() } = {}) {
   if (!state.savings) {
     state.savings = { providers: {}, firstRecordedAt: null, lastRecordedAt: null };
   }
@@ -178,6 +200,19 @@ export function recordTurnSavings(state, providerId, { promptChars, responseChar
   p.turnCount += 1;
   p.promptChars += promptChars || 0;
   p.responseChars += responseChars || 0;
+  if (role) {
+    if (!s.byRole) s.byRole = Object.create(null);
+    if (!Object.hasOwn(s.byRole, role)) {
+      Object.defineProperty(s.byRole, role, {
+        value: { turnCount: 0, promptChars: 0, responseChars: 0 },
+        writable: true, enumerable: true, configurable: true,
+      });
+    }
+    const r = s.byRole[role];
+    r.turnCount += 1;
+    r.promptChars += promptChars || 0;
+    r.responseChars += responseChars || 0;
+  }
 }
 
 export function saveState(state, stateDir = getDefaultStateDir()) {
