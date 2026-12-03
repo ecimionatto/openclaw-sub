@@ -7,6 +7,8 @@ import { CLAWSUB_VERSION } from "./versions.mjs";
 const SECRET_KEY_RE = /token|secret|key|password|credential|auth|api_key/i;
 const SECRET_URL_RE = /([?&](?:token|key|secret|password|api_key|auth)=)[^&\s"']*/gi;
 const SECRET_URL_USERINFO_RE = /(https?:\/\/)[^@\s"']*:[^@\s"']*@/gi;
+const SECRET_URL_USERNAME_RE = /(https?:\/\/)[^:@\s"']+@/gi;
+const SECRET_BEARER_RE = /(Bearer\s+)\S+/gi;
 
 function escapeRegex(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -21,18 +23,18 @@ function mapStrings(obj, fn) {
 
 export function sanitizePaths(obj, homedir, workspace) {
   if (!workspace || workspace.length <= 1) {
-    const homeRe = new RegExp("(?<!\\S)" + escapeRegex(homedir) + "(?=/|$|\\s)", "g");
+    const homeRe = new RegExp("(?<![^\\s=\"\\'])" + escapeRegex(homedir) + "(?=/|$|\\s)", "g");
     return mapStrings(obj, v => v.replace(homeRe, "$HOME"));
   }
-  const wsRe = new RegExp("(?<!\\S)" + escapeRegex(workspace) + "(?=/|$|\\s)", "g");
-  const homeRe = new RegExp("(?<!\\S)" + escapeRegex(homedir) + "(?=/|$|\\s)", "g");
+  const wsRe = new RegExp("(?<![^\\s=\"\\'])" + escapeRegex(workspace) + "(?=/|$|\\s)", "g");
+  const homeRe = new RegExp("(?<![^\\s=\"\\'])" + escapeRegex(homedir) + "(?=/|$|\\s)", "g");
   return mapStrings(obj, v => v.replace(wsRe, "$WORKSPACE").replace(homeRe, "$HOME"));
 }
 
 export function restorePaths(obj, homedir, workspace) {
   return mapStrings(obj, v =>
-    v.replace(/\$WORKSPACE(?=\/|$|\s)|\$HOME(?=\/|$|\s)/g, m =>
-      m.startsWith("$WORKSPACE") ? workspace : homedir
+    v.replace(/(?<![^\s="'])(\$WORKSPACE|\$HOME)(?=\/|$|\s)/g, (_, m) =>
+      m === "$WORKSPACE" ? workspace : homedir
     )
   );
 }
@@ -41,7 +43,12 @@ export function redactSecrets(obj) {
   if (typeof obj === "string") {
     return obj
       .replace(SECRET_URL_USERINFO_RE, (_, scheme) => scheme + "REDACTED@")
-      .replace(SECRET_URL_RE, (_, prefix) => prefix + "REDACTED");
+      .replace(SECRET_URL_USERNAME_RE, (_, scheme) => scheme + "REDACTED@")
+      .replace(SECRET_URL_RE, (_, prefix) => prefix + "REDACTED")
+      .replace(SECRET_BEARER_RE, (_, prefix) => prefix + "REDACTED")
+      .replace(/^(--?[\w-]+=)\S+/, (match, flagPrefix) =>
+        SECRET_KEY_RE.test(flagPrefix.slice(0, -1)) ? flagPrefix + "REDACTED" : match
+      );
   }
   if (typeof obj !== "object" || obj === null) return obj;
   if (Array.isArray(obj)) {
@@ -118,12 +125,15 @@ export function exportProfile({ stateDir, includePersona = false, homedir, works
 }
 
 function validateChainEntry(entry, i) {
-  if (typeof entry === "string") return;
+  if (typeof entry === "string") {
+    if (entry.trim() === "") throw new Error(`Profile chain[${i}] string must be non-empty and non-whitespace`);
+    return;
+  }
   if (typeof entry !== "object" || entry === null) {
     throw new Error(`Profile chain[${i}] must be a string or object`);
   }
-  if (typeof entry.provider !== "string" || entry.provider === "") {
-    throw new Error(`Profile chain[${i}].provider must be a non-empty string`);
+  if (typeof entry.provider !== "string" || entry.provider.trim() === "") {
+    throw new Error(`Profile chain[${i}].provider must be a non-empty non-whitespace string`);
   }
   if ("model" in entry && (typeof entry.model !== "string" || entry.model === "")) {
     throw new Error(`Profile chain[${i}].model must be a non-empty string or absent`);
@@ -211,6 +221,9 @@ function validateProfile(profile) {
       if (typeof p !== "object" || p === null || Array.isArray(p)) {
         throw new Error(`Profile plugins[${i}] must be an object`);
       }
+      if ("id" in p && (typeof p.id !== "string" || p.id.trim() === "")) {
+        throw new Error(`Profile plugins[${i}].id must be a non-empty non-whitespace string`);
+      }
     });
   }
   if (profile.skills !== undefined) {
@@ -218,6 +231,9 @@ function validateProfile(profile) {
     profile.skills.forEach((s, i) => {
       if (typeof s !== "object" || s === null || Array.isArray(s)) {
         throw new Error(`Profile skills[${i}] must be an object`);
+      }
+      if ("id" in s && (typeof s.id !== "string" || s.id.trim() === "")) {
+        throw new Error(`Profile skills[${i}].id must be a non-empty non-whitespace string`);
       }
     });
   }
@@ -277,10 +293,16 @@ export function importProfile({ profilePath, stateDir, dryRun = false, homedir, 
   };
 
   if (restored.plugins !== undefined) {
-    merged.plugins = mergeListsById(existingConfig.plugins || [], restored.plugins);
+    const sidecarPlugins = readJsonOrUndef(path.join(resolvedStateDir, "plugins.json"));
+    const basePlugins = Array.isArray(sidecarPlugins) ? sidecarPlugins
+      : Array.isArray(existingConfig.plugins) ? existingConfig.plugins : [];
+    merged.plugins = mergeListsById(basePlugins, restored.plugins);
   }
   if (restored.skills !== undefined) {
-    merged.skills = mergeListsById(existingConfig.skills || [], restored.skills);
+    const sidecarSkills = readJsonOrUndef(path.join(resolvedStateDir, "skills.json"));
+    const baseSkills = Array.isArray(sidecarSkills) ? sidecarSkills
+      : Array.isArray(existingConfig.skills) ? existingConfig.skills : [];
+    merged.skills = mergeListsById(baseSkills, restored.skills);
   }
 
   if (dryRun) {
@@ -300,10 +322,16 @@ export function importProfile({ profilePath, stateDir, dryRun = false, homedir, 
   const stages = [];
 
   function stageWrite(filePath, content) {
-    const tmpPath = `${filePath}.tmp.${pid}.${stages.length}`;
+    const rnd = Math.random().toString(36).slice(2, 10);
+    const tmpPath = `${filePath}.tmp.${pid}.${stages.length}.${rnd}`;
     let mode = 0o600;
     try { mode = fs.statSync(filePath).mode & 0o777; } catch {}
-    fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+    try {
+      fs.writeFileSync(tmpPath, content, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    } catch (err) {
+      for (const { tmpPath: p } of stages) try { fs.unlinkSync(p); } catch {}
+      throw new Error(`Failed to stage write to ${path.basename(filePath)}: ${err.message}`);
+    }
     stages.push({ tmpPath, filePath, mode });
   }
 

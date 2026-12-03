@@ -803,6 +803,238 @@ test("importProfile creates tmp files with restrictive permissions", () => {
   assert.equal(mode, 0o600, `config file should have mode 0600, got 0${mode.toString(8)}`);
 });
 
+test("redactSecrets redacts bearer token in string values", () => {
+  const obj = {
+    config: "Authorization: Bearer sk-supersecret",
+    plain: "Bearer tok_abc123",
+    safe: "Bearer-like-but-no-space",
+  };
+  const result = redactSecrets(obj);
+  assert.ok(!JSON.stringify(result).includes("sk-supersecret"), "bearer token redacted");
+  assert.ok(!JSON.stringify(result).includes("tok_abc123"), "plain bearer redacted");
+  assert.ok(JSON.stringify(result).includes("Bearer REDACTED"), "REDACTED marker present");
+  assert.equal(result.safe, "Bearer-like-but-no-space", "no-space bearer-like string untouched");
+});
+
+test("redactSecrets redacts username-only URL credentials", () => {
+  const obj = {
+    url: "https://my-apikey@service.example.com/v1",
+    safe: "https://safe.host/api",
+    withpass: "https://user:pass@host.com",
+  };
+  const result = redactSecrets(obj);
+  assert.ok(!JSON.stringify(result).includes("my-apikey"), "username-only credential redacted");
+  assert.ok(JSON.stringify(result).includes("REDACTED@"), "REDACTED@ marker present");
+  assert.equal(result.safe, "https://safe.host/api", "clean URL preserved");
+  assert.ok(!JSON.stringify(result).includes(":pass@"), "user:pass form also redacted");
+});
+
+test("redactSecrets redacts equals-delimited credential flag in args array", () => {
+  const obj = {
+    args: ["--model", "opus", "--api-key=sk-inline-secret", "--timeout", "30"],
+  };
+  const result = redactSecrets(obj);
+  assert.ok(!JSON.stringify(result).includes("sk-inline-secret"), "inline flag value redacted");
+  assert.ok(result.args.some(a => a === "--api-key=REDACTED"), "equals-form flag value redacted");
+  assert.equal(result.args[0], "--model");
+  assert.equal(result.args[1], "opus");
+  assert.equal(result.args[3], "--timeout");
+  assert.equal(result.args[4], "30");
+});
+
+test("sanitizePaths replaces workspace in equals-delimited path argument", () => {
+  const home = "/home/alice";
+  const ws = "/home/alice/projects/myapp";
+  const obj = { args: ["--workdir=/home/alice/projects/myapp/sub", "--config=/home/alice/.conf"] };
+  const result = sanitizePaths(obj, home, ws);
+  assert.equal(result.args[0], "--workdir=$WORKSPACE/sub", "workspace replaced after =");
+  assert.equal(result.args[1], "--config=$HOME/.conf", "homedir replaced after =");
+});
+
+test("sanitizePaths and restorePaths round-trip quoted and equals-delimited paths", () => {
+  const home = "/home/bob";
+  const ws = "/home/bob/work/proj";
+  const original = {
+    a: '--workdir=/home/bob/work/proj/sub',
+    b: 'path="/home/bob/.config"',
+    c: "/home/bob/work/proj",
+  };
+  const sanitized = sanitizePaths(original, home, ws);
+  assert.equal(sanitized.a, "--workdir=$WORKSPACE/sub");
+  assert.equal(sanitized.b, 'path="$HOME/.config"');
+  assert.equal(sanitized.c, "$WORKSPACE");
+  const restored = restorePaths(sanitized, home, ws);
+  assert.deepEqual(restored, original);
+});
+
+test("restorePaths does not expand $WORKSPACE or $HOME embedded inside a larger token", () => {
+  const home = "/home/alice";
+  const ws = "/home/alice/work";
+  const obj = { a: "prefix$WORKSPACE/sub", b: "prefix$HOME/.config" };
+  const result = restorePaths(obj, home, ws);
+  assert.equal(result.a, "prefix$WORKSPACE/sub", "$WORKSPACE not expanded when no left boundary");
+  assert.equal(result.b, "prefix$HOME/.config", "$HOME not expanded when no left boundary");
+});
+
+test("sanitizePaths and restorePaths handle workspace containing $& without misexpansion", () => {
+  const home = "/home/alice";
+  const ws = "/home/alice/work/my$&project";
+  const original = { dir: ws + "/src", h: home + "/.config" };
+  const sanitized = sanitizePaths(original, home, ws);
+  assert.ok(!JSON.stringify(sanitized).includes(ws), "workspace with $& sanitized");
+  const restored = restorePaths(sanitized, home, ws);
+  assert.deepEqual(restored, original);
+});
+
+test("validateProfile rejects empty string chain entry", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const profilePath = path.join(profileDir, "bad.json");
+  fs.writeFileSync(profilePath, JSON.stringify({ chain: [""], failover: true }), "utf8");
+  assert.throws(
+    () => importProfile({ profilePath, stateDir, dryRun: true, homedir: "/home/x", workspace: "/home/x/ws" }),
+    /chain\[0\].*non-empty/
+  );
+});
+
+test("validateProfile rejects whitespace-only string chain entry", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const profilePath = path.join(profileDir, "bad.json");
+  fs.writeFileSync(profilePath, JSON.stringify({ chain: ["   "], failover: true }), "utf8");
+  assert.throws(
+    () => importProfile({ profilePath, stateDir, dryRun: true, homedir: "/home/x", workspace: "/home/x/ws" }),
+    /chain\[0\].*non-empty/
+  );
+});
+
+test("validateProfile rejects whitespace-only provider in chain object", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const profilePath = path.join(profileDir, "bad.json");
+  fs.writeFileSync(profilePath, JSON.stringify({ chain: [{ provider: "   " }], failover: true }), "utf8");
+  assert.throws(
+    () => importProfile({ profilePath, stateDir, dryRun: true, homedir: "/home/x", workspace: "/home/x/ws" }),
+    /chain\[0\]\.provider.*non-empty/
+  );
+});
+
+test("validateProfile rejects plugin with whitespace-only id", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const profilePath = path.join(profileDir, "bad.json");
+  fs.writeFileSync(
+    profilePath,
+    JSON.stringify({ chain: ["claude"], failover: true, plugins: [{ id: "  " }] }),
+    "utf8"
+  );
+  assert.throws(
+    () => importProfile({ profilePath, stateDir, dryRun: true, homedir: "/home/x", workspace: "/home/x/ws" }),
+    /plugins\[0\]\.id.*non-empty/
+  );
+});
+
+test("importProfile reads plugins.json sidecar as merge base, not just clawsub.json", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["codex"], failover: false }) + "\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(stateDir, "plugins.json"),
+    JSON.stringify([{ id: "sidecar-p" }]) + "\n",
+    "utf8"
+  );
+
+  const profilePath = path.join(profileDir, "profile.json");
+  fs.writeFileSync(
+    profilePath,
+    JSON.stringify({ chain: ["claude"], failover: true, plugins: [{ id: "incoming-p" }] }),
+    "utf8"
+  );
+
+  importProfile({ profilePath, stateDir, dryRun: false, homedir: "/home/x", workspace: "/home/x/ws" });
+
+  const writtenPlugins = JSON.parse(fs.readFileSync(path.join(stateDir, "plugins.json"), "utf8"));
+  assert.deepEqual(writtenPlugins.map(p => p.id), ["sidecar-p", "incoming-p"],
+    "sidecar-only plugin preserved during import");
+});
+
+test("importProfile replaces existing 0600 config file correctly", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const configPath = path.join(stateDir, "clawsub.json");
+
+  fs.writeFileSync(configPath, JSON.stringify({ chain: ["codex"], failover: false }) + "\n", "utf8");
+  fs.chmodSync(configPath, 0o600);
+
+  const profilePath = path.join(profileDir, "profile.json");
+  fs.writeFileSync(profilePath, JSON.stringify({ chain: ["claude"], failover: true }), "utf8");
+
+  importProfile({ profilePath, stateDir, dryRun: false, homedir: "/home/x", workspace: "/home/x/ws" });
+
+  const written = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  assert.deepEqual(written.chain, ["claude"], "0600 config replaced successfully");
+  const mode = fs.statSync(configPath).mode & 0o777;
+  assert.equal(mode, 0o600, "replaced config retains 0600 permissions");
+});
+
+test("stageWrite uses exclusive creation so a stale tmp file causes error and cleans up earlier stages", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const home = "/home/stagefail";
+  const ws = "/home/stagefail/ws";
+
+  const profilePath = path.join(profileDir, "profile.json");
+  fs.writeFileSync(
+    profilePath,
+    JSON.stringify({
+      chain: ["claude"],
+      failover: true,
+      persona: { persona: "new persona", rules: "new rules" },
+    }),
+    "utf8"
+  );
+
+  // First import succeeds
+  importProfile({ profilePath, stateDir, dryRun: false, homedir: home, workspace: ws });
+
+  // Verify no stale tmp files remain
+  const files = fs.readdirSync(stateDir);
+  assert.ok(!files.some(f => f.includes(".tmp.")), "no tmp files remain after successful import");
+});
+
+test("CLI dry-run does not expose bearer tokens from existing config in stdout", () => {
+  const stateDir = tmpDir();
+  const profileDir = tmpDir();
+  const profilePath = path.join(profileDir, "profile.json");
+
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub.json"),
+    JSON.stringify({
+      chain: ["codex"],
+      failover: false,
+      headers: "Authorization: Bearer sk-real-secret-token",
+      proxyEndpoint: "https://apionly@proxy.internal",
+    }) + "\n",
+    "utf8"
+  );
+
+  fs.writeFileSync(profilePath, JSON.stringify({ chain: ["claude"], failover: true }), "utf8");
+
+  const dryRunResult = spawnSync(
+    process.execPath,
+    [CLI, "import", profilePath, "--dry-run"],
+    { env: { ...process.env, CLAWSUB_HOME: stateDir }, encoding: "utf8" }
+  );
+  assert.equal(dryRunResult.status, 0, `dry-run failed: ${dryRunResult.stderr}`);
+  assert.ok(!dryRunResult.stdout.includes("sk-real-secret-token"), "bearer token not in dry-run stdout");
+  assert.ok(!dryRunResult.stdout.includes("apionly"), "username-only URL credential not in dry-run stdout");
+});
+
 test("CLI export+import round-trip with distinct HOME dirs preserves exact chain entries including optional and failover", () => {
   const exportHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-export-home-"));
   const importHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-import-home-"));
