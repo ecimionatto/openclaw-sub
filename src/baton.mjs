@@ -62,7 +62,7 @@ function truncateText(text, maxChars = MAX_TEXT_CHARS) {
 }
 
 const SECRET_PATTERNS = [
-  /sk-[A-Za-z0-9]{20,}/g,
+  /sk-[A-Za-z0-9_-]{20,}/g,
   /ghp_[A-Za-z0-9]{36}/g,
   /github_pat_[A-Za-z0-9_]{82}/g,
   /AKIA[A-Z0-9]{16}/g,

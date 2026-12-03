@@ -31,7 +31,6 @@ import {
   saveState,
 } from "../src/index.mjs";
 import {
-  buildSessionHandoffHeader,
   recordCompletedTurn,
   recordMidTurnCreditExhaustion,
   redactSecrets,
@@ -2818,8 +2817,18 @@ test("claude:opus -> claude:sonnet intra-provider baton handoff uses entryKey no
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test("exec_error mid-turn handoff: non-quota crash triggers recordMidTurnCreditExhaustion and next provider receives baton", () => {
+test("exec_error mid-turn handoff: non-quota crash triggers recordMidTurnCreditExhaustion and next provider receives baton with worktree snapshot", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-exec-error-"));
+  // Initialize a real git repo with a modified/untracked file so captureWorktreeSnapshot returns data
+  spawnSync("git", ["init"], { cwd: tmpDir });
+  spawnSync("git", ["-C", tmpDir, "config", "user.email", "test@test.com"]);
+  spawnSync("git", ["-C", tmpDir, "config", "user.name", "Test"]);
+  fs.writeFileSync(path.join(tmpDir, "tracked.mjs"), "export const x = 1;\n");
+  spawnSync("git", ["add", "."], { cwd: tmpDir });
+  spawnSync("git", ["commit", "-m", "init"], { cwd: tmpDir });
+  // Now create an untracked file to appear in git status
+  fs.writeFileSync(path.join(tmpDir, "new-work.mjs"), "export const y = 2;\n");
+
   const now = new Date(2026, 10, 25, 16, 0);
   const config = {
     chain: ["claude", "codex"],
@@ -2866,7 +2875,44 @@ test("exec_error mid-turn handoff: non-quota crash triggers recordMidTurnCreditE
   assert.match(codexReceivedPrompt, /CLAWSUB SHARED SESSION BATON — HANDOFF TO CODEX/);
   assert.match(codexReceivedPrompt, /Mid-Turn Credit Exhaustion Handoff from claude/);
   assert.match(codexReceivedPrompt, /Partial: edited src\/foo\.mjs/);
+  // Worktree snapshot: untracked file should appear in handoff prompt
+  assert.match(codexReceivedPrompt, /new-work\.mjs/, "worktree untracked file must appear in handoff");
   assert.equal(batonStore.sessions?.main?.pendingMidTurnHandoff, null, "handoff cleared on success");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("exec_error mid-turn handoff: effectiveFailover=false stops failover without injecting handoff", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-exec-error-nofailover-"));
+  const now = new Date(2026, 10, 25, 16, 0);
+  const config = {
+    chain: [{ provider: "claude", failover: false }, "codex"],
+    workspace: tmpDir,
+    defaultCooldownMinutes: 60,
+    cooldownBufferMinutes: 5,
+    quietWindows: [],
+    quotaReservationWindows: [],
+  };
+  const state = { providers: {} };
+  const batonStore = { sessions: {} };
+
+  let codexCalled = false;
+  const res = routePrompt("Do something", {
+    stateDir: tmpDir,
+    config,
+    state,
+    batonStore,
+    now,
+    runner: ({ command }) => {
+      if (command === "claude") {
+        return { exitCode: 1, stdout: "", stderr: "crash", latencyMs: 50 };
+      }
+      codexCalled = true;
+      return { exitCode: 0, stdout: "done", stderr: "", latencyMs: 100 };
+    },
+  });
+
+  assert.equal(res.ok, false, "should not succeed when failover is disabled");
+  assert.equal(codexCalled, false, "codex must not be called when effectiveFailover=false");
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -2879,6 +2925,10 @@ test("redactSecrets scrubs sk-*, ghp_*, github_pat_*, AKIA*, and Bearer tokens",
   assert.equal(redactSecrets("no secrets here"), "no secrets here");
   assert.equal(redactSecrets(""), "");
   assert.equal(redactSecrets(null), null);
+  // Hyphenated sk-* keys (Anthropic sk-ant-*, OpenAI sk-proj-*, sk-svcacct-*)
+  assert.equal(redactSecrets("ANTHROPIC_API_KEY=sk-ant-api03-" + "x".repeat(40)), "ANTHROPIC_API_KEY=[REDACTED]");
+  assert.equal(redactSecrets("OPENAI_API_KEY=sk-proj-" + "y".repeat(40)), "OPENAI_API_KEY=[REDACTED]");
+  assert.equal(redactSecrets("key=sk-svcacct-" + "z".repeat(40)), "key=[REDACTED]");
 });
 
 test("redactSecrets is applied before storing prompt and response in baton turns", () => {
