@@ -3064,21 +3064,42 @@ test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
   assert.ok(ciYml.includes("check-pack:"), "ci.yml must have a check-pack job");
 });
 
-test("README Architecture Mermaid: both cooldown edges present and special-char labels quoted", () => {
+test("README Architecture Mermaid: GitHub-compatible full-diagram parse, both cooldown edges present, special-char labels quoted", () => {
   const readme = fs.readFileSync(
     new URL("../README.md", import.meta.url).pathname,
     "utf8"
   );
-  // Scope to the Architecture section only
-  const archMatch = readme.match(/## Architecture[\s\S]*?```mermaid\n([\s\S]*?)```/);
-  assert.ok(archMatch, "README must have an Architecture section containing a mermaid block");
+  // Scope to the Architecture section only — anchored at the heading and stops at the next ## heading
+  const archSection = readme.match(/## Architecture\b[\s\S]*?(?=\n## |\n# |$)/)?.[0] ?? '';
+  assert.ok(archSection, "README must have an Architecture section");
+  const archMatch = archSection.match(/```mermaid\n([\s\S]*?)```/);
+  assert.ok(archMatch, "Architecture section must contain a mermaid block");
   const block = archMatch[1];
 
-  // Validate block opens with a GitHub-compatible flowchart directive
+  // Validate block opens with a GitHub-compatible flowchart directive (line 1)
+  const diagramLines = block.trim().split('\n');
   assert.ok(
-    /^\s*(flowchart|graph)\s+/m.test(block),
-    "Architecture mermaid block must start with flowchart or graph directive"
+    /^\s*(flowchart|graph)\s+\w+/.test(diagramLines[0]),
+    `Architecture mermaid block must start with flowchart or graph directive, got: ${diagramLines[0]}`
   );
+
+  // Full-diagram structural parse: every non-empty content line must be an edge or node def
+  for (const rawLine of diagramLines.slice(1)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    assert.ok(
+      line.includes('-->') || /^[A-Za-z0-9_]+(\[|$)/.test(line),
+      `Architecture diagram contains unparseable line: "${line}"`
+    );
+  }
+
+  // Node labels must use quoted strings (GitHub mermaid requires ["..."] not [unquoted text])
+  for (const [fullMatch, labelContent] of block.matchAll(/[A-Za-z0-9_]+\[([^\]]+)\]/g)) {
+    assert.ok(
+      labelContent.startsWith('"') || labelContent.startsWith("'"),
+      `Node label must use quoted string for GitHub-compatible mermaid: ${fullMatch}`
+    );
+  }
 
   // Match both -->|label| and --> |label| spacing variants
   const edgeLabels = [...block.matchAll(/-->\s*\|([^|]+)\|/g)].map(m => m[1]);
