@@ -639,7 +639,16 @@ function cmdRestore(archivePath, flags) {
   }
   const stateDir = getDefaultStateDir();
   const config = (() => { try { return loadConfig(stateDir); } catch { return {}; } })();
-  const workspace = flags.workspace || config.workspace || process.cwd();
+  let workspace = flags.workspace || config.workspace;
+  if (!workspace) {
+    let mf;
+    try { mf = readBackupManifest({ archivePath }); } catch { mf = {}; }
+    workspace = mf.workspace;
+  }
+  if (!workspace) {
+    console.error("Cannot determine workspace: use --workspace <path> to specify the restore destination.");
+    process.exit(1);
+  }
   const dryRun = Boolean(flags["dry-run"]);
 
   if (dryRun) {
