@@ -147,6 +147,7 @@ export function loadState(stateDir = getDefaultStateDir()) {
       lastActiveProvider: raw.lastActiveProvider || null,
       updatedAt: raw.updatedAt || null,
       savings: raw.savings || { providers: {}, firstRecordedAt: null, lastRecordedAt: null },
+      quotaHealth: raw.quotaHealth || null,
     };
   } catch {
     return {
@@ -154,6 +155,7 @@ export function loadState(stateDir = getDefaultStateDir()) {
       lastActiveProvider: null,
       updatedAt: null,
       savings: { providers: {}, firstRecordedAt: null, lastRecordedAt: null },
+      quotaHealth: null,
     };
   }
 }

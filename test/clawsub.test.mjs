@@ -2755,7 +2755,7 @@ test("normalizeQuotaTelemetry: marks unknown when no allowance data provided", (
   assert.equal(result.unknown, true);
   assert.equal(result.pct, null);
   assert.equal(result.allowanceUsed, null);
-  assert.equal(result.stale, false);
+  assert.equal(result.stale, true);
 });
 
 test("normalizeQuotaTelemetry: computes pct and not unknown when measured data present", () => {
@@ -3029,4 +3029,234 @@ test("markQuotaNoticesRead: returns state unchanged when no notices", () => {
   const state = { providers: {} };
   const s2 = markQuotaNoticesRead(state);
   assert.equal(s2, state);
+});
+
+// ── CS-53: normalizeQuotaTelemetry validation ────────────────────────────────
+
+test("normalizeQuotaTelemetry: rejects non-finite allowanceUsed", () => {
+  const now = new Date();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: Infinity, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  assert.equal(t.unknown, true);
+  assert.equal(t.ratio, null);
+});
+
+test("normalizeQuotaTelemetry: rejects negative allowanceUsed", () => {
+  const now = new Date();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: -1, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  assert.equal(t.unknown, true);
+});
+
+test("normalizeQuotaTelemetry: rejects non-finite allowanceTotal", () => {
+  const now = new Date();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: 500, allowanceTotal: NaN, checkedAt: now.toISOString() });
+  assert.equal(t.unknown, true);
+});
+
+test("normalizeQuotaTelemetry: missing checkedAt marks stale", () => {
+  const t = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 300, allowanceTotal: 1000 });
+  assert.equal(t.unknown, false);
+  assert.equal(t.stale, true);
+});
+
+test("normalizeQuotaTelemetry: future checkedAt marks stale", () => {
+  const now = new Date("2026-12-01T10:00:00Z");
+  const future = new Date(now.getTime() + 60_000).toISOString();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: future }, now);
+  assert.equal(t.stale, true);
+});
+
+test("normalizeQuotaTelemetry: invalid checkedAt string marks stale", () => {
+  const t = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: "not-a-date" });
+  assert.equal(t.stale, true);
+});
+
+test("normalizeQuotaTelemetry: missing checkedAt on unknown entry also marks stale", () => {
+  const t = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a" });
+  assert.equal(t.unknown, true);
+  assert.equal(t.stale, true);
+});
+
+test("normalizeQuotaTelemetry: fresh checkedAt on unknown entry is not stale (verified reachable)", () => {
+  const now = new Date();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  assert.equal(t.unknown, true);
+  assert.equal(t.stale, false);
+});
+
+test("normalizeQuotaTelemetry: accountId is preserved in output", () => {
+  const now = new Date();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-123", allowanceUsed: 500, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  assert.equal(t.accountId, "acct-123");
+});
+
+test("normalizeQuotaTelemetry: ratio is unrounded (79.5 not rounded to 80)", () => {
+  const now = new Date();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: 795, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  assert.equal(t.ratio, 79.5);
+  assert.equal(t.pct, 80);
+});
+
+// ── CS-53: threshold boundary comparisons ────────────────────────────────────
+
+test("assessQuotaHealth: 79.5% used does NOT trigger warning (unrounded ratio < 80)", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 795, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "ok");
+});
+
+test("assessQuotaHealth: exactly 80% used triggers warning", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 800, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "warning");
+});
+
+test("assessQuotaHealth: 89.5% used does NOT trigger critical (unrounded ratio < 90)", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 895, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "warning");
+  assert.notEqual(result.level, "critical");
+});
+
+test("assessQuotaHealth: exactly 90% used triggers critical", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 900, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "critical");
+});
+
+// ── CS-53: pool stale status and independent route counting ──────────────────
+
+test("assessQuotaHealth: pool with only stale measurements reports stale=true", () => {
+  const now = new Date("2026-12-01T10:00:00Z");
+  const staleCheckedAt = new Date(now.getTime() - QUOTA_STALE_MS - 1000).toISOString();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 500, allowanceTotal: 1000, checkedAt: staleCheckedAt }, now);
+  const result = assessQuotaHealth([t]);
+  const pool = result.pools[0];
+  assert.equal(pool.stale, true);
+  assert.equal(pool.unknown, false);
+});
+
+test("assessQuotaHealth: zero verified independent routes triggers degraded warning", () => {
+  const now = new Date("2026-12-01T10:00:00Z");
+  const staleAt = new Date(now.getTime() - QUOTA_STALE_MS - 1000).toISOString();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 500, allowanceTotal: 1000, checkedAt: staleAt }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: staleAt }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "warning");
+  assert.ok(result.reason.includes("0"));
+});
+
+test("assessQuotaHealth: one verified independent route triggers degraded warning", () => {
+  const now = new Date("2026-12-01T10:00:00Z");
+  const staleAt = new Date(now.getTime() - QUOTA_STALE_MS - 1000).toISOString();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: staleAt }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "warning");
+  assert.ok(result.reason.toLowerCase().includes("redundancy"));
+  assert.ok(result.reason.includes("1"));
+});
+
+test("assessQuotaHealth: two verified independent routes is healthy (not degraded)", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "ok");
+});
+
+test("assessQuotaHealth: verified route with no pct (unknown) counts as verified for redundancy", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "ok");
+});
+
+test("assessQuotaHealth: recovery — stale pool becomes fresh, redundancy restored", () => {
+  const now = new Date("2026-12-01T10:00:00Z");
+  const staleAt = new Date(now.getTime() - QUOTA_STALE_MS - 1000).toISOString();
+  const t1_stale = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: staleAt }, now);
+  const t1_fresh = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const degraded = assessQuotaHealth([t1_stale, t2]);
+  assert.equal(degraded.level, "warning");
+  const recovered = assessQuotaHealth([t1_fresh, t2]);
+  assert.equal(recovered.level, "ok");
+});
+
+// ── CS-53: account identity and pool membership ──────────────────────────────
+
+test("assessQuotaHealth: shared accountId groups entries as one pool", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude:sonnet", accountId: "acct-pro", allowanceUsed: 850, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "claude:opus", accountId: "acct-pro", allowanceUsed: 820, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t3 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-oai", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2, t3]);
+  assert.equal(result.pools.length, 2);
+  assert.equal(result.level, "warning");
+});
+
+test("assessQuotaHealth: distinct accountIds are independent pools", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.pools.length, 2);
+  assert.equal(result.level, "ok");
+});
+
+test("assessQuotaHealth: same source different accountId stays in separate pools", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude:sonnet", source: "anthropic", accountId: "acct-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "claude:opus", source: "anthropic", accountId: "acct-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.pools.length, 2);
+  assert.equal(result.level, "ok");
+});
+
+// ── CS-53: saveState/loadState round trip for quotaHealth ────────────────────
+
+test("recordQuotaHealthTransition: warning and recovery notices survive saveState/loadState round trip", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-test-"));
+  try {
+    const s0 = loadState(tmpDir);
+    const { state: s1 } = recordQuotaHealthTransition(s0, "warning", "pool at 85%");
+    saveState(s1, tmpDir);
+    const s1r = loadState(tmpDir);
+    assert.equal(s1r.quotaHealth.level, "warning");
+    assert.equal(s1r.quotaHealth.notices.length, 1);
+    const { state: s2 } = recordQuotaHealthTransition(s1r, "ok", "all quota pools healthy");
+    saveState(s2, tmpDir);
+    const s2r = loadState(tmpDir);
+    assert.equal(s2r.quotaHealth.level, "ok");
+    assert.equal(s2r.quotaHealth.notices.length, 2);
+    const { emitted } = recordQuotaHealthTransition(s2r, "ok", "still ok");
+    assert.equal(emitted, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("recordQuotaHealthTransition: critical notice survives reload; replaying same level emits no duplicate", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-test-"));
+  try {
+    const s0 = loadState(tmpDir);
+    const { state: s1 } = recordQuotaHealthTransition(s0, "critical", "pool at 95%");
+    saveState(s1, tmpDir);
+    const s1r = loadState(tmpDir);
+    assert.equal(s1r.quotaHealth.level, "critical");
+    assert.equal(s1r.quotaHealth.notices.length, 1);
+    const { emitted } = recordQuotaHealthTransition(s1r, "critical", "pool at 96%");
+    assert.equal(emitted, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
 });

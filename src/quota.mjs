@@ -320,31 +320,36 @@ export const DEFAULT_QUOTA_CONFIG = {
 
 /**
  * Normalizes a raw quota telemetry entry for a single provider/account.
- * Returns a canonical form with unknown/stale flags and computed pct.
+ * Returns a canonical form with unknown/stale flags and computed pct/ratio.
  *
- * @param {{ providerId?: string, source?: string, allowanceUsed?: number, allowanceTotal?: number, checkedAt?: string }} raw
+ * @param {{ providerId?: string, source?: string, accountId?: string, allowanceUsed?: number, allowanceTotal?: number, checkedAt?: string }} raw
  * @param {Date} [now]
- * @returns {{ providerId: string|null, source: string|null, allowanceUsed: number|null, allowanceTotal: number|null, pct: number|null, checkedAt: string|null, unknown: boolean, stale: boolean }}
+ * @returns {{ providerId: string|null, source: string|null, accountId: string|null, allowanceUsed: number|null, allowanceTotal: number|null, ratio: number|null, pct: number|null, checkedAt: string|null, unknown: boolean, stale: boolean }}
  */
 export function normalizeQuotaTelemetry(raw, now = new Date()) {
-  const { providerId, source, allowanceUsed, allowanceTotal, checkedAt } = raw || {};
+  const { providerId, source, accountId, allowanceUsed, allowanceTotal, checkedAt } = raw || {};
   const hasData =
-    typeof allowanceUsed === "number" &&
-    typeof allowanceTotal === "number" &&
+    Number.isFinite(allowanceUsed) &&
+    allowanceUsed >= 0 &&
+    Number.isFinite(allowanceTotal) &&
     allowanceTotal > 0;
   const unknown = !hasData;
   const checkedAtMs = checkedAt ? new Date(checkedAt).getTime() : null;
-  const stale =
-    !unknown &&
-    checkedAtMs !== null &&
-    !Number.isNaN(checkedAtMs) &&
+  const freshnessBad =
+    checkedAtMs === null ||
+    Number.isNaN(checkedAtMs) ||
+    checkedAtMs > now.getTime() ||
     now.getTime() - checkedAtMs > QUOTA_STALE_MS;
-  const pct = hasData ? Math.round((allowanceUsed / allowanceTotal) * 100) : null;
+  const stale = freshnessBad;
+  const ratio = hasData ? (allowanceUsed / allowanceTotal) * 100 : null;
+  const pct = ratio !== null ? Math.round(ratio) : null;
   return {
     providerId: providerId ?? null,
     source: source ?? null,
+    accountId: accountId ?? null,
     allowanceUsed: hasData ? allowanceUsed : null,
     allowanceTotal: hasData ? allowanceTotal : null,
+    ratio,
     pct,
     checkedAt: checkedAt ?? null,
     unknown,
@@ -355,20 +360,27 @@ export function normalizeQuotaTelemetry(raw, now = new Date()) {
 function _buildQuotaPools(normalizedList) {
   const sourceMap = new Map();
   for (const entry of normalizedList) {
-    const key = entry.source != null ? `src:${entry.source}` : `solo:${entry.providerId}`;
+    const key =
+      entry.accountId != null ? `acct:${entry.accountId}` :
+      entry.source != null ? `src:${entry.source}` :
+      `solo:${entry.providerId}`;
     if (!sourceMap.has(key)) {
-      sourceMap.set(key, { source: entry.source, entries: [] });
+      sourceMap.set(key, { source: entry.source, accountId: entry.accountId, entries: [] });
     }
     sourceMap.get(key).entries.push(entry);
   }
   const pools = [];
   for (const [, pool] of sourceMap) {
     const measuredEntries = pool.entries.filter((e) => !e.unknown && !e.stale);
-    if (measuredEntries.length === 0) {
-      pools.push({ source: pool.source, pct: null, unknown: true, stale: false, entries: pool.entries });
+    const staleEntries = pool.entries.filter((e) => !e.unknown && e.stale);
+    if (measuredEntries.length > 0) {
+      const maxRatio = Math.max(...measuredEntries.map((e) => e.ratio));
+      pools.push({ source: pool.source, accountId: pool.accountId, ratio: maxRatio, pct: Math.round(maxRatio), unknown: false, stale: false, entries: pool.entries });
+    } else if (staleEntries.length > 0) {
+      pools.push({ source: pool.source, accountId: pool.accountId, ratio: null, pct: null, unknown: false, stale: true, entries: pool.entries });
     } else {
-      const maxPct = Math.max(...measuredEntries.map((e) => e.pct));
-      pools.push({ source: pool.source, pct: maxPct, unknown: false, stale: false, entries: pool.entries });
+      const allStale = pool.entries.every((e) => e.stale);
+      pools.push({ source: pool.source, accountId: pool.accountId, ratio: null, pct: null, unknown: true, stale: allStale, entries: pool.entries });
     }
   }
   return pools;
@@ -390,34 +402,38 @@ export function assessQuotaHealth(telemetryList, config = {}) {
   const pools = _buildQuotaPools(telemetryList || []);
 
   for (const pool of pools) {
-    if (pool.unknown || pool.pct === null) continue;
-    if (pool.pct >= criticalPct) {
+    if (pool.unknown || pool.stale || pool.ratio === null) continue;
+    if (pool.ratio >= criticalPct) {
       return {
         level: "critical",
-        reason: `quota pool '${pool.source ?? "unknown"}' at ${pool.pct}% (critical >= ${criticalPct}%)`,
+        reason: `quota pool '${pool.source ?? pool.accountId ?? "unknown"}' at ${pool.pct}% (critical >= ${criticalPct}%)`,
         shouldDeferBackground: true,
         pools,
       };
     }
   }
   for (const pool of pools) {
-    if (pool.unknown || pool.pct === null) continue;
-    if (pool.pct >= warningPct) {
+    if (pool.unknown || pool.stale || pool.ratio === null) continue;
+    if (pool.ratio >= warningPct) {
       return {
         level: "warning",
-        reason: `quota pool '${pool.source ?? "unknown"}' at ${pool.pct}% (warning >= ${warningPct}%)`,
+        reason: `quota pool '${pool.source ?? pool.accountId ?? "unknown"}' at ${pool.pct}% (warning >= ${warningPct}%)`,
         shouldDeferBackground: true,
         pools,
       };
     }
   }
 
-  // Degraded redundancy: fewer than 2 independent pools have known-healthy routes
-  const knownHealthyPools = pools.filter((p) => !p.unknown && p.pct !== null && p.pct < warningPct);
-  if (pools.length > 0 && knownHealthyPools.length <= 1) {
+  // Degraded redundancy: fewer than 2 independent pools are verified (fresh, non-stale)
+  const verifiedPools = pools.filter((p) => !p.stale);
+  const knownHealthyPools = verifiedPools.filter((p) => !p.unknown && p.ratio !== null && p.ratio < warningPct);
+  const verifiedCount = verifiedPools.length;
+  if (pools.length > 0 && verifiedCount < 2) {
+    const n = knownHealthyPools.length;
+    const routeWord = n === 1 ? "route" : "routes";
     return {
       level: "warning",
-      reason: "degraded redundancy: only one verified independent route remains",
+      reason: `degraded redundancy: ${n} verified independent ${routeWord} remain${n === 1 ? "s" : ""}`,
       shouldDeferBackground: true,
       pools,
     };
