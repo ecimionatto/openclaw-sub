@@ -31,7 +31,7 @@ import { evalMetrics } from "../src/eval/metrics.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
-import { exportProfile, importProfile } from "../src/export.mjs";
+import { exportProfile, importProfile, redactSecrets } from "../src/export.mjs";
 
 function printHelp() {
   console.log(`🦞 clawsub (openclaw-sub v${CLAWSUB_VERSION})
@@ -873,8 +873,8 @@ function main() {
     }
     if (dryRun) {
       console.log("🦞 clawsub import (dry-run)\n");
-      console.log("Merged config (would write):");
-      console.log(JSON.stringify(result.merged, null, 2));
+      console.log("Merged config (would write, credentials redacted):");
+      console.log(JSON.stringify(redactSecrets(result.merged), null, 2));
     } else {
       console.log("✓ Config imported successfully");
       if (result.backup) console.log(`  Backup saved to: ${result.backup}`);
