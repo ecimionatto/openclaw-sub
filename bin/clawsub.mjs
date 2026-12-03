@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import os from "node:os";
 import {
   getSessionBaton,
   loadBatonStore,
@@ -31,6 +32,7 @@ import { evalMetrics } from "../src/eval/metrics.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
+import { exportProfile, importProfile, redactSecrets, sanitizePaths } from "../src/export.mjs";
 
 function printHelp() {
   console.log(`🦞 clawsub (openclaw-sub v${CLAWSUB_VERSION})
@@ -52,6 +54,8 @@ Usage:
   clawsub run [--session <key>] <prompt>
   clawsub exec <provider> [--session <key>] [--] <prompt>
   clawsub test [--chain claude,codex,agy]
+  clawsub export [--output <profile.json>] [--include-persona]
+  clawsub import <profile.json> [--dry-run]
   clawsub uninstall [--dry-run]
   clawsub reset [provider]
   clawsub help
@@ -836,6 +840,52 @@ function main() {
     console.error(`Unknown eval subcommand: ${evalSubcmd}`);
     console.error("Available: metrics, replay");
     process.exit(1);
+  }
+
+  if (subcmd === "export") {
+    const stateDir = getDefaultStateDir();
+    const profile = exportProfile({
+      stateDir,
+      includePersona: Boolean(flags["include-persona"]),
+    });
+    const json = JSON.stringify(profile, null, 2) + "\n";
+    if (flags.output) {
+      fs.writeFileSync(flags.output, json, "utf8");
+      console.log(`✓ Exported profile to ${flags.output}`);
+    } else {
+      process.stdout.write(json);
+    }
+    return;
+  }
+
+  if (subcmd === "import") {
+    const profilePath = positional[1];
+    if (!profilePath) {
+      console.error("Usage: clawsub import <profile.json> [--dry-run]");
+      process.exit(1);
+    }
+    const dryRun = Boolean(flags["dry-run"]);
+    let result;
+    try {
+      result = importProfile({ profilePath, dryRun });
+    } catch (err) {
+      console.error(`Error: ${err.message}`);
+      process.exit(1);
+    }
+    if (dryRun) {
+      console.log("🦞 clawsub import (dry-run)\n");
+      console.log("Merged config (would write, credentials redacted):");
+      const safeConfig = sanitizePaths(
+        redactSecrets(result.merged),
+        os.homedir(),
+        result.merged.workspace || process.cwd()
+      );
+      console.log(JSON.stringify(safeConfig, null, 2));
+    } else {
+      console.log("✓ Config imported successfully");
+      if (result.backup) console.log(`  Backup saved to: ${result.backup}`);
+    }
+    return;
   }
 
   if (subcmd === "baton") {
