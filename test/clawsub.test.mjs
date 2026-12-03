@@ -2970,3 +2970,43 @@ test("redactSecrets is applied before storing partialOutput in mid-turn handoff"
   assert.match(handoff.prompt, /\[REDACTED\]/);
   assert.match(handoff.partialOutput, /\[REDACTED\]/);
 });
+
+test("bin/clawsub.mjs has #!/usr/bin/env node shebang", () => {
+  const binPath = new URL("../bin/clawsub.mjs", import.meta.url).pathname;
+  const first = fs.readFileSync(binPath, "utf8").slice(0, 30);
+  assert.ok(first.startsWith("#!/usr/bin/env node"), "bin/clawsub.mjs must start with #!/usr/bin/env node shebang");
+});
+
+test("bin/clawsub.mjs has executable bit set in git (mode 100755)", () => {
+  const root = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
+  const result = spawnSync("git", ["ls-files", "--stage", "bin/clawsub.mjs"], {
+    encoding: "utf8",
+    cwd: root,
+  });
+  assert.ok(result.stdout.startsWith("100755"), "bin/clawsub.mjs git mode must be 100755 (executable)");
+});
+
+test("check-pack.sh exists and is executable", () => {
+  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  assert.ok(fs.existsSync(scriptPath), "scripts/check-pack.sh must exist");
+  const stat = fs.statSync(scriptPath);
+  assert.ok(stat.mode & 0o111, "scripts/check-pack.sh must be executable");
+});
+
+test("check-pack.sh exits 0 with current package (no bin/field warnings)", () => {
+  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  const root = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
+  const result = spawnSync("bash", [scriptPath], { encoding: "utf8", cwd: root });
+  assert.equal(result.status, 0, `check-pack.sh must exit 0. stderr: ${result.stderr}\nstdout: ${result.stdout}`);
+  assert.ok(!result.stdout.includes("was invalid and removed"), "must not report bin removed warning");
+  assert.ok(!result.stdout.includes("auto-corrected"), "must not report auto-corrected warning");
+});
+
+test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
+  const ciYml = fs.readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url).pathname,
+    "utf8"
+  );
+  assert.ok(ciYml.includes("scripts/check-pack.sh"), "ci.yml must reference scripts/check-pack.sh");
+  assert.ok(ciYml.includes("check-pack:"), "ci.yml must have a check-pack job");
+});
