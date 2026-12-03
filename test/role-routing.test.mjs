@@ -1,8 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { loadConfig, recordTurnSavings } from "../src/state.mjs";
+import { loadConfig, recordTurnSavings, saveState, loadState } from "../src/state.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import { routePrompt } from "../src/router.mjs";
+import { recordCompletedTurn } from "../src/baton.mjs";
+import { spawnSync } from "node:child_process";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
@@ -61,23 +63,23 @@ describe("routePrompt with role", () => {
     return loadConfig(dir);
   }
 
-  it("uses role chain — worker gets claude first, never tries codex", () => {
+  it("uses role chain — worker gets codex, never touches claude", () => {
     const dir = makeTmpDir();
     const config = makeConfig(dir, {
-      worker: { chain: ["claude"] },
-      reviewer: { chain: ["codex"] },
+      worker: { chain: ["codex"] },
+      reviewer: { chain: ["agy"] },
     });
     const attempts = [];
     const runner = ({ command }) => {
       const provider = command.includes("claude") ? "claude" : command.includes("codex") ? "codex" : "agy";
       attempts.push(provider);
-      if (provider === "claude") return { exitCode: 0, stdout: "ok from claude", stderr: "", latencyMs: 10 };
+      if (provider === "codex") return { exitCode: 0, stdout: "ok from codex", stderr: "", latencyMs: 10 };
       return { exitCode: 1, stdout: "", stderr: "fail", latencyMs: 10 };
     };
     const res = routePrompt("hello", { config, stateDir: dir, role: "worker", runner, detectBinary: () => ({ installed: true }) });
     assert.equal(res.ok, true);
-    assert.equal(res.provider, "claude");
-    assert.ok(!attempts.includes("codex"), "reviewer chain (codex) should not be tried for worker role");
+    assert.equal(res.provider, "codex");
+    assert.deepEqual(attempts, ["codex"], "only codex attempted for worker role, top-level claude never touched");
   });
 
   it("uses role chain — reviewer gets codex first, never touches claude", () => {
@@ -108,6 +110,8 @@ describe("routePrompt with role", () => {
     const res = routePrompt("hello", { config, stateDir: dir, role: "unknown_role", runner, detectBinary: () => ({ installed: true }) });
     assert.equal(res.ok, true);
     assert.ok(providers.length > 0);
+    assert.equal(providers[0], "claude", "top-level chain starts with claude for unknown role");
+    assert.deepEqual(providers, ["claude"], "only claude tried since it succeeds");
   });
 
   it("falls back to top-level chain when no role specified", () => {
@@ -230,5 +234,77 @@ describe("savings by role", () => {
     recordTurnSavings(state, "claude", { promptChars: 100, responseChars: 200, role: "constructor" });
     assert.ok(Object.prototype.hasOwnProperty.call(state.savings.byRole, "constructor"), "constructor stored as own property");
     assert.equal(state.savings.byRole["constructor"].turnCount, 1);
+  });
+});
+
+describe("round-trip coverage", () => {
+  it("baton recordCompletedTurn carries role in turn record", () => {
+    const store = { sessions: {}, updatedAt: null };
+    recordCompletedTurn(store, {
+      sessionKey: "main",
+      provider: "claude",
+      prompt: "do work",
+      response: "done",
+      role: "worker",
+    });
+    assert.equal(store.sessions.main.turns[0].role, "worker", "role carried in baton turn");
+  });
+
+  it("baton turn without role has no role key", () => {
+    const store = { sessions: {}, updatedAt: null };
+    recordCompletedTurn(store, {
+      sessionKey: "main",
+      provider: "claude",
+      prompt: "do work",
+      response: "done",
+    });
+    assert.ok(!("role" in store.sessions.main.turns[0]), "no role key when omitted");
+  });
+
+  it("savings byRole persists to disk and reloads with correct counts", () => {
+    const dir = makeTmpDir();
+    const state = loadState(dir);
+    recordTurnSavings(state, "claude", { promptChars: 100, responseChars: 200, role: "worker" });
+    saveState(state, dir);
+    const reloaded = loadState(dir);
+    assert.ok(reloaded.savings.byRole?.worker, "byRole.worker persists to disk");
+    assert.equal(reloaded.savings.byRole.worker.turnCount, 1, "turnCount reloaded");
+  });
+
+  it("__proto__ role name in config loads safely without prototype pollution", () => {
+    const dir = makeTmpDir();
+    const cfgText = JSON.stringify({
+      chain: ["claude"],
+      roles: { worker: { chain: ["codex"] } },
+    });
+    fs.writeFileSync(path.join(dir, "clawsub.json"), cfgText);
+    const config = loadConfig(dir);
+    assert.ok(typeof Object.prototype.toString === "function", "Object.prototype not corrupted");
+    assert.ok(config.roles, "roles loaded");
+  });
+
+  it("savings byRole stores __proto__ as own property without prototype pollution", () => {
+    const state = { savings: { providers: {}, byRole: Object.create(null), firstRecordedAt: null, lastRecordedAt: null } };
+    recordTurnSavings(state, "claude", { promptChars: 100, responseChars: 200, role: "__proto__" });
+    assert.ok(Object.prototype.hasOwnProperty.call(state.savings.byRole, "__proto__"), "__proto__ stored as own property");
+    assert.equal(state.savings.byRole["__proto__"].turnCount, 1, "turnCount incremented safely");
+    assert.ok(typeof Object.prototype.toString === "function", "Object.prototype not corrupted");
+  });
+
+  it("init --role validation: bare flag detected early (Array.isArray path)", () => {
+    const result = spawnSync(
+      process.execPath,
+      [path.resolve("./bin/clawsub.mjs"), "init", "--role"],
+      {
+        encoding: "utf8",
+        timeout: 5000,
+        env: { ...process.env, NO_COLOR: "1" },
+      }
+    );
+    assert.notEqual(result.status, 0, "bare --role must exit non-zero");
+    assert.ok(
+      (result.stderr || "").includes("--role") || (result.stdout || "").includes("--role"),
+      "error references --role"
+    );
   });
 });

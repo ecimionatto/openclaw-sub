@@ -104,6 +104,18 @@ function readStdinIfPiped() {
 }
 
 function cmdInit(flags) {
+  if (flags.role === true) {
+    console.error("--role must be in format name=chain (e.g. --role worker=claude,codex), got no value");
+    process.exit(1);
+  }
+  if (Array.isArray(flags.role)) {
+    for (const r of flags.role) {
+      if (typeof r !== "string") {
+        console.error("--role must be in format name=chain (e.g. --role worker=claude,codex), got no value");
+        process.exit(1);
+      }
+    }
+  }
   const stateDir = getDefaultStateDir();
   let existing;
   try {
@@ -183,15 +195,11 @@ function cmdInit(flags) {
 
   console.log("\n[3/5] Writing Subscription-Saver Config, Cooldown Shims & Version Snapshot...");
   const { chainEntries: _ce, roles: _roles, ...existingClean } = existing;
-  if (flags.role === true) {
-    console.error("--role must be in format name=chain (e.g. --role worker=claude,codex), got no value");
-    process.exit(1);
-  }
   const roleFlags = flags.role
-    ? (Array.isArray(flags.role) ? flags.role.filter((r) => typeof r === "string") : (typeof flags.role === "string" ? [flags.role] : []))
+    ? (Array.isArray(flags.role) ? flags.role : [flags.role])
     : [];
   for (const rf of roleFlags) {
-    if (typeof rf !== "string" || !rf.includes("=")) {
+    if (!rf.includes("=")) {
       console.error(`--role must be in format name=chain (e.g. --role worker=claude,codex), got: ${JSON.stringify(rf)}`);
       process.exit(1);
     }
@@ -220,9 +228,20 @@ function cmdInit(flags) {
     }
     initRoles[roleName] = { chain: roleChainRaw };
   }
-  const rolesForSave = initRoles && Object.keys(Object.assign({}, initRoles)).length > 0
-    ? Object.assign({}, initRoles)
-    : undefined;
+  let rolesForSave;
+  if (initRoles !== null && Object.entries(initRoles).length > 0) {
+    const safe = Object.create(null);
+    for (const [k, v] of Object.entries(initRoles)) {
+      safe[k] = {
+        chain: v.chainEntries
+          ? v.chainEntries.map(e => e.model ? `${e.provider}:${e.model}` : e.provider)
+          : (v.chain || []),
+        ...(v.failover !== undefined ? { failover: v.failover } : {}),
+        ...(v.systemPrompt !== undefined ? { systemPrompt: v.systemPrompt } : {}),
+      };
+    }
+    rolesForSave = safe;
+  }
   const saved = saveConfig(
     {
       ...existingClean,
@@ -915,8 +934,12 @@ function main() {
       console.error("clawsub run --role may only be specified once");
       process.exit(1);
     }
+    if (typeof flags.role === "string" && !flags.role.trim()) {
+      console.error("clawsub run --role requires a non-empty, non-whitespace value");
+      process.exit(1);
+    }
     const sessionKey = typeof flags.session === "string" ? flags.session : "main";
-    const role = typeof flags.role === "string" ? flags.role : undefined;
+    const role = typeof flags.role === "string" ? flags.role.trim() : undefined;
     const res = routePrompt(prompt, { sessionKey, role });
     if (res.authExpiredHints?.length) {
       for (const h of res.authExpiredHints) {

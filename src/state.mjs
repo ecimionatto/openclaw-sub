@@ -96,7 +96,7 @@ export function normalizeRoles(rolesRaw) {
     result[name] = {
       chainEntries: normalized.chain,
       chain: normalized.chain.map((e) => e.provider),
-      failover: normalized.failover,
+      ...(raw.failover !== undefined ? { failover: normalized.failover } : {}),
       ...(raw.systemPrompt !== undefined ? { systemPrompt: raw.systemPrompt } : {}),
     };
   }
@@ -201,8 +201,13 @@ export function recordTurnSavings(state, providerId, { promptChars, responseChar
   p.promptChars += promptChars || 0;
   p.responseChars += responseChars || 0;
   if (role) {
-    if (!s.byRole) s.byRole = {};
-    if (!Object.hasOwn(s.byRole, role)) s.byRole[role] = { turnCount: 0, promptChars: 0, responseChars: 0 };
+    if (!s.byRole) s.byRole = Object.create(null);
+    if (!Object.hasOwn(s.byRole, role)) {
+      Object.defineProperty(s.byRole, role, {
+        value: { turnCount: 0, promptChars: 0, responseChars: 0 },
+        writable: true, enumerable: true, configurable: true,
+      });
+    }
     const r = s.byRole[role];
     r.turnCount += 1;
     r.promptChars += promptChars || 0;
