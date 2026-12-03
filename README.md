@@ -92,6 +92,20 @@ flowchart TD
 
 ---
 
+## Demo
+
+**30-second recording: Claude Pro hits its 5-hour limit → Codex continues mid-task with full baton context.**
+
+> To record the demo locally (uses stub CLIs, no real provider calls):
+> ```bash
+> bash scripts/demo/record.sh
+> ```
+> Requires [asciinema](https://asciinema.org). The cast is saved to `docs/demo/cs-33-failover.cast`.
+> Install [agg](https://github.com/asciinema/agg) to also produce a `.gif`.
+> Play with: `asciinema play docs/demo/cs-33-failover.cast`
+
+---
+
 ## Install
 
 ### Option A: One-Line Ubuntu 22.04 / 24.04 Bootstrapper
