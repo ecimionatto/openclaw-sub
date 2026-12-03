@@ -3172,12 +3172,12 @@ test("assessQuotaHealth: two verified independent routes is healthy (not degrade
   assert.equal(result.level, "ok");
 });
 
-test("assessQuotaHealth: verified route with no pct (unknown) counts as verified for redundancy", () => {
+test("assessQuotaHealth: fresh route with unknown quota does NOT count as verified for redundancy", () => {
   const now = new Date();
   const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", checkedAt: now.toISOString() }, now);
   const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
   const result = assessQuotaHealth([t1, t2]);
-  assert.equal(result.level, "ok");
+  assert.equal(result.level, "warning");
 });
 
 test("assessQuotaHealth: recovery — stale pool becomes fresh, redundancy restored", () => {
@@ -3233,13 +3233,19 @@ test("recordQuotaHealthTransition: warning and recovery notices survive saveStat
     const s1r = loadState(tmpDir);
     assert.equal(s1r.quotaHealth.level, "warning");
     assert.equal(s1r.quotaHealth.notices.length, 1);
+    const { emitted: warningReplay } = recordQuotaHealthTransition(s1r, "warning", "pool at 85%");
+    assert.equal(warningReplay, false);
+    assert.equal(s1r.quotaHealth.notices.length, 1);
     const { state: s2 } = recordQuotaHealthTransition(s1r, "ok", "all quota pools healthy");
     saveState(s2, tmpDir);
     const s2r = loadState(tmpDir);
     assert.equal(s2r.quotaHealth.level, "ok");
     assert.equal(s2r.quotaHealth.notices.length, 2);
-    const { emitted } = recordQuotaHealthTransition(s2r, "ok", "still ok");
+    assert.equal(s2r.quotaHealth.notices[0].level, "warning");
+    assert.equal(s2r.quotaHealth.notices[1].level, "ok");
+    const { state: s3, emitted } = recordQuotaHealthTransition(s2r, "ok", "still ok");
     assert.equal(emitted, false);
+    assert.equal(s3.quotaHealth.notices.length, 2);
   } finally {
     fs.rmSync(tmpDir, { recursive: true });
   }
@@ -3259,4 +3265,76 @@ test("recordQuotaHealthTransition: critical notice survives reload; replaying sa
   } finally {
     fs.rmSync(tmpDir, { recursive: true });
   }
+});
+
+// ── CS-53: verified count consistency (issue #422) ───────────────────────────
+
+test("assessQuotaHealth: zero verified pools (all unknown quota) — degraded warning", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", checkedAt: now.toISOString() }, now);
+  assert.equal(t1.unknown, true);
+  assert.equal(t2.unknown, true);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /0 verified independent routes remain/);
+});
+
+test("assessQuotaHealth: one verified known pool, one unknown — degraded warning", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /1 verified independent route remains/);
+});
+
+test("assessQuotaHealth: two verified known pools with low usage — ok", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 200, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "ok");
+});
+
+test("assessQuotaHealth: recovery driven by readiness — unknown quota becomes known", () => {
+  const now = new Date();
+  const tUnknown = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 200, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const degraded = assessQuotaHealth([tUnknown, t2]);
+  assert.equal(degraded.level, "warning");
+  const tKnown = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 200, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const recovered = assessQuotaHealth([tKnown, t2]);
+  assert.equal(recovered.level, "ok");
+});
+
+// ── CS-53: pool identity — missing identities (issue #357) ───────────────────
+
+test("assessQuotaHealth: routes with no accountId and no source group into one pool", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.pools.length, 1);
+});
+
+test("assessQuotaHealth: same source same accountId grouped into one pool", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude:sonnet", source: "anthropic", accountId: "acct-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "claude:opus", source: "anthropic", accountId: "acct-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.pools.length, 1);
+});
+
+// ── CS-53: ratio overflow (issue #342) ───────────────────────────────────────
+
+test("normalizeQuotaTelemetry: ratio overflow is capped, unknown:false, serializes cleanly", () => {
+  const now = new Date();
+  const result = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: Number.MAX_VALUE, allowanceTotal: Number.MIN_VALUE, checkedAt: now.toISOString() }, now);
+  assert.equal(result.unknown, false);
+  assert.ok(Number.isFinite(result.ratio), "ratio must be finite");
+  assert.ok(Number.isFinite(result.pct), "pct must be finite");
+  const serialized = JSON.parse(JSON.stringify(result));
+  assert.notEqual(serialized.ratio, null);
+  assert.notEqual(serialized.pct, null);
 });

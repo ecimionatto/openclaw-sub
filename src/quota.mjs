@@ -341,7 +341,8 @@ export function normalizeQuotaTelemetry(raw, now = new Date()) {
     checkedAtMs > now.getTime() ||
     now.getTime() - checkedAtMs > QUOTA_STALE_MS;
   const stale = freshnessBad;
-  const ratio = hasData ? (allowanceUsed / allowanceTotal) * 100 : null;
+  const rawRatio = hasData ? (allowanceUsed / allowanceTotal) * 100 : null;
+  const ratio = rawRatio !== null && !Number.isFinite(rawRatio) ? 100 : rawRatio;
   const pct = ratio !== null ? Math.round(ratio) : null;
   return {
     providerId: providerId ?? null,
@@ -363,7 +364,7 @@ function _buildQuotaPools(normalizedList) {
     const key =
       entry.accountId != null ? `acct:${entry.accountId}` :
       entry.source != null ? `src:${entry.source}` :
-      `solo:${entry.providerId}`;
+      "noidentity";
     if (!sourceMap.has(key)) {
       sourceMap.set(key, { source: entry.source, accountId: entry.accountId, entries: [] });
     }
@@ -424,16 +425,14 @@ export function assessQuotaHealth(telemetryList, config = {}) {
     }
   }
 
-  // Degraded redundancy: fewer than 2 independent pools are verified (fresh, non-stale)
-  const verifiedPools = pools.filter((p) => !p.stale);
-  const knownHealthyPools = verifiedPools.filter((p) => !p.unknown && p.ratio !== null && p.ratio < warningPct);
-  const verifiedCount = verifiedPools.length;
+  // Degraded redundancy: fewer than 2 independent pools have fresh, known, healthy quota data
+  const knownHealthyPools = pools.filter((p) => !p.stale && !p.unknown && p.ratio !== null && p.ratio < warningPct);
+  const verifiedCount = knownHealthyPools.length;
   if (pools.length > 0 && verifiedCount < 2) {
-    const n = knownHealthyPools.length;
-    const routeWord = n === 1 ? "route" : "routes";
+    const routeWord = verifiedCount === 1 ? "route" : "routes";
     return {
       level: "warning",
-      reason: `degraded redundancy: ${n} verified independent ${routeWord} remain${n === 1 ? "s" : ""}`,
+      reason: `degraded redundancy: ${verifiedCount} verified independent ${routeWord} remain${verifiedCount === 1 ? "s" : ""}`,
       shouldDeferBackground: true,
       pools,
     };
