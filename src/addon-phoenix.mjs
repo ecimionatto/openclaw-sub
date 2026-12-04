@@ -1,9 +1,10 @@
-import { execSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { renderDashboardHtml } from "./eval/dashboard.mjs";
 
 export function validatePort(port) {
   const n = Number(port);
@@ -18,17 +19,49 @@ export function createAuthChecker({ username, password }) {
   return (authHeader) => typeof authHeader === "string" && authHeader === expected;
 }
 
-function shellQuote(p) {
-  return "'" + String(p).replace(/'/g, "'\\''") + "'";
+// ExecStart= path: $$ for literal $, %% for %, wrap in double-quoted token
+export function systemdEscapeExecPath(p) {
+  const s = String(p)
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\$/g, "$$$$")
+    .replace(/%/g, "%%");
+  return `"${s}"`;
 }
 
-function systemdEscapePath(p) {
-  const escaped = String(p)
-    .replace(/\\/g, () => "\\\\")
-    .replace(/"/g, () => '\\"')
-    .replace(/\$/g, () => "\\$")
-    .replace(/%/g, () => "%%");
-  return `"${escaped}"`;
+// Environment=VAR=VALUE: \$ for literal $, %% for %, wrap in double quotes
+export function systemdEscapeEnvValue(v) {
+  const s = String(v)
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\$/g, "\\$")
+    .replace(/%/g, "%%");
+  return `"${s}"`;
+}
+
+// EnvironmentFile= path: $$ for literal $, %% for %, wrap in double quotes
+export function systemdEscapeEnvFilePath(p) {
+  const s = String(p)
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\$/g, "$$$$")
+    .replace(/%/g, "%%");
+  return `"${s}"`;
+}
+
+// Synchronously probe a URL using a child Node process; returns true when server responds.
+function waitForHttpSync(url, timeoutSecs = 10, { httpChecker } = {}) {
+  if (httpChecker) return httpChecker(url, timeoutSecs);
+  const deadline = Date.now() + timeoutSecs * 1000;
+  while (Date.now() < deadline) {
+    const r = spawnSync(
+      process.execPath,
+      ["-e", `require("http").get(process.env.U,(r)=>process.exit(r.statusCode<500?0:1)).on("error",()=>process.exit(1))`],
+      { env: { ...process.env, U: url }, timeout: 1500 }
+    );
+    if (r.status === 0) return true;
+  }
+  return false;
 }
 
 export function createLanProxyHandler({ username, password, targetPort }) {
@@ -40,13 +73,30 @@ export function createLanProxyHandler({ username, password, targetPort }) {
       return;
     }
     if (req.url === "/" || req.url === "/summary") {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(
-        '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>clawsub</title></head>' +
-        '<body><h1>clawsub Phoenix Dashboard</h1>' +
-        '<p><a href="/app">Open full Phoenix UI</a></p>' +
-        "</body></html>"
+      // Fetch spans from upstream Phoenix and render the full mobile dashboard
+      const spansReq = http.request(
+        { host: "127.0.0.1", port: targetPort, path: "/api/v1/spans?limit=10", method: "GET" },
+        (pr) => {
+          let body = "";
+          pr.on("data", (d) => { body += d; });
+          pr.on("end", () => {
+            let spans = [];
+            try {
+              const parsed = JSON.parse(body);
+              spans = Array.isArray(parsed?.data) ? parsed.data : (Array.isArray(parsed) ? parsed : []);
+            } catch {}
+            const html = renderDashboardHtml({ spans, phoenixUrl: "/app" });
+            res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+            res.end(html);
+          });
+        }
       );
+      spansReq.on("error", () => {
+        const html = renderDashboardHtml({ spans: [], phoenixUrl: "/app" });
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(html);
+      });
+      spansReq.end();
       return;
     }
     const fwdHeaders = Object.assign({}, req.headers);
@@ -78,6 +128,15 @@ if (!user || !pass) {
 
 const expected = "Basic " + Buffer.from(user + ":" + pass).toString("base64");
 
+function esc(s) {
+  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+
+function renderMini(spans) {
+  const items = spans.slice(0,10).map(s=>\`<li>\${esc(s.name??s)}\${s.duration?\` (\${esc(String(s.duration))}ms)\`:""}</li>\`).join("");
+  return \`<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>clawsub</title><style>body{background:#0f1117;color:#e2e8f0;font-family:system-ui;padding:12px}h1{font-size:1.1rem;color:#94a3b8;margin-bottom:12px}.k{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-bottom:12px}.c{background:#1a1d2e;border-radius:12px;padding:16px;text-align:center}.v{font-size:1.8rem;font-weight:700;color:#6366f1}.l{font-size:0.75rem;color:#94a3b8}ul{list-style:none;padding:0}li{padding:5px 0;border-bottom:1px solid rgba(148,163,184,0.1);font-size:0.85rem}a.pl{display:block;background:#6366f1;color:white;text-decoration:none;text-align:center;padding:14px;border-radius:12px;font-weight:600;margin-top:12px}</style></head><body><h1>&#x1F99E; clawsub</h1><div class="k"><div class="c"><div class="v">\${spans.length}</div><div class="l">Spans (fetched)</div></div></div><ul>\${items||'<li style="color:#94a3b8">No spans — start Phoenix to collect traces</li>'}</ul><a class="pl" href="/app">Open Full Phoenix UI &#x2192;</a></body></html>\`;
+}
+
 http.createServer((req, res) => {
   if (req.headers.authorization !== expected) {
     res.writeHead(401, { "WWW-Authenticate": 'Basic realm="clawsub Phoenix"', "Content-Type": "text/plain" });
@@ -85,8 +144,18 @@ http.createServer((req, res) => {
     return;
   }
   if (req.url === "/" || req.url === "/summary") {
-    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    res.end("<!DOCTYPE html><html><head><meta charset=\\"UTF-8\\"><title>clawsub</title></head><body><h1>clawsub Phoenix Dashboard</h1><p><a href=\\"/app\\">Open full Phoenix UI</a></p></body></html>");
+    const spansReq = http.request({host:"127.0.0.1",port:targetPort,path:"/api/v1/spans?limit=10",method:"GET"}, (pr) => {
+      let body = "";
+      pr.on("data",(d)=>{body+=d;});
+      pr.on("end",()=>{
+        let spans = [];
+        try{const p=JSON.parse(body);spans=Array.isArray(p?.data)?p.data:(Array.isArray(p)?p:[]);}catch{}
+        res.writeHead(200,{"Content-Type":"text/html; charset=utf-8"});
+        res.end(renderMini(spans));
+      });
+    });
+    spansReq.on("error",()=>{res.writeHead(200,{"Content-Type":"text/html; charset=utf-8"});res.end(renderMini([]));});
+    spansReq.end();
     return;
   }
   const fwdHeaders = Object.assign({}, req.headers);
@@ -109,9 +178,14 @@ export function generatePhoenixVenvCommands({ homeDir = os.homedir() } = {}) {
   const venvDir = path.join(homeDir, ".local", "share", "clawsub", "phoenix-venv");
   const pythonBin = path.join(venvDir, "bin", "python");
   return [
-    "python3 -c 'import venv' 2>/dev/null || sudo apt-get install -y python3-venv python3-pip",
-    `python3 -m venv ${shellQuote(venvDir)}`,
-    `${shellQuote(pythonBin)} -m pip install --quiet arize-phoenix opentelemetry-sdk opentelemetry-exporter-otlp`,
+    // Check venv module; install prerequisites if missing
+    { type: "ensure-venv-deps" },
+    // Create venv using argument vector (no shell)
+    { type: "exec", argv: ["python3", "-m", "venv", venvDir] },
+    // Verify venv was actually created (catches missing ensurepip)
+    { type: "verify-file", path: pythonBin, error: "venv creation failed: python3-venv may require ensurepip — install python3.X-venv" },
+    // Install Phoenix packages
+    { type: "exec", argv: [pythonBin, "-m", "pip", "install", "--quiet", "arize-phoenix", "opentelemetry-sdk", "opentelemetry-exporter-otlp"] },
   ];
 }
 
@@ -124,10 +198,10 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=${systemdEscapePath(pythonBin)} -m phoenix.server.main --host 127.0.0.1 --port ${port}
+ExecStart=${systemdEscapeExecPath(pythonBin)} -m phoenix.server.main --host 127.0.0.1 --port ${port}
 Restart=on-failure
 RestartSec=5
-Environment=HOME=${systemdEscapePath(homeDir)}
+Environment=HOME=${systemdEscapeEnvValue(homeDir)}
 
 [Install]
 WantedBy=default.target
@@ -145,10 +219,10 @@ After=network.target clawsub-phoenix.service
 
 [Service]
 Type=simple
-ExecStart=${systemdEscapePath(nodeBin)} ${systemdEscapePath(proxyScriptPath)}
+ExecStart=${systemdEscapeExecPath(nodeBin)} ${systemdEscapeExecPath(proxyScriptPath)}
 Restart=on-failure
 RestartSec=5
-EnvironmentFile=${systemdEscapePath(credsPath)}
+EnvironmentFile=${systemdEscapeEnvFilePath(credsPath)}
 Environment=CLAWSUB_PHOENIX_PORT=${phoenixPort}
 Environment=CLAWSUB_LAN_PORT=${port}
 
@@ -159,9 +233,10 @@ WantedBy=default.target
 }
 
 export function checkUfwStatus({ runner } = {}) {
-  const spawnRun = runner || ((cmd) => spawnSync("sh", ["-c", cmd], { encoding: "utf8" }));
   try {
-    const result = spawnRun("ufw status");
+    const result = runner
+      ? runner("ufw status")
+      : spawnSync("ufw", ["status"], { encoding: "utf8" });
     const stdout = typeof result === "string" ? result : (result.stdout || "");
     const stderr = typeof result === "string" ? "" : (result.stderr || "");
     if (stdout.includes("Status: active")) return "active";
@@ -178,7 +253,7 @@ export function checkUfwActive({ runner } = {}) {
   return checkUfwStatus({ runner }) === "active";
 }
 
-export function installPhoenixAddon({ homeDir, port = 6006, lanPort = 6007, lan = false, dryRun = false, runner, ufwRunner } = {}) {
+export function installPhoenixAddon({ homeDir, port = 6006, lanPort = 6007, lan = false, dryRun = false, runner, ufwRunner, httpChecker } = {}) {
   const resolvedHome = homeDir || os.homedir();
   const venvCmds = generatePhoenixVenvCommands({ homeDir: resolvedHome });
   const phoenixUnit = generatePhoenixSystemdUnit({ homeDir: resolvedHome, port });
@@ -199,16 +274,22 @@ export function installPhoenixAddon({ homeDir, port = 6006, lanPort = 6007, lan 
   const proxyScript = generateLanProxyScript();
 
   const steps = [
-    ...venvCmds.map((cmd) => ({ type: "shell", cmd })),
+    ...venvCmds,
     { type: "write", path: phoenixServicePath, content: phoenixUnit },
     ...(lan ? [
       { type: "write-creds", path: credsPath, content: `CLAWSUB_PROXY_USER=${username}\nCLAWSUB_PROXY_PASS=${password}\n` },
       { type: "write", path: proxyScriptPath, content: proxyScript },
       { type: "write", path: lanServicePath, content: lanUnit },
     ] : []),
-    { type: "shell", cmd: "systemctl --user daemon-reload" },
-    { type: "shell", cmd: "systemctl --user enable --now clawsub-phoenix.service" },
-    ...(lan ? [{ type: "shell", cmd: "systemctl --user enable --now clawsub-phoenix-lan.service" }] : []),
+    { type: "exec", argv: ["systemctl", "--user", "daemon-reload"] },
+    { type: "exec", argv: ["systemctl", "--user", "enable", "--now", "clawsub-phoenix.service"] },
+    ...(lan ? [{ type: "exec", argv: ["systemctl", "--user", "enable", "--now", "clawsub-phoenix-lan.service"] }] : []),
+    // Restart to apply any credential/config changes
+    { type: "exec", argv: ["systemctl", "--user", "restart", "clawsub-phoenix.service"] },
+    ...(lan ? [{ type: "exec", argv: ["systemctl", "--user", "restart", "clawsub-phoenix-lan.service"] }] : []),
+    // Verify both listeners are answering HTTP before returning success
+    { type: "wait-http", url: `http://127.0.0.1:${port}`, timeout: 10 },
+    ...(lan ? [{ type: "wait-http", url: `http://127.0.0.1:${lanPort}`, timeout: 10 }] : []),
   ];
 
   if (dryRun) {
@@ -225,17 +306,54 @@ export function installPhoenixAddon({ homeDir, port = 6006, lanPort = 6007, lan 
     };
   }
 
-  const shellRun = runner || ((cmd) => execSync(cmd, { stdio: "inherit" }));
   const executed = [];
 
   for (const step of steps) {
-    if (step.type === "shell") {
-      try {
-        shellRun(step.cmd);
+    if (step.type === "ensure-venv-deps") {
+      if (runner) {
+        try {
+          runner("python3 -c 'import venv' 2>/dev/null || sudo apt-get install -y python3-venv python3-pip");
+          executed.push({ ...step, ok: true });
+        } catch (err) {
+          executed.push({ ...step, ok: false, error: err.message });
+          return { ok: false, executed, error: "Failed to install python3-venv prerequisites" };
+        }
+      } else {
+        const check = spawnSync("python3", ["-c", "import venv"], { encoding: "utf8" });
+        if ((check.status ?? 1) !== 0) {
+          const install = spawnSync("sudo", ["apt-get", "install", "-y", "python3-venv", "python3-pip"], { stdio: "inherit" });
+          if ((install.status ?? 1) !== 0) {
+            executed.push({ ...step, ok: false });
+            return { ok: false, executed, error: "Failed to install python3-venv prerequisites" };
+          }
+        }
         executed.push({ ...step, ok: true });
-      } catch (err) {
-        executed.push({ ...step, ok: false, error: err.message });
-        return { ok: false, executed, error: `Failed: ${step.cmd}` };
+      }
+    } else if (step.type === "exec") {
+      const argv = step.argv;
+      if (runner) {
+        try {
+          runner(argv.join(" "));
+          executed.push({ ...step, ok: true });
+        } catch (err) {
+          executed.push({ ...step, ok: false, error: err.message });
+          return { ok: false, executed, error: `Failed: ${argv.join(" ")}` };
+        }
+      } else {
+        const result = spawnSync(argv[0], argv.slice(1), { stdio: "inherit" });
+        if ((result.status ?? 1) !== 0) {
+          executed.push({ ...step, ok: false });
+          return { ok: false, executed, error: `Failed: ${argv.join(" ")}` };
+        }
+        executed.push({ ...step, ok: true });
+      }
+    } else if (step.type === "verify-file") {
+      // Skip binary existence check when using a custom runner (test/mock mode)
+      if (runner || fs.existsSync(step.path)) {
+        executed.push({ ...step, ok: true });
+      } else {
+        executed.push({ ...step, ok: false });
+        return { ok: false, executed, error: step.error || `Required file missing: ${step.path}` };
       }
     } else if (step.type === "write") {
       try {
@@ -247,14 +365,27 @@ export function installPhoenixAddon({ homeDir, port = 6006, lanPort = 6007, lan 
         return { ok: false, executed, error: `Failed to write: ${step.path}` };
       }
     } else if (step.type === "write-creds") {
+      // Atomically replace: write to temp file at 0600, then rename
+      const tmpPath = step.path + ".tmp." + process.pid;
       try {
         fs.mkdirSync(path.dirname(step.path), { recursive: true });
-        fs.writeFileSync(step.path, step.content, { encoding: "utf8", mode: 0o600 });
+        fs.writeFileSync(tmpPath, step.content, { encoding: "utf8", mode: 0o600 });
+        fs.chmodSync(tmpPath, 0o600);
+        fs.renameSync(tmpPath, step.path);
         executed.push({ ...step, ok: true });
       } catch (err) {
+        try { fs.unlinkSync(tmpPath); } catch {}
         executed.push({ ...step, ok: false, error: err.message });
         return { ok: false, executed, error: `Failed to write credentials: ${step.path}` };
       }
+    } else if (step.type === "wait-http") {
+      // Skip readiness check when using a custom runner (test/mock mode)
+      const ok = runner ? true : waitForHttpSync(step.url, step.timeout ?? 10, { httpChecker });
+      if (!ok) {
+        executed.push({ ...step, ok: false });
+        return { ok: false, executed, error: `Service did not respond at ${step.url} within ${step.timeout ?? 10}s` };
+      }
+      executed.push({ ...step, ok: true });
     }
   }
 

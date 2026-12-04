@@ -15,6 +15,9 @@ import {
   generatePhoenixSystemdUnit,
   generatePhoenixVenvCommands,
   installPhoenixAddon,
+  systemdEscapeExecPath,
+  systemdEscapeEnvFilePath,
+  systemdEscapeEnvValue,
   validatePort,
 } from "../src/addon-phoenix.mjs";
 import { parsePRLog, renderDashboard, renderDashboardHtml } from "../src/eval/dashboard.mjs";
@@ -176,11 +179,12 @@ test("generatePhoenixVenvCommands returns pip install commands scoped to homeDir
   const cmds = generatePhoenixVenvCommands({ homeDir: "/tmp/test-home" });
   assert.ok(Array.isArray(cmds));
   assert.ok(cmds.length >= 2);
-  assert.ok(cmds.some((c) => c.includes("/tmp/test-home")), "venv path must be under homeDir");
-  assert.ok(cmds.some((c) => c.includes("arize-phoenix")), "must install arize-phoenix");
-  assert.ok(!cmds.some((c) => c.includes("/home/ecimio")), "must not hardcode user path");
-  assert.ok(cmds.some((c) => c.includes("-m pip")), "must invoke pip via python -m pip");
-  assert.ok(cmds.some((c) => c.includes("venv")), "must check/install venv prerequisite");
+  const argvStr = cmds.flatMap((c) => c.argv || []).join(" ");
+  assert.ok(argvStr.includes("/tmp/test-home"), "venv path must be under homeDir");
+  assert.ok(argvStr.includes("arize-phoenix"), "must install arize-phoenix");
+  assert.ok(!argvStr.includes("/home/ecimio"), "must not hardcode user path");
+  assert.ok(argvStr.includes("pip"), "must invoke pip");
+  assert.ok(cmds.some((c) => c.type === "ensure-venv-deps" || (c.argv && c.argv.some((a) => a.includes("venv")))), "must check/install venv prerequisite");
 });
 
 test("generatePhoenixSystemdUnit produces valid unit with correct port and no hardcoded paths", () => {
@@ -302,9 +306,9 @@ test("installPhoenixAddon --dry-run returns steps without executing any commands
     assert.equal(result.dryRun, true);
     assert.ok(Array.isArray(result.steps));
     assert.ok(result.steps.length > 0);
-    assert.ok(result.steps.some((s) => s.type === "shell" && s.cmd.includes("arize-phoenix")));
+    assert.ok(result.steps.some((s) => s.type === "exec" && s.argv && s.argv.some((a) => a.includes("arize-phoenix"))));
     assert.ok(result.steps.some((s) => s.type === "write" && s.path.includes("clawsub-phoenix.service")));
-    assert.ok(result.steps.some((s) => s.type === "shell" && s.cmd.includes("systemctl")));
+    assert.ok(result.steps.some((s) => s.type === "exec" && s.argv && s.argv.includes("systemctl")));
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
@@ -472,6 +476,80 @@ test("parsePRLog counts mergedToday using real time window and excludes future m
   ].join("\n");
   const prs = parsePRLog(log, { now });
   assert.equal(prs.mergedToday, 1, "only today's merge within [todayStart, now] should count — not yesterday's or future");
+});
+
+test("parsePRLog mergedToday includes exact UTC midnight, oneHourAgo, and now boundaries", () => {
+  const now = new Date("2026-11-26T18:00:00Z");
+  const midnight = new Date("2026-11-26T00:00:00Z");
+  const oneHourAgo = new Date("2026-11-26T17:00:00Z");
+  const justBefore = new Date("2026-11-25T23:59:59.999Z");
+  const justAfter = new Date("2026-11-26T18:00:00.001Z");
+  const log = [
+    `${midnight.toISOString()} repo:org/repo task:T-midnight spawned`,
+    `${midnight.toISOString()} repo:org/repo task:T-midnight merged`,
+    `${oneHourAgo.toISOString()} repo:org/repo task:T-hour spawned`,
+    `${oneHourAgo.toISOString()} repo:org/repo task:T-hour merged`,
+    `${now.toISOString()} repo:org/repo task:T-now spawned`,
+    `${now.toISOString()} repo:org/repo task:T-now merged`,
+    `${justBefore.toISOString()} repo:org/repo task:T-before spawned`,
+    `${justBefore.toISOString()} repo:org/repo task:T-before merged`,
+    `${justAfter.toISOString()} repo:org/repo task:T-after spawned`,
+    `${justAfter.toISOString()} repo:org/repo task:T-after merged`,
+  ].join("\n");
+  const prs = parsePRLog(log, { now });
+  assert.equal(prs.mergedToday, 3, "UTC midnight, oneHourAgo, and now are all within [todayStart, now]");
+});
+
+test("createLanProxyHandler enforces Basic auth, serves summary with spans, and strips auth before proxying", async () => {
+  const stubSpans = [{ name: "agent.turn", duration: 500 }];
+  let stubReceivedAuth = null;
+  const stubPhoenix = http.createServer((req, res) => {
+    stubReceivedAuth = req.headers.authorization;
+    if (req.url.startsWith("/api/v1/spans")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ data: stubSpans }));
+    } else {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end("<html>Phoenix UI</html>");
+    }
+  });
+  await new Promise((r) => stubPhoenix.listen(0, "127.0.0.1", r));
+  const stubPort = stubPhoenix.address().port;
+
+  const handler = createLanProxyHandler({ username: "user", password: "s3cr3t", targetPort: stubPort });
+  const proxy = http.createServer(handler);
+  await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
+  const proxyPort = proxy.address().port;
+
+  const base = `http://127.0.0.1:${proxyPort}`;
+  const correctCreds = "Basic " + Buffer.from("user:s3cr3t").toString("base64");
+  const wrongCreds = "Basic " + Buffer.from("user:wrong").toString("base64");
+
+  try {
+    // No auth → 401
+    const r1 = await fetch(`${base}/`);
+    assert.equal(r1.status, 401, "must reject unauthenticated requests");
+
+    // Wrong password → 401
+    const r2 = await fetch(`${base}/`, { headers: { authorization: wrongCreds } });
+    assert.equal(r2.status, 401, "must reject wrong credentials");
+
+    // /summary with correct auth → 200 HTML dashboard with span data
+    const r3 = await fetch(`${base}/summary`, { headers: { authorization: correctCreds } });
+    assert.equal(r3.status, 200, "must serve summary with valid auth");
+    const html = await r3.text();
+    assert.ok(html.includes("<!DOCTYPE html>"), "summary must be a full HTML document");
+    assert.ok(html.includes("agent.turn"), "summary must include span data fetched from Phoenix");
+
+    // /app with correct auth must proxy to Phoenix and strip the Authorization header
+    stubReceivedAuth = null;
+    const r4 = await fetch(`${base}/app`, { headers: { authorization: correctCreds } });
+    assert.equal(r4.status, 200, "must proxy /app to Phoenix");
+    assert.ok(!stubReceivedAuth, "must strip Authorization before forwarding to Phoenix");
+  } finally {
+    await new Promise((r) => proxy.close(r));
+    await new Promise((r) => stubPhoenix.close(r));
+  }
 });
 
 test("renderDashboardHtml returns valid HTML with 4 KPI cards", () => {

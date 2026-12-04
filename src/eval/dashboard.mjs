@@ -11,6 +11,7 @@ function escHtml(str) {
 }
 
 function safeHttpUrl(url, fallback = "http://localhost:6006") {
+  if (typeof url === "string" && url.startsWith("/")) return url;
   try {
     const u = new URL(String(url));
     return (u.protocol === "http:" || u.protocol === "https:") ? String(url) : fallback;
@@ -191,9 +192,13 @@ export function renderDashboard({ logPath, boardPath, outputPath, phoenixUrl, sp
     if (Array.isArray(board?.tasks)) {
       for (const task of board.tasks) {
         const id = String(task.id);
-        if (task.status === "active" && !prs.active.includes(id)) prs.active.push(id);
-        else if (task.status === "queued" && !prs.queued.includes(id)) prs.queued.push(id);
-        else if (task.status === "merged" && !prs.merged.includes(id)) prs.merged.push(id);
+        // Skip if already tracked by the log (log key is repo:taskId; board key is bare taskId)
+        const allTracked = [...prs.active, ...prs.queued, ...prs.merged];
+        if (allTracked.some((k) => k === id || k.endsWith(`:${id}`))) continue;
+        const qualifiedId = `board:${id}`;
+        if (task.status === "active" && !prs.active.includes(qualifiedId)) prs.active.push(qualifiedId);
+        else if (task.status === "queued" && !prs.queued.includes(qualifiedId)) prs.queued.push(qualifiedId);
+        else if (task.status === "merged" && !prs.merged.includes(qualifiedId)) prs.merged.push(qualifiedId);
       }
     }
   }

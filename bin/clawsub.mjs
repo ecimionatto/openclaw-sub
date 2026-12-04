@@ -816,6 +816,24 @@ async function cmdDashboard(flags) {
       console.error(`✗ Cannot load spans: ${err.message}`);
       process.exit(1);
     }
+  } else {
+    // Fetch recent spans from Phoenix by default; silently skip if Phoenix is unavailable
+    const phoenixUrl = flags["phoenix-url"] || "http://localhost:6006";
+    try {
+      const { default: nodeHttp } = await import("node:http");
+      spans = await new Promise((resolve) => {
+        nodeHttp.get(`${phoenixUrl}/api/v1/spans?limit=20`, (res) => {
+          let body = "";
+          res.on("data", (d) => { body += d; });
+          res.on("end", () => {
+            try {
+              const parsed = JSON.parse(body);
+              resolve(Array.isArray(parsed?.data) ? parsed.data : (Array.isArray(parsed) ? parsed : []));
+            } catch { resolve([]); }
+          });
+        }).on("error", () => resolve([]));
+      });
+    } catch { spans = []; }
   }
 
   const result = renderDashboard({
