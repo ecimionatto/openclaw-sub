@@ -1,0 +1,10 @@
+{
+  "ecimionatto/openclaw-sub": {
+    "taskCount": 3,
+    "firstPassApproveRate": 33.3,
+    "fixRunsPerMergedPR": 0.5,
+    "fixConvergenceRate": 50,
+    "rescopeRate": 33.3,
+    "medianTimeToMergeMinutes": 80
+  }
+}
