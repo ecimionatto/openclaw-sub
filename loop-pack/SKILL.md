@@ -45,6 +45,24 @@ clawsub loop init [--workspace <path>] [--dry-run] [--force]
 
 Suggested cron comment lines are printed after init. Fill in `AGENT_CMD` and uncomment to activate. Add them to your crontab with `crontab -e`.
 
+### Multi-Agent Role Invocations
+
+Each stage in the SDLC loop should be launched via `clawsub run --role <role>`. This routes to the active subscription CLI and tags the session for SDLC metrics collection.
+
+| Role | Invocation | Template |
+|------|-----------|----------|
+| `worker` | `clawsub run --role worker` | `templates/worker-prompt.md` |
+| `reviewer` | `clawsub run --role reviewer` | `templates/review-prompt.md` |
+| `pm` | `clawsub run --role pm` | `templates/standup.md` |
+| `research` | `clawsub run --role research` | _(nightly research prompt)_ |
+
+Reviewers must include a `reviewer=<cli>:<model>` tag in their verdict line (e.g. `reviewer=claude:opus`). This enables cross-family comparison via:
+
+```bash
+clawsub eval metrics --log <work-tick.log> --by-reviewer
+clawsub eval dashboard --log <work-tick.log>
+```
+
 ## Conventions
 - One task per worktree — never share mutable state between workers.
 - Workers must not modify files outside their task scope.

@@ -28,6 +28,7 @@ import {
 } from "../src/versions.mjs";
 import { installSystemdService } from "../src/ubuntu-systemd.mjs";
 import { evalMetrics } from "../src/eval/metrics.mjs";
+import { evalDashboard } from "../src/eval/dashboard.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
@@ -815,10 +816,18 @@ function main() {
     const evalSubcmd = positional[1];
     if (evalSubcmd === "metrics") {
       if (!flags.log) {
-        console.error("Usage: clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]");
+        console.error("Usage: clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--by-reviewer] [--json]");
         process.exit(1);
       }
-      evalMetrics({ logPath: flags.log, boardPath: flags.board, repo: flags.repo, json: flags.json });
+      evalMetrics({ logPath: flags.log, boardPath: flags.board, repo: flags.repo, json: flags.json, byReviewer: flags["by-reviewer"] });
+      return;
+    }
+    if (evalSubcmd === "dashboard") {
+      if (!flags.log) {
+        console.error("Usage: clawsub eval dashboard --log <file> [--board <file>] [--repo <repo>] [--json]");
+        process.exit(1);
+      }
+      evalDashboard({ logPath: flags.log, boardPath: flags.board, repo: flags.repo, json: flags.json });
       return;
     }
     if (evalSubcmd === "replay") {
@@ -844,13 +853,26 @@ function main() {
   }
 
   if (subcmd === "run") {
-    const prompt = positional.slice(1).join(" ").trim() || readStdinIfPiped();
-    if (!prompt) {
-      console.error("Usage: clawsub run [--session <key>] <prompt>");
+    const VALID_ROLES = ["worker", "reviewer", "pm", "research"];
+    const role = typeof flags.role === "string" ? flags.role : null;
+    if (role && !VALID_ROLES.includes(role)) {
+      console.error(`error: unknown role "${role}"; valid roles: ${VALID_ROLES.join(", ")}`);
       process.exit(1);
     }
-    const sessionKey = typeof flags.session === "string" ? flags.session : "main";
+    const prompt = positional.slice(1).join(" ").trim() || readStdinIfPiped();
+    if (!prompt) {
+      console.error(`Usage: clawsub run [--role <${VALID_ROLES.join("|")}>] [--session <key>] <prompt>`);
+      process.exit(1);
+    }
+    if (role) process.env.CLAWSUB_ROLE = role;
+    const sessionKey = typeof flags.session === "string" ? flags.session : (role ?? "main");
     const res = routePrompt(prompt, { sessionKey });
+    if (res.ok && res.provider) {
+      process.env.CLAWSUB_CLI = res.provider;
+      if (res.key && res.key.includes(":")) {
+        process.env.CLAWSUB_MODEL = res.key.slice(res.provider.length + 1);
+      }
+    }
     if (res.authExpiredHints?.length) {
       for (const h of res.authExpiredHints) {
         const nativeCmd = h.loginHint ? ` run \`${h.loginHint}\` then` : "";
