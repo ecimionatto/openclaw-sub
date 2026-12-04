@@ -288,3 +288,249 @@ test("npx with quoted openclaw-sub is flagged when package is 404", () => {
     cleanup(dir);
   }
 });
+
+test("npx with single-quoted openclaw-sub@latest is flagged when package is 404", () => {
+  const dir = makeTree({
+    "docs/install.md": "# Install\n\nRun npx 'openclaw-sub@latest' to get started.\n",
+  });
+  try {
+    const r = run(dir, { CLAWSUB_REGISTRY_STATUS: "404" });
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("bare"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("npx openclaw-sub.js is not flagged as bare npx", () => {
+  const dir = makeTree({
+    "docs/install.md": "# Install\n\nRun npx openclaw-sub.js to get started.\n",
+  });
+  try {
+    const r = run(dir, { CLAWSUB_REGISTRY_STATUS: "404" });
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("H1 inside HTML comment does not satisfy H1 requirement", () => {
+  const dir = makeTree({
+    "docs/no-h1.md": "<!-- # Hidden H1 -->\n\n## Visible H2\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("missing top-level H1"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("ATX H1 with up to three leading spaces is accepted", () => {
+  const dir = makeTree({
+    "docs/indented.md": "   # Hello World\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("H1 inside indented fence does not satisfy H1 requirement", () => {
+  const dir = makeTree({
+    "docs/no-h1.md": "## Not an H1\n\n  ```sh\n  # shell comment\n  ```\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("missing top-level H1"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("titled link with broken target fails", () => {
+  const dir = makeTree({
+    "docs/guide.md": '# Guide\n\nSee [missing](./nonexistent.md "Title").\n',
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("broken relative link"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("link with single-quoted title and broken target fails", () => {
+  const dir = makeTree({
+    "docs/guide.md": "# Guide\n\nSee [missing](./nonexistent.md 'Title').\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("broken relative link"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("reference-style link with broken target fails", () => {
+  const dir = makeTree({
+    "docs/ref.md": "# Ref\n\nSee [guide][g].\n\n[g]: ./missing.md\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("broken relative link"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("shortcut reference with broken target fails", () => {
+  const dir = makeTree({
+    "docs/shortcut.md": "# Guide\n\nSee [Guide].\n\n[Guide]: ./missing.md\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("broken relative link"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("shortcut reference with existing target passes", () => {
+  const dir = makeTree({
+    "docs/shortcut.md": "# Guide\n\nSee [Guide].\n\n[Guide]: ./other.md\n",
+    "docs/other.md": "# Other\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("link-shaped text inside inline code is not checked", () => {
+  const dir = makeTree({
+    "docs/guide.md": "# Guide\n\nUse `[text](./missing.md)` for links.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("same-document fragment that exists passes", () => {
+  const dir = makeTree({
+    "docs/guide.md":
+      "# Guide\n\nSee [section](#my-section).\n\n## My Section\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("same-document fragment that is missing fails", () => {
+  const dir = makeTree({
+    "docs/guide.md":
+      "# Guide\n\nSee [section](#nonexistent-section).\n\n## My Section\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("broken fragment"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("cross-document fragment to Setext H2 passes", () => {
+  const dir = makeTree({
+    "docs/main.md": "# Main\n\nSee [section](./other.md#my-section).\n",
+    "docs/other.md": "# Other\n\nMy Section\n----------\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("cross-document fragment to duplicate heading passes", () => {
+  const dir = makeTree({
+    "docs/main.md": "# Main\n\nSee [second](./other.md#my-section-1).\n",
+    "docs/other.md":
+      "# Other\n\n## My Section\n\nFirst.\n\n## My Section\n\nSecond.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("heading inside HTML comment does not create an anchor", () => {
+  const dir = makeTree({
+    "docs/main.md": "# Main\n\nSee [section](./other.md#hidden).\n",
+    "docs/other.md": "# Other\n\n<!-- ## Hidden -->\n\n## Visible\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("broken fragment"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("banned phrase in HTML comment is not flagged", () => {
+  const dir = makeTree({
+    "docs/example.md": "# Example\n\n<!-- This is revolutionary -->\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("banned phrase in indented code block is not flagged", () => {
+  const dir = makeTree({
+    "docs/example.md":
+      "# Example\n\nSome content.\n\n    echo 'seamlessly integrated'\n\nMore content.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("banned phrase in reference-definition URL is not flagged", () => {
+  const dir = makeTree({
+    "docs/links.md":
+      "# Links\n\n[Example][ex].\n\n[ex]: https://seamlessly.example.com/page\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});

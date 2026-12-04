@@ -9,10 +9,10 @@
  * Override for tests: set CLAWSUB_REGISTRY_STATUS=published|404
  * Override root dir:  set CLAWSUB_ROOT=<path> or pass as first argument
  */
-import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isPublished, makeBadNpxRe } from "./cs35-registry.mjs";
 
 const ROOT =
   process.env.CLAWSUB_ROOT ??
@@ -28,27 +28,6 @@ const DOC_FILES = [
   "skills/clawsub/SKILL.md",
 ];
 
-// Matches bare `npx openclaw-sub` (with optional flags, quotes, and version) but not `npx github:...`
-// and not `npx openclaw-sub-*` subpackages. Kept in sync with check-docs.mjs (CS-40).
-const BAD_RE =
-  /(?<![a-zA-Z0-9:/])npx(?:\s+-\S+)*\s+"?openclaw-sub(?:@[^"'\s)]*)?(?![-\w])/g;
-
-function isPublished() {
-  const override = process.env.CLAWSUB_REGISTRY_STATUS;
-  if (override) return override === "published";
-  try {
-    execSync("npm view openclaw-sub version", { stdio: "pipe" });
-    return true;
-  } catch (err) {
-    const output = String(err.stderr ?? err.stdout ?? "");
-    if (output.includes("E404") || output.includes("not in the npm registry")) return false;
-    console.error(
-      `check-install-docs: npm registry lookup failed: ${output.trim() || err.message}`
-    );
-    process.exit(1);
-  }
-}
-
 function findBadLines(root) {
   const findings = [];
   for (const rel of DOC_FILES) {
@@ -62,16 +41,16 @@ function findBadLines(root) {
       continue;
     }
     content.split("\n").forEach((line, idx) => {
-      if (BAD_RE.test(line)) {
+      const re = makeBadNpxRe();
+      if (re.test(line)) {
         findings.push({ file: rel, line: idx + 1, text: line.trim() });
       }
-      BAD_RE.lastIndex = 0;
     });
   }
   return findings;
 }
 
-if (isPublished()) {
+if (isPublished("check-install-docs")) {
   console.log("check-install-docs: package is published on npm — OK");
   process.exit(0);
 }

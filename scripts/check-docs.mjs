@@ -9,10 +9,10 @@
  * Override registry status: CLAWSUB_REGISTRY_STATUS=published|404
  * Override root dir:        CLAWSUB_ROOT=<path> or first CLI argument
  */
-import { execSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isPublished, makeBadNpxRe } from "./cs35-registry.mjs";
 
 const ROOT =
   process.env.CLAWSUB_ROOT ??
@@ -49,25 +49,6 @@ const BANNED_PHRASES = [
   "unlock the potential",
   "the future of",
 ];
-
-// Matches bare `npx openclaw-sub` (with optional flags, quotes, and version)
-// but NOT `npx openclaw-sub-*` subpackages. Kept in sync with check-install-docs.mjs (CS-35).
-const BAD_NPX_RE =
-  /(?<![a-zA-Z0-9:/])npx(?:\s+-\S+)*\s+"?openclaw-sub(?:@[^"'\s)]*)?(?![-\w])/g;
-
-function isPublished() {
-  const override = process.env.CLAWSUB_REGISTRY_STATUS;
-  if (override) return override === "published";
-  try {
-    execSync("npm view openclaw-sub version", { stdio: "pipe" });
-    return true;
-  } catch (err) {
-    const output = String(err.stderr ?? err.stdout ?? "");
-    if (output.includes("E404") || output.includes("not in the npm registry")) return false;
-    console.error(`check-docs: npm registry lookup failed: ${output.trim() || err.message}`);
-    process.exit(1);
-  }
-}
 
 function walkDir(dir) {
   const files = [];
@@ -108,11 +89,21 @@ function collectDocFiles(root) {
   return files;
 }
 
-// Strip backtick- and tilde-fenced code blocks; replace content with spaces to preserve word boundaries.
+// Blank out fenced code blocks (backtick or tilde, optionally indented 1-3 spaces).
 function stripFencedCode(text) {
-  return text.replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\1[^\n]*$/gm, (m) =>
+  return text.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n {0,3}\1[^\n]*$/gm, (m) =>
     m.replace(/[^\n]/g, " ")
   );
+}
+
+// Blank out HTML comments (preserves line structure).
+function stripHtmlComments(text) {
+  return text.replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, " "));
+}
+
+// Blank out inline code spans.
+function stripInlineCode(text) {
+  return text.replace(/`[^`\n]+`/g, (m) => m.replace(/[^\n]/g, " "));
 }
 
 // Derive a GitHub-compatible heading anchor from heading text.
@@ -125,19 +116,34 @@ function headingToAnchor(text) {
     .replace(/^-+|-+$/g, "");
 }
 
-// Extract all heading anchors from a Markdown string (outside code blocks).
+// Extract all heading anchors from a Markdown string (outside code blocks and HTML comments).
+// Handles ATX (with up to 3 leading spaces), Setext H1/H2, and GitHub duplicate-heading numbering.
 function extractAnchors(content) {
-  const noCode = stripFencedCode(content);
-  const lines = noCode.split("\n");
+  const noFenced = stripFencedCode(content);
+  const noComments = stripHtmlComments(noFenced);
+  const lines = noComments.split("\n");
+  const counts = new Map();
   const anchors = new Set();
+
+  const addAnchor = (text) => {
+    const base = headingToAnchor(text);
+    const n = counts.get(base) ?? 0;
+    counts.set(base, n + 1);
+    anchors.add(n === 0 ? base : `${base}-${n}`);
+  };
+
   for (let i = 0; i < lines.length; i++) {
-    const atx = lines[i].match(/^#{1,6}\s+(.+)/);
+    const atx = lines[i].match(/^ {0,3}#{1,6}\s+(.+)/);
     if (atx) {
-      anchors.add(headingToAnchor(atx[1].replace(/\s+#+\s*$/, "")));
+      addAnchor(atx[1].replace(/\s+#+\s*$/, ""));
       continue;
     }
-    if (i + 1 < lines.length && /^=+\s*$/.test(lines[i + 1]) && lines[i].trim()) {
-      anchors.add(headingToAnchor(lines[i].trim()));
+    if (i + 1 < lines.length && lines[i].trim()) {
+      if (/^=+\s*$/.test(lines[i + 1])) {
+        addAnchor(lines[i].trim()); // Setext H1
+      } else if (/^-+\s*$/.test(lines[i + 1])) {
+        addAnchor(lines[i].trim()); // Setext H2
+      }
     }
   }
   return anchors;
@@ -165,11 +171,14 @@ function checkFile(filepath, published) {
 
   const errors = [];
   const fileDir = dirname(filepath);
-  const noCode = stripFencedCode(content);
-  const lines = noCode.split("\n");
 
-  // Check 1: missing H1 (ATX or Setext, outside code blocks)
-  const hasAtxH1 = lines.some((l) => /^# .+/.test(l));
+  // Strip fenced code and HTML comments for structural checks.
+  const noFenced = stripFencedCode(content);
+  const noComments = stripHtmlComments(noFenced);
+  const lines = noComments.split("\n");
+
+  // Check 1: missing H1 (ATX with ≤3 leading spaces, or Setext — outside code/comments)
+  const hasAtxH1 = lines.some((l) => /^ {0,3}# .+/.test(l));
   const hasSetextH1 = lines.some(
     (l, i) => i > 0 && /^=+\s*$/.test(l) && lines[i - 1].trim().length > 0
   );
@@ -177,26 +186,42 @@ function checkFile(filepath, published) {
     errors.push(`${filepath}: missing top-level H1 (line starting with "# " or Setext underline)`);
   }
 
-  // Check 2: broken relative links (inline and reference-style, including fragments)
+  // Check 2: broken relative links — parse ref-defs first (fenced-stripped, full inline text)
   const refDefs = {};
   const REF_DEF_RE = /^\[([^\]]+)\]:\s+(\S+)/gm;
   let defMatch;
-  while ((defMatch = REF_DEF_RE.exec(noCode)) !== null) {
+  while ((defMatch = REF_DEF_RE.exec(noFenced)) !== null) {
     refDefs[defMatch[1].toLowerCase()] = defMatch[2];
   }
 
-  const INLINE_LINK_RE = /\[(?:[^\]]*)\]\(([^)"'\s]+)(?:\s+"[^"]*")?\)/g;
+  // Strip inline code and ref-def lines before scanning for links so link-shaped
+  // text in code and ref-def labels are not treated as link targets.
+  const noLinks = stripInlineCode(noFenced).replace(
+    /^\[[^\]]+\]:\s+\S+.*$/gm,
+    (m) => " ".repeat(m.length)
+  );
+
+  const INLINE_LINK_RE = /\[(?:[^\]]*)\]\(([^)"'\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g;
   const REF_LINK_RE = /\[([^\]]+)\]\[([^\]]*)\]/g;
+  // Shortcut references: [Label] with no following [ or (
+  const SHORTCUT_RE = /\[([^\]]+)\](?!\[|\()/g;
 
   const linkTargets = [];
   let m;
   INLINE_LINK_RE.lastIndex = 0;
-  while ((m = INLINE_LINK_RE.exec(noCode)) !== null) {
+  while ((m = INLINE_LINK_RE.exec(noLinks)) !== null) {
     linkTargets.push({ display: m[0], target: m[1] });
   }
   REF_LINK_RE.lastIndex = 0;
-  while ((m = REF_LINK_RE.exec(noCode)) !== null) {
+  while ((m = REF_LINK_RE.exec(noLinks)) !== null) {
     const refKey = (m[2] || m[1]).toLowerCase();
+    if (refDefs[refKey]) {
+      linkTargets.push({ display: m[0], target: refDefs[refKey] });
+    }
+  }
+  SHORTCUT_RE.lastIndex = 0;
+  while ((m = SHORTCUT_RE.exec(noLinks)) !== null) {
+    const refKey = m[1].toLowerCase();
     if (refDefs[refKey]) {
       linkTargets.push({ display: m[0], target: refDefs[refKey] });
     }
@@ -204,7 +229,14 @@ function checkFile(filepath, published) {
 
   for (const { display, target } of linkTargets) {
     if (target.startsWith("http") || target.startsWith("mailto:")) continue;
-    if (target.startsWith("#")) continue;
+    if (target.startsWith("#")) {
+      const frag = target.slice(1);
+      const selfAnchors = getAnchors(filepath);
+      if (!selfAnchors.has(frag)) {
+        errors.push(`${filepath}: broken fragment #${frag} in link: ${display}`);
+      }
+      continue;
+    }
     const hashIdx = target.indexOf("#");
     const pathPart = hashIdx >= 0 ? target.slice(0, hashIdx) : target;
     const fragment = hashIdx >= 0 ? target.slice(hashIdx + 1) : null;
@@ -224,8 +256,7 @@ function checkFile(filepath, published) {
 
   // Check 3: bare npx openclaw-sub while not on npm (same regex as CS-35 check-install-docs.mjs)
   if (!published) {
-    BAD_NPX_RE.lastIndex = 0;
-    const badMatches = content.match(BAD_NPX_RE);
+    const badMatches = content.match(makeBadNpxRe());
     if (badMatches) {
       for (const bm of badMatches) {
         errors.push(
@@ -235,10 +266,13 @@ function checkFile(filepath, published) {
     }
   }
 
-  // Check 4: banned hype phrases (prose only — not in code blocks, inline code, or link URLs)
-  const prose = noCode
+  // Check 4: banned hype phrases — prose only, stripped of code, comments, ref-defs, link URLs
+  const prose = noFenced
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/^(?: {4,}|\t).+$/gm, " ")
+    .replace(/^\[[^\]]+\]:\s+\S+.*$/gm, " ")
     .replace(/`[^`\n]+`/g, " ")
-    .replace(/\[(?:[^\]]*)\]\((?:[^)"'\s]+)(?:\s+"[^"]*")?\)/g, (lm) => {
+    .replace(/\[(?:[^\]]*)\]\((?:[^)"'\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g, (lm) => {
       const textOnly = lm.match(/^\[([^\]]*)\]/)?.[1] ?? "";
       return `[${textOnly}]`;
     });
@@ -254,7 +288,7 @@ function checkFile(filepath, published) {
   return errors;
 }
 
-const published = isPublished();
+const published = isPublished("check-docs");
 const files = collectDocFiles(ROOT);
 
 if (files.length === 0) {
