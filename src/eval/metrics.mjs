@@ -272,7 +272,8 @@ export function computeMetrics(events, { repo, boardRows = [] } = {}) {
   return result;
 }
 
-const REVIEWER_TAG_RE = /^reviewed\s*->\s*(?:APPROVE|FIX|BLOCK).*\breviewer=(\S+)/;
+// Require sha= before reviewer= so stray reviewer= tokens in FIX reason text are not parsed
+const REVIEWER_TAG_RE = /\bsha=\S+\s+reviewer=(\S+)\s*$/;
 
 export function extractReviewerFamily(agent) {
   if (!agent) return "unknown";
@@ -326,19 +327,30 @@ export function computeReviewerMetrics(events, { repo } = {}) {
         s.firstPassOpportunities++;
         if (isApprove) {
           s.firstPassApprove++;
-          if (fixes.length === 0 && agent !== "unknown") s.avoidedFix++;
+          // avoidedFix: first-pass approval with no coding fix events preceding this review
+          const firstReviewIdx = taskEvents.indexOf(ev);
+          const hasFixBefore = fixes.some((f) => taskEvents.indexOf(f) < firstReviewIdx);
+          if (!hasFixBefore && agent !== "unknown") s.avoidedFix++;
         }
       }
       if (isFix) {
         s.fixRequested++;
-        const laterApproveIdx = reviews.findIndex((r, j) => j > i && r.event.startsWith("reviewed -> APPROVE"));
+        // Qualifying APPROVE must be in the same cycle (no BLOCK between this FIX and the APPROVE)
+        const laterApproveIdx = reviews.findIndex(
+          (r, j) =>
+            j > i &&
+            r.event.startsWith("reviewed -> APPROVE") &&
+            !reviews.slice(i + 1, j).some((rb) => rb.event.startsWith("reviewed -> BLOCK"))
+        );
         if (laterApproveIdx >= 0) {
           const qualifyingApprove = reviews[laterApproveIdx];
           const nextReview = laterApproveIdx + 1 < reviews.length ? reviews[laterApproveIdx + 1] : null;
+          // Use index ordering (not timestamp) so same-timestamp merges are credited correctly
+          const approveIdx = taskEvents.indexOf(qualifyingApprove);
           const mergedAfterApprove = taskEvents.some(
-            (e) =>
+            (e, ei) =>
               (e.event === "merged" || e.event.startsWith("merged ")) &&
-              e.ts > qualifyingApprove.ts &&
+              ei > approveIdx &&
               (!nextReview || e.ts < nextReview.ts)
           );
           if (mergedAfterApprove) s.fixConverged++;

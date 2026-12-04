@@ -867,6 +867,12 @@ function main() {
     if (role) process.env.CLAWSUB_ROLE = role;
     const sessionKey = typeof flags.session === "string" ? flags.session : (role ?? "main");
     const res = routePrompt(prompt, { sessionKey });
+    if (res.ok && res.provider) {
+      process.env.CLAWSUB_CLI = res.provider;
+      if (res.key && res.key.includes(":")) {
+        process.env.CLAWSUB_MODEL = res.key.slice(res.provider.length + 1);
+      }
+    }
     if (res.authExpiredHints?.length) {
       for (const h of res.authExpiredHints) {
         const nativeCmd = h.loginHint ? ` run \`${h.loginHint}\` then` : "";
