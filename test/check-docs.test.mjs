@@ -141,13 +141,28 @@ test("external links are not checked for existence", () => {
   }
 });
 
-test("anchor-only links are not checked", () => {
+test("link with valid fragment passes", () => {
   const dir = makeTree({
-    "docs/anchors.md": "# Anchors\n\nSee [section](#nowhere).\n",
+    "docs/main.md": "# Main\n\nSee [section](./other.md#my-section).\n",
+    "docs/other.md": "# Other\n\n## My Section\n\nContent.\n",
   });
   try {
     const r = run(dir);
     assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("link with broken fragment fails", () => {
+  const dir = makeTree({
+    "docs/main.md": "# Main\n\nSee [section](./other.md#nonexistent).\n",
+    "docs/other.md": "# Other\n\n## My Section\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("broken fragment"), r.stderr);
   } finally {
     cleanup(dir);
   }
@@ -170,4 +185,106 @@ test("ci.yml wires check-docs via check-docs.mjs script", () => {
     "utf8"
   );
   assert.ok(ci.includes("check-docs.mjs"), "ci.yml must call check-docs.mjs");
+});
+
+test("H1 inside a fenced code block does not satisfy H1 requirement", () => {
+  const dir = makeTree({
+    "docs/no-h1.md": "## Not an H1\n\n```sh\n# This is a shell comment\n```\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("missing top-level H1"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("Setext H1 satisfies H1 requirement", () => {
+  const dir = makeTree({
+    "docs/setext.md": "My Title\n========\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("titled link with existing target passes", () => {
+  const dir = makeTree({
+    "docs/guide.md": '# Guide\n\nSee [other](./other.md "The Other Doc").\n',
+    "docs/other.md": "# Other\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("reference-style link with existing target passes", () => {
+  const dir = makeTree({
+    "docs/ref.md": "# Ref\n\nSee [guide][g].\n\n[g]: ./other.md\n",
+    "docs/other.md": "# Other\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("banned phrase inside tilde-fenced code block is not flagged", () => {
+  const dir = makeTree({
+    "docs/example.md":
+      "# Example\n\n~~~sh\necho 'seamlessly integrated'\n~~~\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("banned phrase in link URL is not flagged", () => {
+  const dir = makeTree({
+    "docs/links.md":
+      "# Links\n\nSee [example](https://seamlessly.example.com/page).\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("npx openclaw-sub-helper is not flagged as bare npx", () => {
+  const dir = makeTree({
+    "docs/install.md": "# Install\n\nRun `npx openclaw-sub-helper` to get started.\n",
+  });
+  try {
+    const r = run(dir, { CLAWSUB_REGISTRY_STATUS: "404" });
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("npx with quoted openclaw-sub is flagged when package is 404", () => {
+  const dir = makeTree({
+    "docs/install.md": '# Install\n\nRun `npx "openclaw-sub"` to get started.\n',
+  });
+  try {
+    const r = run(dir, { CLAWSUB_REGISTRY_STATUS: "404" });
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("bare"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
 });

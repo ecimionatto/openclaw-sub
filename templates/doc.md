@@ -44,4 +44,4 @@
 
 ---
 
-> AI-authored: this document was generated or revised by an AI agent and reviewed by a human maintainer.
+> AI-authored: this document was generated or revised by an AI agent.

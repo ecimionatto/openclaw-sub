@@ -28,9 +28,10 @@ const DOC_FILES = [
   "skills/clawsub/SKILL.md",
 ];
 
-// Matches bare `npx openclaw-sub` (with optional flags and version) but not `npx github:...`
-// Allows backticks, quotes, punctuation, and open-parens before `npx`.
-const BAD_RE = /(?<![a-zA-Z0-9:/])npx(?:\s+-\S+)*\s+openclaw-sub(?:@\S+)?/g;
+// Matches bare `npx openclaw-sub` (with optional flags, quotes, and version) but not `npx github:...`
+// and not `npx openclaw-sub-*` subpackages. Kept in sync with check-docs.mjs (CS-40).
+const BAD_RE =
+  /(?<![a-zA-Z0-9:/])npx(?:\s+-\S+)*\s+"?openclaw-sub(?:@[^"'\s)]*)?(?![-\w])/g;
 
 function isPublished() {
   const override = process.env.CLAWSUB_REGISTRY_STATUS;

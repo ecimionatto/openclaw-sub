@@ -42,7 +42,7 @@ Every factual claim must be backed by one of:
 Docs written or substantially revised by an AI agent must include this line near the bottom:
 
 ```
-> AI-authored: this document was generated or revised by an AI agent and reviewed by a human maintainer.
+> AI-authored: this document was generated or revised by an AI agent.
 ```
 
 Place it before any license footer. Omit it only when the author can certify 100% human authorship.
@@ -52,7 +52,7 @@ Place it before any license footer. Omit it only when the author can certify 100
 Screenshots must be scrubbed before commit:
 
 - No API tokens, secrets, or bearer strings visible.
-- No prompts that contain personal information.
+- No visible prompts.
 - No email addresses or usernames.
 - No IP addresses or hostnames.
 
@@ -83,3 +83,7 @@ The following phrases are banned from all docs because they signal hype without 
 - `the future of`
 
 Replace each banned phrase with a concrete description of what the feature actually does.
+
+---
+
+> AI-authored: this document was generated or revised by an AI agent.
