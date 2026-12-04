@@ -5,6 +5,7 @@
 [![Node.js >= 18](https://img.shields.io/badge/node-%3E%3D18-brightgreen.svg)](package.json)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-success.svg)](package.json)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-30--day%20cost%20model-orange.svg)](docs/BENCHMARKS.md)
+[![Docs site](https://img.shields.io/badge/docs-ecimionatto.github.io%2Fopenclaw--sub-blue.svg)](https://ecimionatto.github.io/openclaw-sub/)
 
 ---
 
