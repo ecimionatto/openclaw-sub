@@ -9,8 +9,10 @@ import { tmpdir } from 'node:os';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const checker = join(root, 'scripts/check-links.sh');
 
-function runChecker(siteDir, basePath = '/openclaw-sub') {
-  return spawnSync('bash', [checker, siteDir, basePath], { encoding: 'utf8' });
+function runChecker(siteDir, basePath = '/openclaw-sub', siteUrl = '') {
+  const args = [checker, siteDir, basePath];
+  if (siteUrl) args.push(siteUrl);
+  return spawnSync('bash', args, { encoding: 'utf8' });
 }
 
 function makeSite(files) {
@@ -102,6 +104,109 @@ test('check-links.sh exits nonzero for missing fragment anchor', () => {
     assert.notEqual(result.status, 0, 'expected nonzero exit for broken fragment');
     assert.ok(result.stdout.includes('BROKEN'), `expected BROKEN in output:\n${result.stdout}`);
     assert.ok(result.stdout.includes('#nonexistent'), 'output must name the broken fragment');
+  } finally {
+    rmSync(site, { recursive: true, force: true });
+  }
+});
+
+test('check-links.sh exits nonzero when site directory is missing', () => {
+  const result = runChecker('/tmp/does-not-exist-clawsub-pages-xyz');
+  assert.notEqual(result.status, 0, 'expected nonzero exit for missing site dir');
+  assert.ok(result.stdout.includes('ERROR') || result.stderr.includes('ERROR'),
+    `expected ERROR message:\n${result.stdout}${result.stderr}`);
+});
+
+test('check-links.sh exits nonzero when no HTML files are found', () => {
+  const site = makeSite({
+    'README.txt': 'no html here',
+  });
+  try {
+    const result = runChecker(site);
+    assert.notEqual(result.status, 0, 'expected nonzero exit when no HTML found');
+    assert.ok(result.stdout.includes('ERROR') || result.stderr.includes('ERROR'),
+      `expected ERROR message:\n${result.stdout}${result.stderr}`);
+  } finally {
+    rmSync(site, { recursive: true, force: true });
+  }
+});
+
+test('check-links.sh exits nonzero for root-relative link missing base path prefix', () => {
+  const site = makeSite({
+    'index.html': '<html><body><a href="/docs/">missing prefix</a></body></html>',
+    'docs/index.html': '<html><body>docs</body></html>',
+  });
+  try {
+    const result = runChecker(site);
+    assert.notEqual(result.status, 0, 'expected nonzero exit for root-relative without base prefix');
+    assert.ok(result.stdout.includes('BROKEN'), `expected BROKEN:\n${result.stdout}`);
+    assert.ok(result.stdout.includes('/docs/'), 'output must name the broken link');
+  } finally {
+    rmSync(site, { recursive: true, force: true });
+  }
+});
+
+test('check-links.sh resolves relative links and reports broken ones', () => {
+  const site = makeSite({
+    'docs/index.html': '<html><body><a href="../nonexistent/">relative broken</a></body></html>',
+    'index.html': '<html><body>home</body></html>',
+  });
+  try {
+    const result = runChecker(site);
+    assert.notEqual(result.status, 0, 'expected nonzero exit for broken relative link');
+    assert.ok(result.stdout.includes('BROKEN'), `expected BROKEN:\n${result.stdout}`);
+  } finally {
+    rmSync(site, { recursive: true, force: true });
+  }
+});
+
+test('check-links.sh validates single-quoted hrefs', () => {
+  const site = makeSite({
+    'index.html': "<html><body><a href='/openclaw-sub/missing/'>single-quoted broken</a></body></html>",
+  });
+  try {
+    const result = runChecker(site);
+    assert.notEqual(result.status, 0, 'expected nonzero exit for broken single-quoted href');
+    assert.ok(result.stdout.includes('BROKEN'), `expected BROKEN:\n${result.stdout}`);
+  } finally {
+    rmSync(site, { recursive: true, force: true });
+  }
+});
+
+test('check-links.sh does not false-positive on fragment with dot when id has different char', () => {
+  const site = makeSite({
+    'index.html': '<html><body><a href="#section.1">dot fragment</a><section id="sectionX1">x</section></body></html>',
+  });
+  try {
+    const result = runChecker(site);
+    assert.notEqual(result.status, 0, 'expected nonzero: #section.1 must not match id="sectionX1"');
+    assert.ok(result.stdout.includes('BROKEN'), `expected BROKEN:\n${result.stdout}`);
+  } finally {
+    rmSync(site, { recursive: true, force: true });
+  }
+});
+
+test('check-links.sh passes for link with query string and fragment', () => {
+  const site = makeSite({
+    'index.html': '<html><body><a href="/openclaw-sub/docs/?view=full#intro">query+fragment</a></body></html>',
+    'docs/index.html': '<html><body><section id="intro">intro</section></body></html>',
+  });
+  try {
+    const result = runChecker(site);
+    assert.equal(result.status, 0, `expected exit 0 for query+fragment link:\n${result.stdout}${result.stderr}`);
+    assert.ok(result.stdout.includes('OK'), 'expected OK message');
+  } finally {
+    rmSync(site, { recursive: true, force: true });
+  }
+});
+
+test('check-links.sh exits nonzero for same-site absolute broken link', () => {
+  const site = makeSite({
+    'index.html': '<html><body><a href="https://example.github.io/openclaw-sub/missing/">absolute broken</a></body></html>',
+  });
+  try {
+    const result = runChecker(site, '/openclaw-sub', 'https://example.github.io');
+    assert.notEqual(result.status, 0, 'expected nonzero exit for broken same-site absolute link');
+    assert.ok(result.stdout.includes('BROKEN'), `expected BROKEN:\n${result.stdout}`);
   } finally {
     rmSync(site, { recursive: true, force: true });
   }
