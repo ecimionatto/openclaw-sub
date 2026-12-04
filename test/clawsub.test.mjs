@@ -3081,6 +3081,10 @@ test("compactBatonSession: condenses older turns into summary, keeps maxTurns ve
   }
   saveBatonStore(store, tmpDir);
 
+  const beforeCompact = loadBatonStore(tmpDir);
+  const originalTurn4 = beforeCompact.sessions.main.turns[3];
+  const originalTurn5 = beforeCompact.sessions.main.turns[4];
+
   const result = compactBatonSession("main", { maxTurns: 2, stateDir: tmpDir });
   assert.equal(result.compacted, 3);
   assert.equal(result.kept, 2);
@@ -3089,14 +3093,8 @@ test("compactBatonSession: condenses older turns into summary, keeps maxTurns ve
   const turns = updated.sessions.main.turns;
   assert.equal(turns.length, 3, "1 summary + 2 kept");
   assert.ok(turns[0].prompt.includes("Compacted History: 3 earlier turns"), "summary entry present");
-  assert.equal(turns[1].turnId, 4, "fourth turn preserved verbatim");
-  assert.equal(turns[2].turnId, 5, "fifth turn preserved verbatim");
-  assert.equal(turns[1].prompt, "prompt 4", "prompt field intact");
-  assert.equal(turns[1].response, "response 4", "response field intact");
-  assert.equal(turns[1].provider, "claude", "provider field intact");
-  assert.ok(turns[1].timestamp instanceof Date || typeof turns[1].timestamp === "string", "timestamp present");
-  assert.equal(turns[2].prompt, "prompt 5", "last turn prompt intact");
-  assert.equal(turns[2].response, "response 5", "last turn response intact");
+  assert.deepStrictEqual(turns[1], originalTurn4, "fourth turn deep-equal to original persisted value");
+  assert.deepStrictEqual(turns[2], originalTurn5, "fifth turn deep-equal to original persisted value");
 });
 
 test("compactBatonSession: no-op when turns <= maxTurns", () => {
@@ -3276,14 +3274,40 @@ test("compactBatonSession: throws on invalid maxTurns", () => {
 
 test("clawsub baton --compact rejects invalid --max-turns values", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-badarg-"));
-  saveBatonStore({ sessions: {} }, tmpDir);
+  const seedStore = { sessions: {} };
+  for (let i = 1; i <= 5; i++) {
+    recordCompletedTurn(seedStore, {
+      sessionKey: "main",
+      provider: "claude",
+      prompt: `prompt ${i}`,
+      response: `response ${i}`,
+      now: new Date(`2025-01-0${i}T00:00:00Z`),
+    });
+  }
+  saveBatonStore(seedStore, tmpDir);
+  const originalStore = loadBatonStore(tmpDir);
 
-  for (const bad of ["2abc", "2.5", "abc", "-1", "0"]) {
+  const badArgs = [
+    ["--max-turns", "2abc"],
+    ["--max-turns", "2.5"],
+    ["--max-turns", "abc"],
+    ["--max-turns", "-1"],
+    ["--max-turns", "0"],
+    ["--max-turns"],
+  ];
+  for (const extraArgs of badArgs) {
     const result = spawnSync(
       process.execPath,
-      [new URL("../bin/clawsub.mjs", import.meta.url).pathname, "baton", "--compact", "--max-turns", bad],
+      [new URL("../bin/clawsub.mjs", import.meta.url).pathname, "baton", "--compact", ...extraArgs],
       { encoding: "utf8", env: { ...process.env, CLAWSUB_HOME: tmpDir } }
     );
-    assert.notEqual(result.status, 0, `expected non-zero exit for --max-turns ${bad}`);
+    const label = extraArgs.join(" ");
+    assert.notEqual(result.status, 0, `expected non-zero exit for ${label}`);
+    const afterStore = loadBatonStore(tmpDir);
+    assert.deepStrictEqual(
+      afterStore.sessions,
+      originalStore.sessions,
+      `baton file must be unchanged after invalid invocation: ${label}`
+    );
   }
 });
