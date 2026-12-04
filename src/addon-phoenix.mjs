@@ -1,6 +1,7 @@
 import { execSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
@@ -21,8 +22,44 @@ function shellQuote(p) {
   return "'" + String(p).replace(/'/g, "'\\''") + "'";
 }
 
-function systemdQuotePath(p) {
-  return String(p).includes(" ") ? `"${String(p).replace(/"/g, '\\"')}"` : String(p);
+function systemdEscapePath(p) {
+  const escaped = String(p)
+    .replace(/\\/g, () => "\\\\")
+    .replace(/"/g, () => '\\"')
+    .replace(/\$/g, () => "\\$")
+    .replace(/%/g, () => "%%");
+  return `"${escaped}"`;
+}
+
+export function createLanProxyHandler({ username, password, targetPort }) {
+  const expected = "Basic " + Buffer.from(`${username}:${password}`).toString("base64");
+  return function handler(req, res) {
+    if (req.headers.authorization !== expected) {
+      res.writeHead(401, { "WWW-Authenticate": 'Basic realm="clawsub Phoenix"', "Content-Type": "text/plain" });
+      res.end("Unauthorized");
+      return;
+    }
+    if (req.url === "/" || req.url === "/summary") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>clawsub</title></head>' +
+        '<body><h1>clawsub Phoenix Dashboard</h1>' +
+        '<p><a href="/app">Open full Phoenix UI</a></p>' +
+        "</body></html>"
+      );
+      return;
+    }
+    const fwdHeaders = Object.assign({}, req.headers);
+    delete fwdHeaders.authorization;
+    fwdHeaders.host = "127.0.0.1";
+    const opts = { host: "127.0.0.1", port: targetPort, path: req.url, method: req.method, headers: fwdHeaders };
+    const proxy = http.request(opts, (pr) => {
+      res.writeHead(pr.statusCode, pr.headers);
+      pr.pipe(res);
+    });
+    proxy.on("error", () => { res.writeHead(502); res.end("Bad Gateway"); });
+    req.pipe(proxy);
+  };
 }
 
 export function generateLanProxyScript() {
@@ -47,7 +84,15 @@ http.createServer((req, res) => {
     res.end("Unauthorized");
     return;
   }
-  const opts = { host: "127.0.0.1", port: targetPort, path: req.url, method: req.method, headers: { ...req.headers, host: "127.0.0.1" } };
+  if (req.url === "/" || req.url === "/summary") {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end("<!DOCTYPE html><html><head><meta charset=\\"UTF-8\\"><title>clawsub</title></head><body><h1>clawsub Phoenix Dashboard</h1><p><a href=\\"/app\\">Open full Phoenix UI</a></p></body></html>");
+    return;
+  }
+  const fwdHeaders = Object.assign({}, req.headers);
+  delete fwdHeaders.authorization;
+  fwdHeaders.host = "127.0.0.1";
+  const opts = { host: "127.0.0.1", port: targetPort, path: req.url, method: req.method, headers: fwdHeaders };
   const proxy = http.request(opts, (pr) => {
     res.writeHead(pr.statusCode, pr.headers);
     pr.pipe(res);
@@ -62,10 +107,11 @@ http.createServer((req, res) => {
 
 export function generatePhoenixVenvCommands({ homeDir = os.homedir() } = {}) {
   const venvDir = path.join(homeDir, ".local", "share", "clawsub", "phoenix-venv");
-  const pipBin = path.join(venvDir, "bin", "pip");
+  const pythonBin = path.join(venvDir, "bin", "python");
   return [
+    "python3 -c 'import venv' 2>/dev/null || sudo apt-get install -y python3-venv python3-pip",
     `python3 -m venv ${shellQuote(venvDir)}`,
-    `${shellQuote(pipBin)} install --quiet arize-phoenix opentelemetry-sdk opentelemetry-exporter-otlp`,
+    `${shellQuote(pythonBin)} -m pip install --quiet arize-phoenix opentelemetry-sdk opentelemetry-exporter-otlp`,
   ];
 }
 
@@ -78,10 +124,10 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=${systemdQuotePath(pythonBin)} -m phoenix.server.main --host 127.0.0.1 --port ${port}
+ExecStart=${systemdEscapePath(pythonBin)} -m phoenix.server.main --host 127.0.0.1 --port ${port}
 Restart=on-failure
 RestartSec=5
-Environment=HOME=${systemdQuotePath(homeDir)}
+Environment=HOME=${systemdEscapePath(homeDir)}
 
 [Install]
 WantedBy=default.target
@@ -92,24 +138,24 @@ export function generateLanProxySystemdUnit({ homeDir = os.homedir(), port = 600
   const resolvedUsername = username || "clawsub";
   const resolvedPassword = password || crypto.randomBytes(12).toString("base64url");
   const proxyScriptPath = path.join(homeDir, ".local", "share", "clawsub", "lan-proxy.mjs");
+  const credsPath = path.join(homeDir, ".local", "share", "clawsub", "proxy-creds");
   const unit = `[Unit]
 Description=Phoenix LAN Proxy - authenticated dashboard (clawsub)
 After=network.target clawsub-phoenix.service
 
 [Service]
 Type=simple
-ExecStart=${systemdQuotePath(nodeBin)} ${systemdQuotePath(proxyScriptPath)}
+ExecStart=${systemdEscapePath(nodeBin)} ${systemdEscapePath(proxyScriptPath)}
 Restart=on-failure
 RestartSec=5
-Environment=CLAWSUB_PROXY_USER=${resolvedUsername}
-Environment=CLAWSUB_PROXY_PASS=${resolvedPassword}
+EnvironmentFile=${systemdEscapePath(credsPath)}
 Environment=CLAWSUB_PHOENIX_PORT=${phoenixPort}
 Environment=CLAWSUB_LAN_PORT=${port}
 
 [Install]
 WantedBy=default.target
 `;
-  return { unit, username: resolvedUsername, password: resolvedPassword, proxyScriptPath };
+  return { unit, username: resolvedUsername, password: resolvedPassword, proxyScriptPath, credsPath };
 }
 
 export function checkUfwStatus({ runner } = {}) {
@@ -136,7 +182,7 @@ export function installPhoenixAddon({ homeDir, port = 6006, lanPort = 6007, lan 
   const resolvedHome = homeDir || os.homedir();
   const venvCmds = generatePhoenixVenvCommands({ homeDir: resolvedHome });
   const phoenixUnit = generatePhoenixSystemdUnit({ homeDir: resolvedHome, port });
-  const { unit: lanUnit, username, password, proxyScriptPath } = generateLanProxySystemdUnit({
+  const { unit: lanUnit, username, password, proxyScriptPath, credsPath } = generateLanProxySystemdUnit({
     homeDir: resolvedHome,
     port: lanPort,
     phoenixPort: port,
@@ -156,6 +202,7 @@ export function installPhoenixAddon({ homeDir, port = 6006, lanPort = 6007, lan 
     ...venvCmds.map((cmd) => ({ type: "shell", cmd })),
     { type: "write", path: phoenixServicePath, content: phoenixUnit },
     ...(lan ? [
+      { type: "write-creds", path: credsPath, content: `CLAWSUB_PROXY_USER=${username}\nCLAWSUB_PROXY_PASS=${password}\n` },
       { type: "write", path: proxyScriptPath, content: proxyScript },
       { type: "write", path: lanServicePath, content: lanUnit },
     ] : []),
@@ -198,6 +245,15 @@ export function installPhoenixAddon({ homeDir, port = 6006, lanPort = 6007, lan 
       } catch (err) {
         executed.push({ ...step, ok: false, error: err.message });
         return { ok: false, executed, error: `Failed to write: ${step.path}` };
+      }
+    } else if (step.type === "write-creds") {
+      try {
+        fs.mkdirSync(path.dirname(step.path), { recursive: true });
+        fs.writeFileSync(step.path, step.content, { encoding: "utf8", mode: 0o600 });
+        executed.push({ ...step, ok: true });
+      } catch (err) {
+        executed.push({ ...step, ok: false, error: err.message });
+        return { ok: false, executed, error: `Failed to write credentials: ${step.path}` };
       }
     }
   }

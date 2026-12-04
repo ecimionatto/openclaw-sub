@@ -25,35 +25,34 @@ export function parsePRLog(logContent, { now = new Date() } = {}) {
   todayStart.setUTCHours(0, 0, 0, 0);
 
   for (const line of lines) {
-    const m = line.match(/^(\S+)\s+repo:\S+\s+task:(\S+)\s+(\w+)/);
-    const taskId = m ? m[2] : (() => { const ml = line.match(/task:(\S+)\s+(\w+)/); return ml ? ml[1] : null; })();
-    const event = m ? m[3] : (() => { const ml = line.match(/task:(\S+)\s+(\w+)/); return ml ? ml[2] : null; })();
-    if (!taskId || !event) continue;
-
-    const ts = m ? new Date(m[1]) : null;
-    const prev = state.get(taskId);
+    const m = line.match(/^(\S+)\s+repo:(\S+)\s+task:(\S+)\s+(\w+)/);
+    if (!m) continue;
+    const [, tsStr, repo, taskId, event] = m;
+    const key = `${repo}:${taskId}`;
+    const ts = new Date(tsStr);
+    const prev = state.get(key);
 
     if (event === "spawned") {
       if (!prev) {
-        state.set(taskId, "queued");
-        prs.queued.push(taskId);
+        state.set(key, "queued");
+        prs.queued.push(key);
       }
     } else if (event === "opened") {
       if (prev === "queued") {
-        prs.queued.splice(prs.queued.indexOf(taskId), 1);
-        prs.active.push(taskId);
-        state.set(taskId, "active");
+        prs.queued.splice(prs.queued.indexOf(key), 1);
+        prs.active.push(key);
+        state.set(key, "active");
       } else if (!prev) {
-        prs.active.push(taskId);
-        state.set(taskId, "active");
+        prs.active.push(key);
+        state.set(key, "active");
       }
     } else if (event === "merged") {
       if (prev !== "merged") {
-        if (prev === "queued") prs.queued.splice(prs.queued.indexOf(taskId), 1);
-        else if (prev === "active") prs.active.splice(prs.active.indexOf(taskId), 1);
-        prs.merged.push(taskId);
-        state.set(taskId, "merged");
-        if (ts && !isNaN(ts) && ts >= todayStart) prs.mergedToday++;
+        if (prev === "queued") prs.queued.splice(prs.queued.indexOf(key), 1);
+        else if (prev === "active") prs.active.splice(prs.active.indexOf(key), 1);
+        prs.merged.push(key);
+        state.set(key, "merged");
+        if (!isNaN(ts) && ts >= todayStart && ts <= now) prs.mergedToday++;
       }
     }
   }
@@ -124,7 +123,7 @@ export function renderDashboardHtml({
       :root { --bg: #f8fafc; --card-bg: #ffffff; --text: #1e293b; --text-muted: #64748b; }
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; padding: var(--gap); min-height: 100vh; }
+    body { background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; padding: var(--gap); min-height: 100vh; overflow-x: hidden; max-width: 100%; }
     h1 { font-size: 1.1rem; color: var(--text-muted); margin-bottom: var(--gap); }
     .kpi-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--gap); margin-bottom: var(--gap); }
     .kpi-card { background: var(--card-bg); border-radius: var(--radius); padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 4px; }
@@ -164,7 +163,6 @@ export function renderDashboardHtml({
 }
 
 export function renderDashboard({ logPath, boardPath, outputPath, phoenixUrl, spans = [], now = new Date() } = {}) {
-  void boardPath;
   let prs = { active: [], queued: [], merged: [], mergedToday: 0 };
 
   if (logPath) {
@@ -177,8 +175,35 @@ export function renderDashboard({ logPath, boardPath, outputPath, phoenixUrl, sp
     prs = parsePRLog(logContent, { now });
   }
 
+  if (boardPath) {
+    let boardContent;
+    try {
+      boardContent = fs.readFileSync(boardPath, "utf8");
+    } catch (err) {
+      return { ok: false, error: `Cannot read board file ${boardPath}: ${err.message}` };
+    }
+    let board;
+    try {
+      board = JSON.parse(boardContent);
+    } catch (err) {
+      return { ok: false, error: `Cannot parse board file ${boardPath}: ${err.message}` };
+    }
+    if (Array.isArray(board?.tasks)) {
+      for (const task of board.tasks) {
+        const id = String(task.id);
+        if (task.status === "active" && !prs.active.includes(id)) prs.active.push(id);
+        else if (task.status === "queued" && !prs.queued.includes(id)) prs.queued.push(id);
+        else if (task.status === "merged" && !prs.merged.includes(id)) prs.merged.push(id);
+      }
+    }
+  }
+
   const oneHourAgo = new Date(Number(now) - 60 * 60 * 1000);
-  const recentSpans = (spans || []).filter((s) => !s.timestamp || new Date(s.timestamp) >= oneHourAgo);
+  const recentSpans = (spans || []).filter((s) => {
+    if (!s.timestamp) return false;
+    const t = new Date(s.timestamp);
+    return !isNaN(t) && t >= oneHourAgo && t <= now;
+  });
 
   const html = renderDashboardHtml({
     prs,

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -8,6 +9,7 @@ import {
   checkUfwActive,
   checkUfwStatus,
   createAuthChecker,
+  createLanProxyHandler,
   generateLanProxyScript,
   generateLanProxySystemdUnit,
   generatePhoenixSystemdUnit,
@@ -66,15 +68,119 @@ test("generateLanProxyScript returns a non-empty Node.js script with auth enforc
   assert.ok(script.includes("WWW-Authenticate"), "must send WWW-Authenticate header");
   assert.ok(script.includes("http.createServer"), "must create HTTP server");
   assert.ok(script.includes("http.request"), "must proxy to Phoenix");
+  assert.ok(script.includes("delete fwdHeaders.authorization"), "must strip auth header before forwarding");
+  assert.ok(script.includes("/summary"), "must serve summary route");
+});
+
+test("LAN proxy handler - 401 for missing auth", (_, done) => {
+  const mockPhoenix = http.createServer((_req, res) => { res.writeHead(200); res.end("phoenix"); });
+  mockPhoenix.listen(0, "127.0.0.1", () => {
+    const phoenixPort = mockPhoenix.address().port;
+    const handler = createLanProxyHandler({ username: "u", password: "p", targetPort: phoenixPort });
+    const proxyServer = http.createServer(handler);
+    proxyServer.listen(0, "127.0.0.1", () => {
+      const proxyPort = proxyServer.address().port;
+      const req = http.request({ host: "127.0.0.1", port: proxyPort, path: "/whatever" }, (res) => {
+        assert.equal(res.statusCode, 401);
+        proxyServer.close();
+        mockPhoenix.close();
+        done();
+      });
+      req.on("error", done);
+      req.end();
+    });
+  });
+});
+
+test("LAN proxy handler - 401 for wrong credentials", (_, done) => {
+  const mockPhoenix = http.createServer((_req, res) => { res.writeHead(200); res.end("phoenix"); });
+  mockPhoenix.listen(0, "127.0.0.1", () => {
+    const phoenixPort = mockPhoenix.address().port;
+    const handler = createLanProxyHandler({ username: "u", password: "p", targetPort: phoenixPort });
+    const proxyServer = http.createServer(handler);
+    proxyServer.listen(0, "127.0.0.1", () => {
+      const proxyPort = proxyServer.address().port;
+      const wrongAuth = "Basic " + Buffer.from("u:wrong").toString("base64");
+      const req = http.request({ host: "127.0.0.1", port: proxyPort, path: "/whatever", headers: { authorization: wrongAuth } }, (res) => {
+        assert.equal(res.statusCode, 401);
+        proxyServer.close();
+        mockPhoenix.close();
+        done();
+      });
+      req.on("error", done);
+      req.end();
+    });
+  });
+});
+
+test("LAN proxy handler - summary route returns HTML with Phoenix link", (_, done) => {
+  const mockPhoenix = http.createServer((_req, res) => { res.writeHead(200); res.end("phoenix"); });
+  mockPhoenix.listen(0, "127.0.0.1", () => {
+    const phoenixPort = mockPhoenix.address().port;
+    const handler = createLanProxyHandler({ username: "u", password: "p", targetPort: phoenixPort });
+    const proxyServer = http.createServer(handler);
+    proxyServer.listen(0, "127.0.0.1", () => {
+      const proxyPort = proxyServer.address().port;
+      const auth = "Basic " + Buffer.from("u:p").toString("base64");
+      const req = http.request({ host: "127.0.0.1", port: proxyPort, path: "/", headers: { authorization: auth } }, (res) => {
+        assert.equal(res.statusCode, 200);
+        let body = "";
+        res.on("data", (d) => { body += d; });
+        res.on("end", () => {
+          assert.ok(body.includes("Phoenix"), "summary must mention Phoenix");
+          assert.ok(body.includes("/app"), "summary must link to Phoenix UI");
+          proxyServer.close();
+          mockPhoenix.close();
+          done();
+        });
+      });
+      req.on("error", done);
+      req.end();
+    });
+  });
+});
+
+test("LAN proxy handler - correct credentials reach Phoenix without auth header", (_, done) => {
+  let receivedAuth;
+  const mockPhoenix = http.createServer((req, res) => {
+    receivedAuth = req.headers.authorization;
+    res.writeHead(200);
+    res.end("phoenix response");
+  });
+  mockPhoenix.listen(0, "127.0.0.1", () => {
+    const phoenixPort = mockPhoenix.address().port;
+    const handler = createLanProxyHandler({ username: "u", password: "p", targetPort: phoenixPort });
+    const proxyServer = http.createServer(handler);
+    proxyServer.listen(0, "127.0.0.1", () => {
+      const proxyPort = proxyServer.address().port;
+      const auth = "Basic " + Buffer.from("u:p").toString("base64");
+      const req = http.request({ host: "127.0.0.1", port: proxyPort, path: "/traces", headers: { authorization: auth } }, (res) => {
+        let body = "";
+        res.on("data", (d) => { body += d; });
+        res.on("end", () => {
+          assert.equal(res.statusCode, 200);
+          assert.equal(body, "phoenix response");
+          assert.equal(receivedAuth, undefined, "must strip authorization header before forwarding");
+          proxyServer.close();
+          mockPhoenix.close();
+          done();
+        });
+      });
+      req.on("error", done);
+      req.end();
+    });
+  });
 });
 
 test("generatePhoenixVenvCommands returns pip install commands scoped to homeDir", () => {
   const cmds = generatePhoenixVenvCommands({ homeDir: "/tmp/test-home" });
   assert.ok(Array.isArray(cmds));
   assert.ok(cmds.length >= 2);
-  assert.ok(cmds[0].includes("/tmp/test-home"), "venv path must be under homeDir");
+  assert.ok(cmds.some((c) => c.includes("/tmp/test-home")), "venv path must be under homeDir");
   assert.ok(cmds.some((c) => c.includes("arize-phoenix")), "must install arize-phoenix");
   assert.ok(!cmds.some((c) => c.includes("/home/ecimio")), "must not hardcode user path");
+  assert.ok(cmds.some((c) => c.includes("-m pip")), "must invoke pip via python -m pip");
+  assert.ok(cmds.some((c) => c.includes("venv")), "must check/install venv prerequisite");
 });
 
 test("generatePhoenixSystemdUnit produces valid unit with correct port and no hardcoded paths", () => {
@@ -88,8 +194,14 @@ test("generatePhoenixSystemdUnit produces valid unit with correct port and no ha
   assert.ok(!unit.includes("/home/ecimio"), "must not hardcode user paths");
 });
 
-test("generateLanProxySystemdUnit includes credentials and correct port", () => {
-  const { unit, username, password } = generateLanProxySystemdUnit({
+test("generatePhoenixSystemdUnit escapes special chars in paths", () => {
+  const unit = generatePhoenixSystemdUnit({ homeDir: "/home/my$user/with%spaces", port: 6006 });
+  assert.ok(!unit.includes("my$user"), "must escape dollar sign — unescaped 'my$user' must not appear");
+  assert.ok(!unit.includes("with%spaces"), "must escape percent sign — unescaped '%spaces' must not appear");
+});
+
+test("generateLanProxySystemdUnit includes EnvironmentFile for credentials", () => {
+  const { unit, username, password, credsPath } = generateLanProxySystemdUnit({
     homeDir: "/tmp/test-home",
     port: 6007,
     phoenixPort: 6006,
@@ -98,8 +210,10 @@ test("generateLanProxySystemdUnit includes credentials and correct port", () => 
   assert.ok(unit.includes("6007"), "must reference LAN port");
   assert.ok(typeof username === "string" && username.length > 0, "must have username");
   assert.ok(typeof password === "string" && password.length > 0, "must have password");
-  assert.ok(unit.includes("CLAWSUB_PROXY_USER"), "must set user env var");
-  assert.ok(unit.includes("CLAWSUB_PROXY_PASS"), "must set pass env var");
+  assert.ok(unit.includes("EnvironmentFile="), "must use EnvironmentFile for credentials");
+  assert.ok(!unit.includes("CLAWSUB_PROXY_USER="), "must not embed user in unit directly");
+  assert.ok(!unit.includes("CLAWSUB_PROXY_PASS="), "must not embed pass in unit directly");
+  assert.ok(typeof credsPath === "string" && credsPath.length > 0, "must return credsPath");
   assert.ok(!unit.includes("socat"), "must not use socat");
 });
 
@@ -113,13 +227,23 @@ test("generateLanProxySystemdUnit accepts custom username/password", () => {
   assert.equal(password, "mypass");
 });
 
-test("generateLanProxySystemdUnit quotes paths with spaces in systemd ExecStart", () => {
+test("generateLanProxySystemdUnit quotes paths with special chars in systemd ExecStart", () => {
   const { unit } = generateLanProxySystemdUnit({
     homeDir: "/home/my user/with spaces",
     port: 6007,
     nodeBin: "/usr/bin/node",
   });
   assert.ok(unit.includes('"'), "must quote paths containing spaces");
+});
+
+test("generateLanProxySystemdUnit escapes dollar sign and percent in paths", () => {
+  const { unit } = generateLanProxySystemdUnit({
+    homeDir: "/home/user$name/dir%test",
+    port: 6007,
+    nodeBin: "/usr/bin/node",
+  });
+  assert.ok(!unit.includes("user$name"), "must escape dollar sign — unescaped 'user$name' must not appear");
+  assert.ok(!unit.includes("dir%test"), "must escape percent sign — unescaped 'dir%test' must not appear");
 });
 
 test("checkUfwStatus returns inactive when ufw output is inactive", () => {
@@ -186,7 +310,7 @@ test("installPhoenixAddon --dry-run returns steps without executing any commands
   }
 });
 
-test("installPhoenixAddon --dry-run with --lan includes LAN service step, proxy script step, and credentials", () => {
+test("installPhoenixAddon --dry-run with --lan includes LAN service step, creds file step, and credentials", () => {
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-phoenix-test-"));
   try {
     const result = installPhoenixAddon({
@@ -203,6 +327,10 @@ test("installPhoenixAddon --dry-run with --lan includes LAN service step, proxy 
     assert.ok(
       result.steps.some((s) => s.type === "write" && s.path.includes("lan-proxy.mjs")),
       "must include proxy script write step"
+    );
+    assert.ok(
+      result.steps.some((s) => s.type === "write-creds" && s.path.includes("proxy-creds")),
+      "must include credentials file write step with restricted permissions"
     );
     assert.ok(result.credentials !== null, "must return credentials when --lan");
     assert.ok(typeof result.credentials.username === "string");
@@ -251,7 +379,29 @@ test("installPhoenixAddon --dry-run exposes ufwStatus for unknown ufw state", ()
   assert.equal(result.ufwCmd, null, "ufwCmd must be null when status is unknown");
 });
 
-test("parsePRLog correctly tracks PR state from log events", () => {
+test("installPhoenixAddon --dry-run writes creds file with restricted permissions", () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-phoenix-test-"));
+  try {
+    const result = installPhoenixAddon({
+      homeDir: tmpHome,
+      lan: true,
+      dryRun: false,
+      runner: () => {},
+    });
+    assert.equal(result.ok, true);
+    const credsStep = result.executed.find((s) => s.type === "write-creds");
+    assert.ok(credsStep, "must have executed a write-creds step");
+    const stat = fs.statSync(credsStep.path);
+    assert.equal(stat.mode & 0o777, 0o600, "creds file must have 0o600 permissions");
+    const content = fs.readFileSync(credsStep.path, "utf8");
+    assert.ok(content.includes("CLAWSUB_PROXY_USER="), "creds file must contain user");
+    assert.ok(content.includes("CLAWSUB_PROXY_PASS="), "creds file must contain pass");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("parsePRLog correctly tracks PR state from log events (keyed by repo:task)", () => {
   const log = [
     "2026-11-26T10:00:00Z repo:org/repo task:T-01 spawned",
     "2026-11-26T10:01:00Z repo:org/repo task:T-01 opened",
@@ -262,9 +412,22 @@ test("parsePRLog correctly tracks PR state from log events", () => {
   ].join("\n");
 
   const prs = parsePRLog(log);
-  assert.deepEqual(prs.merged, ["T-01"]);
-  assert.deepEqual(prs.active, ["T-02"]);
-  assert.deepEqual(prs.queued, ["T-03"]);
+  assert.deepEqual(prs.merged, ["org/repo:T-01"]);
+  assert.deepEqual(prs.active, ["org/repo:T-02"]);
+  assert.deepEqual(prs.queued, ["org/repo:T-03"]);
+});
+
+test("parsePRLog keeps identical task IDs from different repos separate", () => {
+  const log = [
+    "2026-11-26T10:00:00Z repo:org/repo-a task:T-01 spawned",
+    "2026-11-26T10:01:00Z repo:org/repo-a task:T-01 opened",
+    "2026-11-26T10:00:00Z repo:org/repo-b task:T-01 spawned",
+    "2026-11-26T10:01:00Z repo:org/repo-b task:T-01 opened",
+  ].join("\n");
+  const prs = parsePRLog(log);
+  assert.equal(prs.active.length, 2, "must track T-01 from two different repos as separate entries");
+  assert.ok(prs.active.includes("org/repo-a:T-01"), "must include repo-a entry");
+  assert.ok(prs.active.includes("org/repo-b:T-01"), "must include repo-b entry");
 });
 
 test("parsePRLog returns empty lists for empty input", () => {
@@ -282,8 +445,8 @@ test("parsePRLog ignores duplicate events for the same task", () => {
     "2026-11-26T10:01:30Z repo:org/repo task:T-01 opened",
   ].join("\n");
   const prs = parsePRLog(log);
-  assert.equal(prs.active.filter((id) => id === "T-01").length, 1, "must not duplicate active entries");
-  assert.equal(prs.queued.filter((id) => id === "T-01").length, 0, "must not remain in queued");
+  assert.equal(prs.active.filter((id) => id === "org/repo:T-01").length, 1, "must not duplicate active entries");
+  assert.equal(prs.queued.filter((id) => id === "org/repo:T-01").length, 0, "must not remain in queued");
 });
 
 test("parsePRLog handles direct queue-to-merge transition without opened event", () => {
@@ -294,19 +457,21 @@ test("parsePRLog handles direct queue-to-merge transition without opened event",
   const prs = parsePRLog(log);
   assert.deepEqual(prs.queued, [], "must remove from queued on direct merge");
   assert.deepEqual(prs.active, [], "must not be in active");
-  assert.deepEqual(prs.merged, ["T-10"], "must be in merged");
+  assert.deepEqual(prs.merged, ["org/repo:T-10"], "must be in merged");
 });
 
-test("parsePRLog counts mergedToday using real time window", () => {
+test("parsePRLog counts mergedToday using real time window and excludes future merges", () => {
   const now = new Date("2026-11-26T18:00:00Z");
   const log = [
     "2026-11-26T10:00:00Z repo:org/repo task:T-01 spawned",
     "2026-11-26T10:01:00Z repo:org/repo task:T-01 merged",
     "2026-11-25T23:59:00Z repo:org/repo task:T-02 spawned",
     "2026-11-25T23:59:30Z repo:org/repo task:T-02 merged",
+    "2026-11-26T20:00:00Z repo:org/repo task:T-03 spawned",
+    "2026-11-26T20:01:00Z repo:org/repo task:T-03 merged",
   ].join("\n");
   const prs = parsePRLog(log, { now });
-  assert.equal(prs.mergedToday, 1, "only today's merge should count");
+  assert.equal(prs.mergedToday, 1, "only today's merge within [todayStart, now] should count — not yesterday's or future");
 });
 
 test("renderDashboardHtml returns valid HTML with 4 KPI cards", () => {
@@ -349,10 +514,18 @@ test("renderDashboardHtml accepts valid HTTPS phoenix URL", () => {
   assert.ok(html.includes("https://192.168.1.100:6006"), "must allow valid HTTPS URLs");
 });
 
-test("renderDashboardHtml includes word-break CSS for long IDs", () => {
-  const html = renderDashboardHtml({});
+test("renderDashboardHtml includes word-break and overflow-x:hidden for narrow viewport", () => {
+  const longId = "org/very-long-repository-name-that-exceeds-screen:TASK-" + "X".repeat(60);
+  const longSpanName = "agent.operation." + "y".repeat(80);
+  const html = renderDashboardHtml({
+    prs: { active: [longId], queued: [], merged: [] },
+    spans: [{ name: longSpanName, duration: 100 }],
+  });
   assert.ok(html.includes("word-break"), "must include word-break CSS");
   assert.ok(html.includes("overflow-wrap"), "must include overflow-wrap CSS");
+  assert.ok(html.includes("overflow-x: hidden"), "body must have overflow-x: hidden to prevent horizontal scroll at narrow viewport");
+  assert.ok(html.includes(longId.replace(/</g, "&lt;").replace(/>/g, "&gt;") || longId), "must render long IDs");
+  assert.ok(!html.includes("overflow-x: scroll"), "must not force horizontal scroll");
 });
 
 test("renderDashboardHtml dark mode uses CSS custom properties and media query", () => {
@@ -386,14 +559,58 @@ test("renderDashboard with no log path returns empty dashboard successfully", ()
   assert.ok(result.html, "must return html");
 });
 
-test("renderDashboard filters spans to 1h window", () => {
+test("renderDashboard filters spans to 1h window and excludes future spans", () => {
   const now = new Date("2026-11-26T12:00:00Z");
   const spans = [
     { name: "recent-span", duration: 100, timestamp: "2026-11-26T11:30:00Z" },
     { name: "old-span", duration: 200, timestamp: "2026-11-26T10:00:00Z" },
+    { name: "future-span", duration: 50, timestamp: "2026-11-26T13:00:00Z" },
+    { name: "undated-span", duration: 75 },
   ];
   const result = renderDashboard({ spans, now });
   assert.equal(result.ok, true);
   assert.ok(result.html.includes("recent-span"), "must include recent span");
   assert.ok(!result.html.includes("old-span"), "must exclude span older than 1h");
+  assert.ok(!result.html.includes("future-span"), "must exclude future span");
+  assert.ok(!result.html.includes("undated-span"), "must exclude undated span");
+});
+
+test("renderDashboard loads boardPath fixture and merges tasks into dashboard", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-board-test-"));
+  try {
+    const boardPath = path.join(tmpDir, "board.json");
+    fs.writeFileSync(boardPath, JSON.stringify({
+      tasks: [
+        { id: "BOARD-1", status: "active" },
+        { id: "BOARD-2", status: "queued" },
+        { id: "BOARD-3", status: "merged" },
+      ]
+    }), "utf8");
+    const result = renderDashboard({ boardPath });
+    assert.equal(result.ok, true);
+    assert.ok(result.html.includes("BOARD-1"), "must render active task from board");
+    assert.ok(result.html.includes("BOARD-2"), "must render queued task from board");
+    assert.ok(result.html.includes("BOARD-3"), "must render merged task from board");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("renderDashboard returns error when board file is unreadable", () => {
+  const result = renderDashboard({ boardPath: "/nonexistent/board.json" });
+  assert.equal(result.ok, false);
+  assert.ok(result.error.includes("/nonexistent/board.json"));
+});
+
+test("renderDashboard returns error when board file is invalid JSON", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-board-test-"));
+  try {
+    const boardPath = path.join(tmpDir, "board.json");
+    fs.writeFileSync(boardPath, "not json", "utf8");
+    const result = renderDashboard({ boardPath });
+    assert.equal(result.ok, false);
+    assert.ok(result.error.includes("Cannot parse board file"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

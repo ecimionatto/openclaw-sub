@@ -741,9 +741,14 @@ function cmdAddonInstallPhoenix(flags) {
   const phoenixPort = 6006;
   let lanPort = 6007;
   const rawPort = flags.port || flags["lan-port"];
-  if (rawPort) {
+  if (rawPort !== undefined) {
+    if (rawPort === true) { console.error("✗ --port requires a numeric value"); process.exit(1); }
     try { lanPort = validatePort(rawPort); }
     catch (err) { console.error(`✗ ${err.message}`); process.exit(1); }
+  }
+  if (lan && lanPort === phoenixPort) {
+    console.error(`✗ --port ${lanPort} conflicts with Phoenix port ${phoenixPort}. Choose a different LAN port.`);
+    process.exit(1);
   }
 
   if (dryRun) {
@@ -792,17 +797,33 @@ function cmdAddonInstallPhoenix(flags) {
   if (result.ufwCmd) {
     console.log(`\n  UFW is active — run to allow LAN access:`);
     console.log(`    sudo ${result.ufwCmd}`);
+  } else if (lan && result.ufwStatus === "unknown") {
+    console.log(`\n  UFW status unknown — if firewall is active, run:`);
+    console.log(`    sudo ufw allow ${lanPort}/tcp comment 'clawsub Phoenix LAN dashboard'`);
   }
-  console.log(`\n  Phoenix UI: http://localhost:${port}`);
+  console.log(`\n  Phoenix UI: http://localhost:${phoenixPort}`);
   console.log("  Run `clawsub dashboard` to open the mobile summary view.");
 }
 
 async function cmdDashboard(flags) {
+  let spans = [];
+  if (flags["spans-file"]) {
+    try {
+      const spansContent = fs.readFileSync(flags["spans-file"], "utf8");
+      spans = JSON.parse(spansContent);
+      if (!Array.isArray(spans)) throw new Error("spans file must contain a JSON array");
+    } catch (err) {
+      console.error(`✗ Cannot load spans: ${err.message}`);
+      process.exit(1);
+    }
+  }
+
   const result = renderDashboard({
     logPath: flags.log,
     boardPath: flags.board,
     outputPath: flags.output,
     phoenixUrl: flags["phoenix-url"] || "http://localhost:6006",
+    spans,
   });
 
   if (!result.ok) {
