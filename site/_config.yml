@@ -1,0 +1,7 @@
+title: openclaw-sub
+description: Run OpenClaw 24/7 on flat-rate AI subscriptions with $0 extra API bills
+baseurl: "/openclaw-sub"
+url: "https://ecimionatto.github.io"
+theme: minima
+plugins:
+  - jekyll-feed
