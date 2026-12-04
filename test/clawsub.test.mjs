@@ -3063,3 +3063,39 @@ test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
   assert.ok(ciYml.includes("scripts/check-pack.sh"), "ci.yml must reference scripts/check-pack.sh");
   assert.ok(ciYml.includes("check-pack:"), "ci.yml must have a check-pack job");
 });
+
+test("loop-metrics.json fixture has required summary fields and consistent counts", () => {
+  const fixture = JSON.parse(
+    fs.readFileSync(new URL("fixtures/loop-metrics.json", import.meta.url).pathname, "utf8")
+  );
+  assert.ok(fixture.tasks, "fixture must have tasks array");
+  assert.ok(fixture.summary, "fixture must have summary object");
+  assert.equal(fixture.summary.totalTasks, fixture.tasks.length, "totalTasks must match tasks array length");
+  const merged = fixture.tasks.filter((t) => t.mergedAt !== null && !t.blocked);
+  assert.equal(fixture.summary.mergedTasks, merged.length, "mergedTasks must match non-blocked tasks with mergedAt");
+  const blocked = fixture.tasks.filter((t) => t.blocked);
+  assert.equal(fixture.summary.blockedTasks, blocked.length, "blockedTasks must match blocked tasks");
+  assert.ok(
+    fixture.summary.firstPassApprovalRate >= 0 && fixture.summary.firstPassApprovalRate <= 1,
+    "firstPassApprovalRate must be between 0 and 1"
+  );
+  for (const task of fixture.tasks) {
+    assert.ok(typeof task.id === "string", `task ${task.id} must have string id`);
+    assert.ok(typeof task.fixRuns === "number", `task ${task.id} must have numeric fixRuns`);
+    assert.ok(typeof task.rescoped === "boolean", `task ${task.id} must have boolean rescoped`);
+    assert.ok(typeof task.blocked === "boolean", `task ${task.id} must have boolean blocked`);
+  }
+});
+
+test("site/sdlc.md exists and contains required sections", () => {
+  const sdlc = fs.readFileSync(new URL("../site/sdlc.md", import.meta.url).pathname, "utf8");
+  const required = ["mermaid", "Blind Review", "Fix Rounds", "Merge Gate", "Phoenix", "Evals", "Lessons Learned"];
+  for (const section of required) {
+    assert.ok(sdlc.includes(section), `site/sdlc.md must contain section: ${section}`);
+  }
+});
+
+test("docs/SDLC.md exists and links to site/sdlc.md", () => {
+  const docsSdlc = fs.readFileSync(new URL("../docs/SDLC.md", import.meta.url).pathname, "utf8");
+  assert.ok(docsSdlc.includes("site/sdlc.md"), "docs/SDLC.md must link to site/sdlc.md");
+});

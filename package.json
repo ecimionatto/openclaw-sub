@@ -17,6 +17,7 @@
     "skills/",
     "scripts/",
     "docs/",
+    "site/",
     "evals/",
     "loop-pack/",
     ".well-known/",

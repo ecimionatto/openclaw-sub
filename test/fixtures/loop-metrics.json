@@ -1,0 +1,60 @@
+{
+  "generated": "2026-11-26T14:30:00Z",
+  "source": "test/fixtures/work-tick.txt",
+  "repo": "ecimionatto/openclaw-sub",
+  "tasks": [
+    {
+      "id": "CS-01",
+      "spawnedAt": "2026-11-26T10:00:00Z",
+      "mergedAt": "2026-11-26T10:05:00Z",
+      "reviewRounds": [{ "verdict": "APPROVE" }],
+      "fixRuns": 0,
+      "rescoped": false,
+      "blocked": false,
+      "timeToMergeMinutes": 5
+    },
+    {
+      "id": "CS-02",
+      "spawnedAt": "2026-11-26T11:00:00Z",
+      "mergedAt": "2026-11-26T11:10:00Z",
+      "reviewRounds": [{ "verdict": "FIX" }, { "verdict": "APPROVE" }],
+      "fixRuns": 1,
+      "rescoped": false,
+      "blocked": false,
+      "timeToMergeMinutes": 10
+    },
+    {
+      "id": "CS-03",
+      "spawnedAt": "2026-11-26T12:00:00Z",
+      "mergedAt": "2026-11-26T12:20:00Z",
+      "reviewRounds": [
+        { "verdict": "FIX" },
+        { "verdict": "FIX" },
+        { "verdict": "APPROVE" }
+      ],
+      "fixRuns": 2,
+      "rescoped": true,
+      "blocked": false,
+      "timeToMergeMinutes": 20
+    },
+    {
+      "id": "CS-04",
+      "spawnedAt": "2026-11-26T13:00:00Z",
+      "mergedAt": null,
+      "reviewRounds": [{ "verdict": "BLOCK" }],
+      "fixRuns": 0,
+      "rescoped": false,
+      "blocked": true,
+      "timeToMergeMinutes": null
+    }
+  ],
+  "summary": {
+    "totalTasks": 4,
+    "mergedTasks": 3,
+    "blockedTasks": 1,
+    "firstPassApprovalRate": 0.333,
+    "avgFixRunsPerMerge": 1.0,
+    "rescupeRate": 0.333,
+    "avgTimeToMergeMinutes": 11.7
+  }
+}
