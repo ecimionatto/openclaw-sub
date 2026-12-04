@@ -12,10 +12,9 @@ flowchart TD
     B --> C[Open PR on\nfeat/CS-N branch]
     C --> D{Blind reviewer\nAPPROVE / FIX / BLOCK}
     D -->|APPROVE| E[Merge gate\npr-reviewer ✓ + branch protection + CI]
-    D -->|"FIX (rounds 1–2)"| F[Fix round]
-    D -->|"FIX (round 3)"| G[Rescope or discard]
-    F --> D
-    D -->|BLOCK| G
+    D -->|FIX| F[Fix round]
+    F -->|re-submit for review| D
+    D -->|"FIX after 3rd attempt\nor BLOCK"| G[Rescope or discard]
     G -->|rescoped| B
     E --> H[Trunk-based CD\nsemver tag + GitHub Release + npm publish]
     H --> I[Daily standup\nnightly research digest]
@@ -86,11 +85,12 @@ Rescoping is not failure.  The loop log shows that ~25% of tasks hit at least on
 
 The scheduler drives the merge gate: it polls CI and the `pr-reviewer` status check on the current head commit until both pass, then runs the pre-merge gate script.
 
-Required status checks (`main` branch protection):
+Required status checks (`main` branch protection, as configured in the GitHub repository):
 
-- `test` — Node test suite.
-- `check-pack` — package integrity check.
-- `lint` — code style.
+- `test (18)`, `test (20)`, `test (22)` — Node test suite on Node 18, 20, and 22.
+- `Docker e2e (ubuntu-latest)` — Docker-based end-to-end test.
+- `Native e2e (ubuntu-latest / node 20)`, `Native e2e (ubuntu-latest / node 22)` — native e2e on Linux.
+- `Native e2e (macos-latest / node 20)`, `Native e2e (macos-latest / node 22)` — native e2e on macOS.
 - `pr-reviewer` — blind reviewer verdict must be `APPROVE`.
 
 The **pre-merge gate** inspects the diff for native-module changes, `initLlama` calls, or `package.json` version bumps.  If any are found, the gate parks the PR and waits for a `device-verified` label before allowing merge.  This ensures device-only changes are human-verified before shipping.
@@ -123,29 +123,29 @@ There is no staging branch.  `main` is always releasable.
 
 Run `clawsub eval metrics` against a loop-log file to get a snapshot of delivery health.
 
-The numbers below come from the committed fixture at `test/fixtures/work-tick.txt`.  To reproduce:
+The numbers below come from the committed fixture at `test/fixtures/real-work-tick.txt`.  To reproduce:
 
 ```bash
 node ./bin/clawsub.mjs eval metrics \
   --repo ecimionatto/openclaw-sub \
-  --log test/fixtures/work-tick.txt
+  --log test/fixtures/real-work-tick.txt
 ```
 
-The fixture covers the first four tasks tracked on this repo (CS-01 through CS-04).  CS-04 was blocked and never merged.
+The fixture covers three tasks tracked on this repo (CS-04 through CS-06).  CS-04 and CS-05 merged; CS-06 hit the 3-fix-attempt cap and was rescoped.
 
 | Metric | Value | Notes |
 |--------|-------|-------|
-| First-pass approval rate | **25%** | 1 of 4 tasks received APPROVE on the first review round |
-| Fix runs per merged PR | **1.0** avg | CS-01: 0, CS-02: 1, CS-03: 2 fix runs across 3 merged tasks |
-| Rescope rate | **25%** | 1 of 4 tasks rescoped (CS-03); denominator is all tasks |
-| Block rate | **25%** | CS-04 blocked; never merged |
-| Median time to merge | **10 min** | CS-01: 5 min, CS-02: 10 min, CS-03: 20 min |
+| First-pass approval rate | **33.3%** | 1 of 3 tasks (CS-04) received APPROVE on the first review round |
+| Fix runs per merged PR | **0.5** avg | CS-04: 0, CS-05: 1 fix run across 2 merged tasks |
+| Fix convergence rate | **50%** | 1 of 2 tasks that received a FIX verdict eventually merged |
+| Rescope rate | **33.3%** | 1 of 3 tasks rescoped (CS-06); denominator is all tasks |
+| Median time to merge | **80 min** | CS-04: 90 min, CS-05: 70 min |
 
 **What these numbers tell you:**
 
-- A first-pass rate below 50% is a signal that acceptance criteria are too vague, or that tasks are too large.  At 25%, this repo is at the low end; splitting big PRs is the primary lever.
-- An avg of 1.0 fix runs per merge is acceptable for a new repo.  Below 0.5 means reviewers are too lenient.  Above 2.0 means tasks need better upfront scoping.
-- A 25% block rate is high.  CS-04 was blocked because the scope touched system-level init code that required device-verify; the fix is to flag `DV: yes` tasks earlier and schedule them separately.
+- A first-pass rate below 50% is a signal that acceptance criteria are too vague, or that tasks are too large.  At 33%, this repo is at the low end; splitting big PRs is the primary lever.
+- An avg of 0.5 fix runs per merge is healthy for a new repo.  Above 2.0 means tasks need better upfront scoping.
+- CS-06 exhausted all three fix rounds without reaching APPROVE, triggering rescope.  This is expected when task scope is too broad or requirements are ambiguous.
 
 ---
 
@@ -170,15 +170,20 @@ Spans will include attributes like `provider`, `exit_code`, `quota_hit`, `cooldo
 
 ### Running Phoenix locally (once instrumentation lands)
 
+Phoenix opens two listeners by default: an HTTP server (UI + OTLP/HTTP) and a gRPC OTLP collector on port 4317.  Bind both to `127.0.0.1` explicitly:
+
 ```bash
 pip install arize-phoenix
-PHOENIX_HOST=127.0.0.1 phoenix serve --port 6006
+PHOENIX_HOST=127.0.0.1 PHOENIX_GRPC_HOST=127.0.0.1 phoenix serve --port 6006
 ```
 
-Then point the OTEL exporter at the Phoenix traces endpoint:
+This ensures neither the web UI nor the gRPC endpoint is reachable from outside the machine.
+
+Then point the OTEL exporter at the Phoenix traces endpoint using OTLP over HTTP:
 
 ```bash
 export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:6006/v1/traces
+export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
 node ./bin/clawsub.mjs exec claude "explain the baton"
 ```
 
@@ -188,7 +193,37 @@ Open `http://127.0.0.1:6006` in your browser.
 
 **Phoenix must only bind to `127.0.0.1`.** Never expose it on `0.0.0.0` or publish its port externally.
 
-Note: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` takes the full `/v1/traces` URL.  The generic `OTEL_EXPORTER_OTLP_ENDPOINT` variable takes only the base URL and is not recommended here.
+Note: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` takes the full `/v1/traces` URL.  Set `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf` to select OTLP over HTTP explicitly; the generic `OTEL_EXPORTER_OTLP_ENDPOINT` variable is not recommended here.
+
+### Local smoke test
+
+Verify Phoenix is running and the OTLP/HTTP endpoint is reachable by sending a minimal span with `curl`:
+
+```bash
+curl -s -X POST http://127.0.0.1:6006/v1/traces \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "resourceSpans": [{
+      "resource": {
+        "attributes": [{"key": "service.name", "value": {"stringValue": "clawsub-smoke"}}]
+      },
+      "scopeSpans": [{
+        "scope": {"name": "smoke-test"},
+        "spans": [{
+          "traceId": "0af7651916cd43dd8448eb211c80319c",
+          "spanId": "b7ad6b7169203331",
+          "name": "smoke.test",
+          "kind": 1,
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "status": {}
+        }]
+      }]
+    }]
+  }'
+```
+
+A `200 OK` response with an empty JSON body (`{}`) confirms the OTLP/HTTP endpoint is accepting spans.  Refresh `http://127.0.0.1:6006` and you should see the `clawsub-smoke` service appear in the trace list.
 
 ### Views and metrics to watch
 

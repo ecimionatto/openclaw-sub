@@ -3066,7 +3066,7 @@ test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
 
 test("loop-metrics.json fixture matches the repository-keyed schema emitted by clawsub eval metrics --json", () => {
   const fixture = JSON.parse(
-    fs.readFileSync(new URL("fixtures/loop-metrics.json", import.meta.url).pathname, "utf8")
+    fs.readFileSync(new URL("fixtures/loop-metrics.json", import.meta.url), "utf8")
   );
   const repos = Object.keys(fixture);
   assert.ok(repos.length > 0, "fixture must have at least one repository key");
@@ -3081,9 +3081,8 @@ test("loop-metrics.json fixture matches the repository-keyed schema emitted by c
 });
 
 test("clawsub eval metrics output matches committed loop-metrics.json fixture", () => {
-  const logPath = fileURLToPath(new URL("fixtures/work-tick.txt", import.meta.url));
+  const logPath = fileURLToPath(new URL("fixtures/real-work-tick.txt", import.meta.url));
   const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
-  const fixturePath = fileURLToPath(new URL("fixtures/loop-metrics.json", import.meta.url));
   const result = spawnSync(
     process.execPath,
     [binPath, "eval", "metrics", "--repo", "ecimionatto/openclaw-sub", "--json", "--log", logPath],
@@ -3091,7 +3090,7 @@ test("clawsub eval metrics output matches committed loop-metrics.json fixture", 
   );
   assert.equal(result.status, 0, `clawsub eval metrics exited ${result.status}: ${result.stderr}`);
   const actual = JSON.parse(result.stdout);
-  const expected = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
+  const expected = JSON.parse(fs.readFileSync(new URL("fixtures/loop-metrics.json", import.meta.url), "utf8"));
   assert.deepEqual(actual, expected, "CLI output must match the committed loop-metrics.json fixture exactly");
 });
 
