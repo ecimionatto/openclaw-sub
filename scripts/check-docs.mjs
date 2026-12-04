@@ -89,11 +89,45 @@ function collectDocFiles(root) {
   return files;
 }
 
-// Blank out fenced code blocks (backtick or tilde, optionally indented 1-3 spaces).
+// Blank out fenced code blocks (line-by-line per CommonMark rules).
+// Handles empty fences, EOF-unclosed fences, and closing fences longer than opening.
 function stripFencedCode(text) {
-  return text.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n {0,3}\1[^\n]*$/gm, (m) =>
-    m.replace(/[^\n]/g, " ")
-  );
+  const lines = text.split("\n");
+  const out = [];
+  let fenceChar = null;
+  let fenceMinLen = 0;
+
+  for (const line of lines) {
+    if (fenceChar === null) {
+      const m = line.match(/^ {0,3}(`{3,}|~{3,})/);
+      if (m) {
+        const marker = m[1][0];
+        const rest = line.slice(m[0].length);
+        // Backtick fence: info string must not contain backticks
+        if (marker === "`" && rest.includes("`")) {
+          out.push(line);
+          continue;
+        }
+        fenceChar = marker;
+        fenceMinLen = m[1].length;
+        out.push(" ".repeat(line.length));
+      } else {
+        out.push(line);
+      }
+    } else {
+      out.push(" ".repeat(line.length));
+      // Closing fence: same type, >= opening length, no trailing text
+      const closeRe =
+        fenceChar === "`"
+          ? new RegExp(`^ {0,3}\`{${fenceMinLen},}\\s*$`)
+          : new RegExp(`^ {0,3}~{${fenceMinLen},}\\s*$`);
+      if (closeRe.test(line)) {
+        fenceChar = null;
+        fenceMinLen = 0;
+      }
+    }
+  }
+  return out.join("\n");
 }
 
 // Blank out HTML comments (preserves line structure).
@@ -101,23 +135,33 @@ function stripHtmlComments(text) {
   return text.replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, " "));
 }
 
-// Blank out inline code spans.
-function stripInlineCode(text) {
-  return text.replace(/`[^`\n]+`/g, (m) => m.replace(/[^\n]/g, " "));
+// Blank out code spans (single and multi-backtick).
+function stripCodeSpans(text) {
+  return text
+    .replace(/(`{2,})([\s\S]*?)\1/g, (m) => m.replace(/[^\n]/g, " "))
+    .replace(/`[^`\n]*`/g, (m) => m.replace(/[^\n]/g, " "));
 }
 
 // Derive a GitHub-compatible heading anchor from heading text.
 function headingToAnchor(text) {
-  return text
-    .replace(/[`*_[\]]/g, "")
-    .toLowerCase()
-    .replace(/[^\w\s-]/g, "")
-    .replace(/\s+/g, "-")
-    .replace(/^-+|-+$/g, "");
+  return (
+    text
+      // Strip inline images and links: keep display text
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+      // Strip backtick code spans
+      .replace(/`[^`]*`/g, "")
+      .toLowerCase()
+      // Keep Unicode letters/numbers, spaces, hyphens, underscores; drop rest
+      .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+      .replace(/\s+/g, "-")
+      .replace(/^-+|-+$/g, "")
+  );
 }
 
 // Extract all heading anchors from a Markdown string (outside code blocks and HTML comments).
-// Handles ATX (with up to 3 leading spaces), Setext H1/H2, and GitHub duplicate-heading numbering.
+// Handles ATX (up to 3 leading spaces, space or tab separator), Setext H1/H2,
+// and GitHub duplicate-heading numbering with collision avoidance.
 function extractAnchors(content) {
   const noFenced = stripFencedCode(content);
   const noComments = stripHtmlComments(noFenced);
@@ -127,22 +171,34 @@ function extractAnchors(content) {
 
   const addAnchor = (text) => {
     const base = headingToAnchor(text);
-    const n = counts.get(base) ?? 0;
+    let n = counts.get(base) ?? 0;
     counts.set(base, n + 1);
-    anchors.add(n === 0 ? base : `${base}-${n}`);
+    let slug = n === 0 ? base : `${base}-${n}`;
+    // Avoid collision with an already-emitted slug (e.g. explicit "-1" suffix heading)
+    while (anchors.has(slug)) {
+      n++;
+      counts.set(base, n + 1);
+      slug = `${base}-${n}`;
+    }
+    anchors.add(slug);
   };
 
   for (let i = 0; i < lines.length; i++) {
-    const atx = lines[i].match(/^ {0,3}#{1,6}\s+(.+)/);
+    // ATX heading: 1-3 leading spaces, 1-6 #, then space or tab
+    const atx = lines[i].match(/^ {0,3}#{1,6}[\t ](.+)/);
     if (atx) {
       addAnchor(atx[1].replace(/\s+#+\s*$/, ""));
       continue;
     }
-    if (i + 1 < lines.length && lines[i].trim()) {
-      if (/^=+\s*$/.test(lines[i + 1])) {
-        addAnchor(lines[i].trim()); // Setext H1
-      } else if (/^-+\s*$/.test(lines[i + 1])) {
-        addAnchor(lines[i].trim()); // Setext H2
+    // Setext: current line must be non-empty, non-indented-code
+    if (i + 1 < lines.length) {
+      const cur = lines[i];
+      if (cur.trim().length > 0 && !/^ {4,}/.test(cur) && !/^\t/.test(cur)) {
+        if (/^=+\s*$/.test(lines[i + 1])) {
+          addAnchor(cur.trim()); // Setext H1
+        } else if (/^-+\s*$/.test(lines[i + 1])) {
+          addAnchor(cur.trim()); // Setext H2
+        }
       }
     }
   }
@@ -177,52 +233,71 @@ function checkFile(filepath, published) {
   const noComments = stripHtmlComments(noFenced);
   const lines = noComments.split("\n");
 
-  // Check 1: missing H1 (ATX with ≤3 leading spaces, or Setext — outside code/comments)
-  const hasAtxH1 = lines.some((l) => /^ {0,3}# .+/.test(l));
-  const hasSetextH1 = lines.some(
-    (l, i) => i > 0 && /^=+\s*$/.test(l) && lines[i - 1].trim().length > 0
-  );
+  // Check 1: missing H1 (ATX with ≤3 leading spaces and space/tab separator, or Setext — outside code/comments)
+  const hasAtxH1 = lines.some((l) => /^ {0,3}#[\t ].+/.test(l));
+  const hasSetextH1 = lines.some((l, i) => {
+    if (i === 0) return false;
+    return (
+      /^=+\s*$/.test(l) &&
+      lines[i - 1].trim().length > 0 &&
+      !/^ {4,}/.test(lines[i - 1]) &&
+      !/^\t/.test(lines[i - 1])
+    );
+  });
   if (!hasAtxH1 && !hasSetextH1) {
     errors.push(`${filepath}: missing top-level H1 (line starting with "# " or Setext underline)`);
   }
 
-  // Check 2: broken relative links — parse ref-defs first (fenced-stripped, full inline text)
-  const refDefs = {};
-  const REF_DEF_RE = /^\[([^\]]+)\]:\s+(\S+)/gm;
+  // Check 2: broken relative links — parse from noComments (excludes fenced code and HTML comments).
+  // Also strip code spans so link-shaped text in code is not checked.
+  const noCodeSpans = stripCodeSpans(noComments);
+
+  // Parse ref defs (handles 0-3 leading spaces per CommonMark)
+  const refDefs = Object.create(null);
+  const REF_DEF_RE = /^ {0,3}\[([^\]]+)\]:\s+(\S+)/gm;
   let defMatch;
-  while ((defMatch = REF_DEF_RE.exec(noFenced)) !== null) {
+  while ((defMatch = REF_DEF_RE.exec(noCodeSpans)) !== null) {
     refDefs[defMatch[1].toLowerCase()] = defMatch[2];
   }
 
-  // Strip inline code and ref-def lines before scanning for links so link-shaped
-  // text in code and ref-def labels are not treated as link targets.
-  const noLinks = stripInlineCode(noFenced).replace(
-    /^\[[^\]]+\]:\s+\S+.*$/gm,
+  // Blank ref-def lines before scanning for links
+  const noRefDefs = noCodeSpans.replace(
+    /^ {0,3}\[[^\]]+\]:\s+\S+.*$/gm,
     (m) => " ".repeat(m.length)
   );
 
   const INLINE_LINK_RE = /\[(?:[^\]]*)\]\(([^)"'\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g;
   const REF_LINK_RE = /\[([^\]]+)\]\[([^\]]*)\]/g;
-  // Shortcut references: [Label] with no following [ or (
   const SHORTCUT_RE = /\[([^\]]+)\](?!\[|\()/g;
 
   const linkTargets = [];
   let m;
+
   INLINE_LINK_RE.lastIndex = 0;
-  while ((m = INLINE_LINK_RE.exec(noLinks)) !== null) {
+  while ((m = INLINE_LINK_RE.exec(noRefDefs)) !== null) {
     linkTargets.push({ display: m[0], target: m[1] });
   }
+
+  // Track full ref link ranges so shortcut RE does not double-resolve the second [ref]
+  const consumedRanges = [];
   REF_LINK_RE.lastIndex = 0;
-  while ((m = REF_LINK_RE.exec(noLinks)) !== null) {
+  while ((m = REF_LINK_RE.exec(noRefDefs)) !== null) {
+    consumedRanges.push([m.index, m.index + m[0].length]);
     const refKey = (m[2] || m[1]).toLowerCase();
-    if (refDefs[refKey]) {
+    if (refDefs[refKey] !== undefined) {
       linkTargets.push({ display: m[0], target: refDefs[refKey] });
     }
   }
+
   SHORTCUT_RE.lastIndex = 0;
-  while ((m = SHORTCUT_RE.exec(noLinks)) !== null) {
+  while ((m = SHORTCUT_RE.exec(noRefDefs)) !== null) {
+    // Skip if this bracket is part of an already-consumed full reference link
+    const inConsumed = consumedRanges.some(
+      ([s, e]) => m.index >= s && m.index + m[0].length <= e
+    );
+    if (inConsumed) continue;
     const refKey = m[1].toLowerCase();
-    if (refDefs[refKey]) {
+    if (refDefs[refKey] !== undefined) {
       linkTargets.push({ display: m[0], target: refDefs[refKey] });
     }
   }
@@ -230,7 +305,12 @@ function checkFile(filepath, published) {
   for (const { display, target } of linkTargets) {
     if (target.startsWith("http") || target.startsWith("mailto:")) continue;
     if (target.startsWith("#")) {
-      const frag = target.slice(1);
+      let frag;
+      try {
+        frag = decodeURIComponent(target.slice(1));
+      } catch {
+        frag = target.slice(1);
+      }
       const selfAnchors = getAnchors(filepath);
       if (!selfAnchors.has(frag)) {
         errors.push(`${filepath}: broken fragment #${frag} in link: ${display}`);
@@ -247,9 +327,15 @@ function checkFile(filepath, published) {
       continue;
     }
     if (fragment && resolved.endsWith(".md")) {
+      let frag;
+      try {
+        frag = decodeURIComponent(fragment);
+      } catch {
+        frag = fragment;
+      }
       const anchors = getAnchors(resolved);
-      if (!anchors.has(fragment)) {
-        errors.push(`${filepath}: broken fragment #${fragment} in link: ${display}`);
+      if (!anchors.has(frag)) {
+        errors.push(`${filepath}: broken fragment #${frag} in link: ${display}`);
       }
     }
   }
@@ -266,17 +352,19 @@ function checkFile(filepath, published) {
     }
   }
 
-  // Check 4: banned hype phrases — prose only, stripped of code, comments, ref-defs, link URLs
+  // Check 4: banned hype phrases — prose only, stripped of code, comments, ref-defs, link URLs.
+  // Normalize whitespace so multi-word phrases spanning line breaks are caught.
   const prose = noFenced
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/^(?: {4,}|\t).+$/gm, " ")
-    .replace(/^\[[^\]]+\]:\s+\S+.*$/gm, " ")
+    .replace(/^ {0,3}\[[^\]]+\]:\s+\S+.*$/gm, " ")
+    .replace(/(`{2,})([\s\S]*?)\1/g, " ")
     .replace(/`[^`\n]+`/g, " ")
     .replace(/\[(?:[^\]]*)\]\((?:[^)"'\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g, (lm) => {
       const textOnly = lm.match(/^\[([^\]]*)\]/)?.[1] ?? "";
       return `[${textOnly}]`;
     });
-  const lower = prose.toLowerCase();
+  const lower = prose.toLowerCase().replace(/\s+/g, " ");
   for (const phrase of BANNED_PHRASES) {
     if (lower.includes(phrase)) {
       errors.push(

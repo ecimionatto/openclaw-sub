@@ -316,7 +316,7 @@ test("npx openclaw-sub.js is not flagged as bare npx", () => {
 
 test("H1 inside HTML comment does not satisfy H1 requirement", () => {
   const dir = makeTree({
-    "docs/no-h1.md": "<!-- # Hidden H1 -->\n\n## Visible H2\n\nContent.\n",
+    "docs/no-h1.md": "<!--\n# Hidden H1\n-->\n\n## Visible H2\n\nContent.\n",
   });
   try {
     const r = run(dir);
@@ -486,7 +486,7 @@ test("cross-document fragment to duplicate heading passes", () => {
 test("heading inside HTML comment does not create an anchor", () => {
   const dir = makeTree({
     "docs/main.md": "# Main\n\nSee [section](./other.md#hidden).\n",
-    "docs/other.md": "# Other\n\n<!-- ## Hidden -->\n\n## Visible\n\nContent.\n",
+    "docs/other.md": "# Other\n\n<!--\n## Hidden\n-->\n\n## Visible\n\nContent.\n",
   });
   try {
     const r = run(dir);
@@ -530,6 +530,277 @@ test("banned phrase in reference-definition URL is not flagged", () => {
   try {
     const r = run(dir);
     assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// --- cs35-registry.mjs negative fixtures ---
+
+test("npx openclaw-sub/path is not flagged as bare npx", () => {
+  const dir = makeTree({
+    "docs/install.md": "# Install\n\nRun npx openclaw-sub/path to get started.\n",
+  });
+  try {
+    const r = run(dir, { CLAWSUB_REGISTRY_STATUS: "404" });
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("npx 'openclaw-sub/path' is not flagged as bare npx", () => {
+  const dir = makeTree({
+    "docs/install.md": "# Install\n\nRun npx 'openclaw-sub/path' to get started.\n",
+  });
+  try {
+    const r = run(dir, { CLAWSUB_REGISTRY_STATUS: "404" });
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// --- stripFencedCode: empty / EOF / over-long closing fences ---
+
+test("empty fenced code block does not expose content", () => {
+  const dir = makeTree({
+    "docs/example.md": "# Example\n\n```\n```\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("EOF-unclosed fence blanks content (content in unclosed fence not checked)", () => {
+  const dir = makeTree({
+    // The H1 is before the unclosed fence; the fence content is not an H1
+    "docs/example.md": "# Example\n\n```sh\n# shell comment\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("closing fence with more backticks than opening closes the block", () => {
+  const dir = makeTree({
+    // 3-backtick open, 4-backtick close — should be treated as closed
+    "docs/example.md": "# Example\n\n```\ncode\n````\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("closing fence with trailing text does not close the block", () => {
+  const dir = makeTree({
+    // The trailing word after ``` means it is NOT a closing fence per CommonMark;
+    // the fence extends to EOF — the content inside should be blanked, not checked.
+    // No banned phrase or broken link should leak from inside the fence.
+    "docs/example.md": "# Example\n\n```\nseamlessly integrated\n``` end\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    // "seamlessly" in the fence content should NOT be flagged
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// --- H1 check: 4-space indented code, tab ATX separator ---
+
+test("4-space indented code followed by === does not satisfy Setext H1", () => {
+  const dir = makeTree({
+    "docs/no-h1.md": "## Not an H1\n\n    some code\n====\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("missing top-level H1"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("ATX H1 with tab separator is accepted", () => {
+  const dir = makeTree({
+    "docs/tab-heading.md": "#\tHello World\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// --- Link parsing: exclude comments and code spans ---
+
+test("broken link inside HTML comment is not flagged", () => {
+  const dir = makeTree({
+    "docs/example.md": "# Example\n\n<!--\nSee [missing](./nonexistent.md).\n-->\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("link-shaped text inside multi-backtick code span is not checked", () => {
+  const dir = makeTree({
+    "docs/example.md": "# Example\n\nUse `` [text](./missing.md) `` as an example.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("ref def inside HTML comment does not resolve shortcut links", () => {
+  const dir = makeTree({
+    // [ex] is defined only inside a comment; [ex] shortcut in prose should not resolve
+    "docs/example.md":
+      "# Example\n\nSee [ex].\n\n<!--\n[ex]: ./missing.md\n-->\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    // [ex] shortcut has no live definition, so it's ignored — not flagged as broken
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// --- Object.create(null): [constructor] shortcut does not crash ---
+
+test("[constructor] shortcut reference does not crash", () => {
+  const dir = makeTree({
+    "docs/example.md": "# Example\n\nSee [constructor].\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    // No ref def for [constructor] — it is simply not resolved, no crash
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// --- Full ref link does not double-resolve the second bracket as shortcut ---
+
+test("[Guide][good] full ref link does not also check [good] as shortcut", () => {
+  const dir = makeTree({
+    "docs/example.md":
+      "# Example\n\nSee [Guide][good].\n\n[good]: ./other.md\n",
+    "docs/other.md": "# Other\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// --- headingToAnchor: underscore and slug collision ---
+
+test("heading with underscore generates anchor with underscore", () => {
+  const dir = makeTree({
+    "docs/main.md":
+      "# Main\n\nSee [section](./other.md#my_section).\n",
+    "docs/other.md": "# Other\n\n## My_Section\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("explicit suffixed heading and duplicate heading do not collide", () => {
+  // "My Section 1" slug = "my-section-1"
+  // "My Section" (first) slug = "my-section"
+  // "My Section" (second) slug = "my-section-1" — but already taken, so gets "my-section-2"
+  const dir = makeTree({
+    "docs/main.md":
+      "# Main\n\nSee [dup](./other.md#my-section-2).\n",
+    "docs/other.md":
+      "# Other\n\n## My Section 1\n\n## My Section\n\nFirst.\n\n## My Section\n\nSecond.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("percent-encoded fragment in link is decoded before lookup", () => {
+  // %2D is a percent-encoded hyphen; decoded it becomes "my-section" which matches the anchor
+  const dir = makeTree({
+    "docs/main.md":
+      "# Main\n\nSee [section](./other.md#my%2Dsection).\n",
+    "docs/other.md": "# Other\n\n## My Section\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+// --- Prose check: multi-backtick code, indented ref defs, whitespace normalization ---
+
+test("banned phrase inside multi-backtick code span is not flagged", () => {
+  const dir = makeTree({
+    "docs/example.md": "# Example\n\nUse `` seamlessly `` as a placeholder.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("banned phrase in indented ref-def URL is not flagged", () => {
+  const dir = makeTree({
+    "docs/links.md":
+      "# Links\n\n[Example][ex].\n\n  [ex]: https://seamlessly.example.com/page\n",
+    "docs/other.md": "# Other\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("banned phrase spanning two lines is caught", () => {
+  const dir = makeTree({
+    "docs/pitch.md": "# About\n\nThis is game\nchanger technology.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("banned phrase"), r.stderr);
   } finally {
     cleanup(dir);
   }

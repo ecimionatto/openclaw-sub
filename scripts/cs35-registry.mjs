@@ -6,7 +6,7 @@
 import { execSync } from "node:child_process";
 
 export function makeBadNpxRe() {
-  return /(?<![a-zA-Z0-9:/])npx(?:\s+-\S+)*\s+['"]?openclaw-sub(?:@[^"'\s)]*)?['"]?(?![-\w.])/g;
+  return /(?<![a-zA-Z0-9:/])npx(?:\s+-\S+)*\s+['"]?openclaw-sub(?:@[^"'\s)]*)?['"]?(?![-\w./])/g;
 }
 
 export function isPublished(scriptName = "check") {
