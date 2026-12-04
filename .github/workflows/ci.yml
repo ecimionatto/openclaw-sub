@@ -49,3 +49,13 @@ jobs:
         with:
           node-version: "22"
       - run: bash scripts/check-pack.sh
+
+  check-docs:
+    name: Docs lint (H1, links, npx, banned phrases)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node scripts/check-docs.mjs
