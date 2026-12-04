@@ -3285,7 +3285,8 @@ test("clawsub baton --compact rejects invalid --max-turns values", () => {
     });
   }
   saveBatonStore(seedStore, tmpDir);
-  const originalStore = loadBatonStore(tmpDir);
+  const batonFilePath = path.join(tmpDir, "clawsub-baton.json");
+  const originalBytes = fs.readFileSync(batonFilePath);
 
   const badArgs = [
     ["--max-turns", "2abc"],
@@ -3302,12 +3303,15 @@ test("clawsub baton --compact rejects invalid --max-turns values", () => {
       { encoding: "utf8", env: { ...process.env, CLAWSUB_HOME: tmpDir } }
     );
     const label = extraArgs.join(" ");
-    assert.notEqual(result.status, 0, `expected non-zero exit for ${label}`);
-    const afterStore = loadBatonStore(tmpDir);
+    assert.ok(
+      typeof result.status === "number" && result.status !== 0,
+      `expected numeric nonzero exit for ${label}, got ${result.status}`
+    );
+    const afterBytes = fs.readFileSync(batonFilePath);
     assert.deepStrictEqual(
-      afterStore.sessions,
-      originalStore.sessions,
-      `baton file must be unchanged after invalid invocation: ${label}`
+      afterBytes,
+      originalBytes,
+      `baton file bytes must be unchanged after invalid invocation: ${label}`
     );
   }
 });
