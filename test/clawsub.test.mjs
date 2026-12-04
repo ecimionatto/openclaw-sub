@@ -3064,47 +3064,35 @@ test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
   assert.ok(ciYml.includes("check-pack:"), "ci.yml must have a check-pack job");
 });
 
-test("loop-metrics.json fixture has required summary fields and consistent counts", () => {
+test("loop-metrics.json fixture matches the repository-keyed schema emitted by clawsub eval metrics --json", () => {
   const fixture = JSON.parse(
     fs.readFileSync(new URL("fixtures/loop-metrics.json", import.meta.url).pathname, "utf8")
   );
-  assert.ok(fixture.tasks, "fixture must have tasks array");
-  assert.ok(fixture.summary, "fixture must have summary object");
-  assert.equal(fixture.summary.totalTasks, fixture.tasks.length, "totalTasks must match tasks array length");
-  const merged = fixture.tasks.filter((t) => t.mergedAt !== null && !t.blocked);
-  assert.equal(fixture.summary.mergedTasks, merged.length, "mergedTasks must match non-blocked tasks with mergedAt");
-  const blocked = fixture.tasks.filter((t) => t.blocked);
-  assert.equal(fixture.summary.blockedTasks, blocked.length, "blockedTasks must match blocked tasks");
-  assert.ok(
-    fixture.summary.firstPassApprovalRate >= 0 && fixture.summary.firstPassApprovalRate <= 1,
-    "firstPassApprovalRate must be between 0 and 1"
-  );
-  assert.ok("rescopeRate" in fixture.summary, "fixture summary must use rescopeRate (not rescupeRate)");
-  for (const task of fixture.tasks) {
-    assert.ok(typeof task.id === "string", `task ${task.id} must have string id`);
-    assert.ok(typeof task.fixRuns === "number", `task ${task.id} must have numeric fixRuns`);
-    assert.ok(typeof task.rescoped === "boolean", `task ${task.id} must have boolean rescoped`);
-    assert.ok(typeof task.blocked === "boolean", `task ${task.id} must have boolean blocked`);
+  const repos = Object.keys(fixture);
+  assert.ok(repos.length > 0, "fixture must have at least one repository key");
+  for (const repo of repos) {
+    const m = fixture[repo];
+    assert.ok(typeof m.taskCount === "number", `${repo}.taskCount must be a number`);
+    assert.ok(typeof m.firstPassApproveRate === "number", `${repo}.firstPassApproveRate must be a number`);
+    assert.ok(typeof m.fixRunsPerMergedPR === "number", `${repo}.fixRunsPerMergedPR must be a number`);
+    assert.ok(typeof m.rescopeRate === "number", `${repo}.rescopeRate must be a number`);
+    assert.ok(typeof m.medianTimeToMergeMinutes === "number", `${repo}.medianTimeToMergeMinutes must be a number`);
   }
 });
 
-test("clawsub eval metrics produces correct figures from work-tick.txt fixture", () => {
-  const logPath = new URL("fixtures/work-tick.txt", import.meta.url).pathname;
-  const binPath = new URL("../bin/clawsub.mjs", import.meta.url).pathname;
+test("clawsub eval metrics output matches committed loop-metrics.json fixture", () => {
+  const logPath = fileURLToPath(new URL("fixtures/work-tick.txt", import.meta.url));
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const fixturePath = fileURLToPath(new URL("fixtures/loop-metrics.json", import.meta.url));
   const result = spawnSync(
     process.execPath,
     [binPath, "eval", "metrics", "--repo", "ecimionatto/openclaw-sub", "--json", "--log", logPath],
     { encoding: "utf8" }
   );
   assert.equal(result.status, 0, `clawsub eval metrics exited ${result.status}: ${result.stderr}`);
-  const metrics = JSON.parse(result.stdout);
-  const m = metrics["ecimionatto/openclaw-sub"];
-  assert.ok(m, "output must contain ecimionatto/openclaw-sub key");
-  assert.equal(m.taskCount, 4, "taskCount must be 4 (CS-01..CS-04)");
-  assert.equal(m.firstPassApproveRate, 25, "firstPassApproveRate must be 25% (1 APPROVE-first of 4 reviewed tasks)");
-  assert.equal(m.fixRunsPerMergedPR, 1, "fixRunsPerMergedPR must be 1.0 (3 fix runs across 3 merged tasks)");
-  assert.equal(m.rescopeRate, 25, "rescopeRate must be 25% (1 rescoped of 4 total tasks)");
-  assert.equal(m.medianTimeToMergeMinutes, 10, "medianTimeToMergeMinutes must be 10 (median of 5, 10, 20)");
+  const actual = JSON.parse(result.stdout);
+  const expected = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
+  assert.deepEqual(actual, expected, "CLI output must match the committed loop-metrics.json fixture exactly");
 });
 
 test("site/sdlc.md exists and contains required sections", () => {

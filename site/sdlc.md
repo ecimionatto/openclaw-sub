@@ -1,6 +1,6 @@
 # `clawsub` SDLC Handbook
 
-How the `openclaw-sub` project turns a backlog row into a shipped npm release — with minimal human intervention between ticket and merge (human approval is required for non-documentation changes; see §6).
+How the `openclaw-sub` project turns a backlog row into a shipped npm release — with minimal human intervention between ticket and merge.
 
 ---
 
@@ -12,9 +12,9 @@ flowchart TD
     B --> C[Open PR on\nfeat/CS-N branch]
     C --> D{Blind reviewer\nAPPROVE / FIX / BLOCK}
     D -->|APPROVE| E[Merge gate\npr-reviewer ✓ + branch protection + CI]
-    D -->|FIX| F[Fix round\ncapped at 3 attempts]
-    F -->|attempt < 3| D
-    F -->|cap reached| G[Rescope or discard]
+    D -->|"FIX (rounds 1–2)"| F[Fix round]
+    D -->|"FIX (round 3)"| G[Rescope or discard]
+    F --> D
     D -->|BLOCK| G
     G -->|rescoped| B
     E --> H[Trunk-based CD\nsemver tag + GitHub Release + npm publish]
@@ -42,7 +42,7 @@ A task is not ready to spawn until it has all six columns filled in.  Acceptance
 
 ## 3. Isolated Worker
 
-Each task runs in a **dedicated git worktree** checked out at `main` and branched to `feat/CS-N`.  The worker runs under a **dedicated sandbox OS account** (`clawworker`) with its own home directory, separate from the developer's account — no shared mutable state with other workers, no access to `~/.ssh` keys outside what `gh` already has.
+Each task runs in a **dedicated git worktree** checked out at `main` and branched to `feat/CS-N`.  The worker runs under a **dedicated sandbox OS account** (`clawworker`) with its own home directory, separate from the developer's account — no shared mutable state with other workers, no access to `~/.ssh` keys outside what `gh` already has. The scheduler switches to this account via non-interactive `sudo` that executes a root-owned worker wrapper script as `clawworker`; the developer's own session never runs as `clawworker` directly.
 
 The worker follows a strict pre-code checklist:
 
@@ -84,15 +84,18 @@ Rescoping is not failure.  The loop log shows that ~25% of tasks hit at least on
 
 ## 6. Merge Gate and Branch Protection
 
-GitHub branch protection on `main` requires:
+The scheduler drives the merge gate: it polls CI and the `pr-reviewer` status check on the current head commit until both pass, then runs the pre-merge gate script.
 
-- All CI checks pass (`test`, `check-pack`, `lint`).
-- The `pr-reviewer` status check is `APPROVE`.
-- At least one human review approval (waivable for doc-only changes by repository admin configuration).
+Required status checks (`main` branch protection):
+
+- `test` — Node test suite.
+- `check-pack` — package integrity check.
+- `lint` — code style.
+- `pr-reviewer` — blind reviewer verdict must be `APPROVE`.
+
+The **pre-merge gate** inspects the diff for native-module changes, `initLlama` calls, or `package.json` version bumps.  If any are found, the gate parks the PR and waits for a `device-verified` label before allowing merge.  This ensures device-only changes are human-verified before shipping.
 
 No force-pushes to `main`.  No bypassing hooks with `--no-verify`.
-
-The human-approval requirement means code-changing PRs always have a human in the loop at the merge gate, even if every prior step ran autonomously.
 
 ---
 
@@ -110,9 +113,9 @@ There is no staging branch.  `main` is always releasable.
 
 ## 8. Daily Standup and Nightly Research
 
-**Daily standup** (runs at 09:00): the loop emits a one-paragraph summary of PRs merged yesterday, open tasks in-progress, and any blocked items.  It posts to the project's discussion thread.
+**Daily standup** (runs at 08:30 EST): the loop emits a one-paragraph summary of PRs merged yesterday, open tasks in-progress, and any blocked items.  It posts to the project's discussion thread.
 
-**Nightly research** (runs at 23:00): a research agent scans new issues, related repos, and dependency changelogs.  It writes a digest to `docs/research-YYYY-MM-DD.md` and opens a discussion ticket if anything is actionable.  The digest is committed to `main` automatically.
+**Nightly research** (runs at 21:00 EST): a research agent scans new issues, related repos, and dependency changelogs.  It writes a digest to `docs/research-YYYY-MM-DD.md` and opens a discussion ticket if anything is actionable.  The digest is committed to `main` automatically.
 
 ---
 
@@ -169,7 +172,7 @@ Spans will include attributes like `provider`, `exit_code`, `quota_hit`, `cooldo
 
 ```bash
 pip install arize-phoenix
-python -m phoenix.server.main --host 127.0.0.1 --port 6006
+PHOENIX_HOST=127.0.0.1 phoenix serve --port 6006
 ```
 
 Then point the OTEL exporter at the Phoenix traces endpoint:
@@ -180,6 +183,8 @@ node ./bin/clawsub.mjs exec claude "explain the baton"
 ```
 
 Open `http://127.0.0.1:6006` in your browser.
+
+> **Note:** `src/router.mjs` does not yet emit OpenTelemetry spans, so the command above will not produce a trace.  The `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` variable is a no-op until the instrumentation described in §10 is implemented.  The walkthrough above is correct for when that lands.
 
 **Phoenix must only bind to `127.0.0.1`.** Never expose it on `0.0.0.0` or publish its port externally.
 
@@ -199,10 +204,8 @@ Note: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` takes the full `/v1/traces` URL.  The
 Traces can contain prompt text, model responses, and code snippets depending on which span attributes are recorded.  This makes them sensitive by default.  Traces are therefore:
 
 - Never committed to the repository.
-- Never uploaded to a cloud OTEL collector without an explicit data-sharing policy approved by the repository maintainers.
+- **Never uploaded to any cloud OTEL collector or external service** — traces can contain verbatim prompt text, model responses, and code snippets, so they must stay local.
 - Stored locally by Phoenix in SQLite; they persist across Phoenix restarts until manually cleared (`rm -rf ~/.phoenix`).
-
-If you need to share a trace for debugging, strip all string-valued attributes before exporting — keep only span IDs, durations, and numeric counters.
 
 ---
 

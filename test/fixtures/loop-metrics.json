@@ -1,66 +1,10 @@
 {
-  "generated": "2026-11-26T14:30:00Z",
-  "source": "test/fixtures/work-tick.txt",
-  "sourceCommand": "node ./bin/clawsub.mjs eval metrics --repo ecimionatto/openclaw-sub --json --log test/fixtures/work-tick.txt",
-  "repo": "ecimionatto/openclaw-sub",
-  "tasks": [
-    {
-      "id": "CS-01",
-      "spawnedAt": "2026-11-26T10:00:00Z",
-      "mergedAt": "2026-11-26T10:05:00Z",
-      "reviewRounds": [{ "verdict": "APPROVE" }],
-      "fixRuns": 0,
-      "rescoped": false,
-      "blocked": false,
-      "timeToMergeMinutes": 5
-    },
-    {
-      "id": "CS-02",
-      "spawnedAt": "2026-11-26T11:00:00Z",
-      "mergedAt": "2026-11-26T11:10:00Z",
-      "reviewRounds": [{ "verdict": "FIX" }, { "verdict": "APPROVE" }],
-      "fixRuns": 1,
-      "rescoped": false,
-      "blocked": false,
-      "timeToMergeMinutes": 10
-    },
-    {
-      "id": "CS-03",
-      "spawnedAt": "2026-11-26T12:00:00Z",
-      "mergedAt": "2026-11-26T12:20:00Z",
-      "reviewRounds": [
-        { "verdict": "FIX" },
-        { "verdict": "FIX" },
-        { "verdict": "APPROVE" }
-      ],
-      "fixRuns": 2,
-      "rescoped": true,
-      "blocked": false,
-      "timeToMergeMinutes": 20
-    },
-    {
-      "id": "CS-04",
-      "spawnedAt": "2026-11-26T13:00:00Z",
-      "mergedAt": null,
-      "reviewRounds": [{ "verdict": "BLOCK" }],
-      "fixRuns": 0,
-      "rescoped": false,
-      "blocked": true,
-      "timeToMergeMinutes": null
-    }
-  ],
-  "summary": {
-    "totalTasks": 4,
-    "mergedTasks": 3,
-    "blockedTasks": 1,
-    "firstPassApprovalRate": 0.25,
-    "avgFixRunsPerMerge": 1.0,
-    "rescopeRate": 0.25,
-    "medianTimeToMergeMinutes": 10,
-    "notes": {
-      "firstPassApprovalRate": "1 first-pass APPROVE out of 4 tasks with at least one review round",
-      "rescopeRate": "1 rescoped task (CS-03) out of 4 total tasks; CS-04 was blocked (never merged), not rescoped",
-      "medianTimeToMergeMinutes": "median of CS-01 (5), CS-02 (10), CS-03 (20)"
-    }
+  "ecimionatto/openclaw-sub": {
+    "taskCount": 4,
+    "firstPassApproveRate": 25,
+    "fixRunsPerMergedPR": 1,
+    "fixConvergenceRate": 100,
+    "rescopeRate": 25,
+    "medianTimeToMergeMinutes": 10
   }
 }
