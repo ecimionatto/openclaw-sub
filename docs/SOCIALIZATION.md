@@ -14,7 +14,7 @@ At the same time, almost every developer **already pays $20–$200/month** for C
 1. **Never paste a metered API key for routine agent turns.** Log into your subscription CLIs once via browser OAuth (`claude login`, `codex login`, `agy`).
 2. **Chain at least two CLIs (even if you only pay for one).**
    - *If you pay for Claude + ChatGPT:* Use `--chain claude,codex,agy`.
-   - *If you only pay for ONE subscription (e.g. Claude Pro $20/mo):* Pair it with Google's free-tier Gemini/Antigravity CLI or local Ollama (`--chain claude,agy`). That way, when you hit a 5-hour cap during heavy coding, your Telegram assistant seamlessly fails over instead of going dark.
+   - *If you only pay for ONE subscription (e.g. Claude Pro $20/mo):* Pair it with Google's free-tier Gemini/Antigravity CLI or local Ollama (`--chain claude,agy`). That way, when you hit a 5-hour cap during heavy coding, your Telegram assistant fails over without interruption instead of going dark.
 3. **Keep Quota Reservation Windows turned on.** If you have a daily 8:30 AM standup or 9:00 PM briefing, `clawsub` automatically pauses low-priority heartbeats for 90 minutes beforehand (`06:30–08:45` and `19:00–21:30`) so background polling never steals your primary Claude quota right before your morning briefing.
 
 ---

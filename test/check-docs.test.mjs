@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const SCRIPT = fileURLToPath(new URL("../scripts/check-docs.mjs", import.meta.url));
+
+function run(root, env = {}) {
+  return spawnSync(process.execPath, [SCRIPT, root], {
+    env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "published", ...env },
+    encoding: "utf8",
+  });
+}
+
+function makeTree(files) {
+  const dir = mkdtempSync(join(tmpdir(), "check-docs-"));
+  for (const [rel, content] of Object.entries(files)) {
+    const full = join(dir, rel);
+    mkdirSync(join(full, ".."), { recursive: true });
+    writeFileSync(full, content, "utf8");
+  }
+  return dir;
+}
+
+function cleanup(dir) {
+  rmSync(dir, { recursive: true, force: true });
+}
+
+test("passes on a valid doc with H1 and no issues", () => {
+  const dir = makeTree({ "README.md": "# Hello\n\nThis is a valid doc.\n" });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("fails when README.md has no H1", () => {
+  const dir = makeTree({ "README.md": "## No H1 here\n\nBody text.\n" });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("missing top-level H1"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("fails when doc has a broken relative link", () => {
+  const dir = makeTree({ "docs/guide.md": "# Guide\n\nSee [missing](./nonexistent.md).\n" });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("broken relative link"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("passes when relative link target exists", () => {
+  const dir = makeTree({
+    "docs/guide.md": "# Guide\n\nSee [other](./other.md).\n",
+    "docs/other.md": "# Other\n\nContent.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("fails on bare npx openclaw-sub when package is 404", () => {
+  const dir = makeTree({
+    "docs/install.md":
+      "# Install\n\nRun `npx openclaw-sub` to get started.\n",
+  });
+  try {
+    const r = run(dir, { CLAWSUB_REGISTRY_STATUS: "404" });
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("bare"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("passes bare npx openclaw-sub when package is published", () => {
+  const dir = makeTree({
+    "docs/install.md":
+      "# Install\n\nRun `npx openclaw-sub` to get started.\n",
+  });
+  try {
+    const r = run(dir, { CLAWSUB_REGISTRY_STATUS: "published" });
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("fails on banned hype phrase", () => {
+  const dir = makeTree({
+    "docs/pitch.md": "# About\n\nThis is a revolutionary tool.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("banned phrase"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("fails on multiple violations in one file", () => {
+  const dir = makeTree({
+    "docs/bad.md": "## Missing H1\n\nThis seamlessly integrates.\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("missing top-level H1"), r.stderr);
+    assert.ok(r.stderr.includes("banned phrase"), r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("external links are not checked for existence", () => {
+  const dir = makeTree({
+    "docs/links.md":
+      "# Links\n\nSee [external](https://example.com/does-not-exist).\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("anchor-only links are not checked", () => {
+  const dir = makeTree({
+    "docs/anchors.md": "# Anchors\n\nSee [section](#nowhere).\n",
+  });
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("no markdown files exits 0 with info message", () => {
+  const dir = mkdtempSync(join(tmpdir(), "check-docs-empty-"));
+  try {
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes("nothing to check"), r.stdout);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("ci.yml wires check-docs via check-docs.mjs script", () => {
+  const ci = readFileSync(
+    fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url)),
+    "utf8"
+  );
+  assert.ok(ci.includes("check-docs.mjs"), "ci.yml must call check-docs.mjs");
+});
