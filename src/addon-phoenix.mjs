@@ -4,69 +4,139 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export function generatePhoenixVenvCommands({ homeDir = os.homedir(), port = 6006 } = {}) {
-  void port;
+export function validatePort(port) {
+  const n = Number(port);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) {
+    throw new Error(`Invalid port: ${port}. Must be an integer between 1 and 65535.`);
+  }
+  return n;
+}
+
+export function createAuthChecker({ username, password }) {
+  const expected = "Basic " + Buffer.from(`${username}:${password}`).toString("base64");
+  return (authHeader) => typeof authHeader === "string" && authHeader === expected;
+}
+
+function shellQuote(p) {
+  return "'" + String(p).replace(/'/g, "'\\''") + "'";
+}
+
+function systemdQuotePath(p) {
+  return String(p).includes(" ") ? `"${String(p).replace(/"/g, '\\"')}"` : String(p);
+}
+
+export function generateLanProxyScript() {
+  return `#!/usr/bin/env node
+import http from "node:http";
+
+const user = process.env.CLAWSUB_PROXY_USER;
+const pass = process.env.CLAWSUB_PROXY_PASS;
+const targetPort = Number(process.env.CLAWSUB_PHOENIX_PORT) || 6006;
+const listenPort = Number(process.env.CLAWSUB_LAN_PORT) || 6007;
+
+if (!user || !pass) {
+  process.stderr.write("CLAWSUB_PROXY_USER and CLAWSUB_PROXY_PASS must be set\\n");
+  process.exit(1);
+}
+
+const expected = "Basic " + Buffer.from(user + ":" + pass).toString("base64");
+
+http.createServer((req, res) => {
+  if (req.headers.authorization !== expected) {
+    res.writeHead(401, { "WWW-Authenticate": 'Basic realm="clawsub Phoenix"', "Content-Type": "text/plain" });
+    res.end("Unauthorized");
+    return;
+  }
+  const opts = { host: "127.0.0.1", port: targetPort, path: req.url, method: req.method, headers: { ...req.headers, host: "127.0.0.1" } };
+  const proxy = http.request(opts, (pr) => {
+    res.writeHead(pr.statusCode, pr.headers);
+    pr.pipe(res);
+  });
+  proxy.on("error", () => { res.writeHead(502); res.end("Bad Gateway"); });
+  req.pipe(proxy);
+}).listen(listenPort, "0.0.0.0", () => {
+  process.stdout.write("clawsub LAN proxy listening on 0.0.0.0:" + listenPort + "\\n");
+});
+`;
+}
+
+export function generatePhoenixVenvCommands({ homeDir = os.homedir() } = {}) {
   const venvDir = path.join(homeDir, ".local", "share", "clawsub", "phoenix-venv");
+  const pipBin = path.join(venvDir, "bin", "pip");
   return [
-    `python3 -m venv ${venvDir}`,
-    `${venvDir}/bin/pip install --quiet arize-phoenix opentelemetry-sdk opentelemetry-exporter-otlp`,
+    `python3 -m venv ${shellQuote(venvDir)}`,
+    `${shellQuote(pipBin)} install --quiet arize-phoenix opentelemetry-sdk opentelemetry-exporter-otlp`,
   ];
 }
 
 export function generatePhoenixSystemdUnit({ homeDir = os.homedir(), port = 6006 } = {}) {
   const venvDir = path.join(homeDir, ".local", "share", "clawsub", "phoenix-venv");
+  const pythonBin = path.join(venvDir, "bin", "python");
   return `[Unit]
 Description=Phoenix Observability Server (clawsub)
 After=network.target
 
 [Service]
 Type=simple
-ExecStart=${venvDir}/bin/python -m phoenix.server.main --host 127.0.0.1 --port ${port}
+ExecStart=${systemdQuotePath(pythonBin)} -m phoenix.server.main --host 127.0.0.1 --port ${port}
 Restart=on-failure
 RestartSec=5
-Environment=HOME=${homeDir}
+Environment=HOME=${systemdQuotePath(homeDir)}
 
 [Install]
 WantedBy=default.target
 `;
 }
 
-export function generateLanProxySystemdUnit({ homeDir = os.homedir(), port = 6007, phoenixPort = 6006, username, password } = {}) {
-  void homeDir;
+export function generateLanProxySystemdUnit({ homeDir = os.homedir(), port = 6007, phoenixPort = 6006, username, password, nodeBin = process.execPath } = {}) {
   const resolvedUsername = username || "clawsub";
   const resolvedPassword = password || crypto.randomBytes(12).toString("base64url");
+  const proxyScriptPath = path.join(homeDir, ".local", "share", "clawsub", "lan-proxy.mjs");
   const unit = `[Unit]
 Description=Phoenix LAN Proxy - authenticated dashboard (clawsub)
 After=network.target clawsub-phoenix.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/socat TCP-LISTEN:${port},reuseaddr,fork TCP:127.0.0.1:${phoenixPort}
+ExecStart=${systemdQuotePath(nodeBin)} ${systemdQuotePath(proxyScriptPath)}
 Restart=on-failure
 RestartSec=5
+Environment=CLAWSUB_PROXY_USER=${resolvedUsername}
+Environment=CLAWSUB_PROXY_PASS=${resolvedPassword}
+Environment=CLAWSUB_PHOENIX_PORT=${phoenixPort}
+Environment=CLAWSUB_LAN_PORT=${port}
 
 [Install]
 WantedBy=default.target
 `;
-  return { unit, username: resolvedUsername, password: resolvedPassword };
+  return { unit, username: resolvedUsername, password: resolvedPassword, proxyScriptPath };
+}
+
+export function checkUfwStatus({ runner } = {}) {
+  const spawnRun = runner || ((cmd) => spawnSync("sh", ["-c", cmd], { encoding: "utf8" }));
+  try {
+    const result = spawnRun("ufw status");
+    const stdout = typeof result === "string" ? result : (result.stdout || "");
+    const stderr = typeof result === "string" ? "" : (result.stderr || "");
+    if (stdout.includes("Status: active")) return "active";
+    if (stdout.includes("Status: inactive")) return "inactive";
+    if (stderr.includes("ermission") || stderr.includes("root") || stderr.includes("sudo")) return "unknown";
+    if (!stdout.trim() && !stderr.trim()) return "unknown";
+    return "inactive";
+  } catch {
+    return "unknown";
+  }
 }
 
 export function checkUfwActive({ runner } = {}) {
-  const shellRun = runner ||
-    ((cmd) => spawnSync("sh", ["-c", cmd], { encoding: "utf8" }).stdout || "");
-  try {
-    const out = shellRun("ufw status 2>/dev/null");
-    return typeof out === "string" && out.includes("Status: active");
-  } catch {
-    return false;
-  }
+  return checkUfwStatus({ runner }) === "active";
 }
 
 export function installPhoenixAddon({ homeDir, port = 6006, lanPort = 6007, lan = false, dryRun = false, runner, ufwRunner } = {}) {
   const resolvedHome = homeDir || os.homedir();
-  const venvCmds = generatePhoenixVenvCommands({ homeDir: resolvedHome, port });
+  const venvCmds = generatePhoenixVenvCommands({ homeDir: resolvedHome });
   const phoenixUnit = generatePhoenixSystemdUnit({ homeDir: resolvedHome, port });
-  const { unit: lanUnit, username, password } = generateLanProxySystemdUnit({
+  const { unit: lanUnit, username, password, proxyScriptPath } = generateLanProxySystemdUnit({
     homeDir: resolvedHome,
     port: lanPort,
     phoenixPort: port,
@@ -76,13 +146,19 @@ export function installPhoenixAddon({ homeDir, port = 6006, lanPort = 6007, lan 
   const phoenixServicePath = path.join(systemdDir, "clawsub-phoenix.service");
   const lanServicePath = path.join(systemdDir, "clawsub-phoenix-lan.service");
 
-  const ufwActive = checkUfwActive({ runner: ufwRunner });
-  const ufwCmd = `ufw allow ${lanPort}/tcp comment 'clawsub Phoenix LAN dashboard'`;
+  const ufwStatus = checkUfwStatus({ runner: ufwRunner });
+  const ufwActive = ufwStatus === "active";
+  const ufwCmd = lan && ufwActive ? `ufw allow ${lanPort}/tcp comment 'clawsub Phoenix LAN dashboard'` : null;
+
+  const proxyScript = generateLanProxyScript();
 
   const steps = [
     ...venvCmds.map((cmd) => ({ type: "shell", cmd })),
     { type: "write", path: phoenixServicePath, content: phoenixUnit },
-    ...(lan ? [{ type: "write", path: lanServicePath, content: lanUnit }] : []),
+    ...(lan ? [
+      { type: "write", path: proxyScriptPath, content: proxyScript },
+      { type: "write", path: lanServicePath, content: lanUnit },
+    ] : []),
     { type: "shell", cmd: "systemctl --user daemon-reload" },
     { type: "shell", cmd: "systemctl --user enable --now clawsub-phoenix.service" },
     ...(lan ? [{ type: "shell", cmd: "systemctl --user enable --now clawsub-phoenix-lan.service" }] : []),
@@ -96,6 +172,7 @@ export function installPhoenixAddon({ homeDir, port = 6006, lanPort = 6007, lan 
       phoenixUnit,
       lanUnit: lan ? lanUnit : null,
       credentials: lan ? { username, password } : null,
+      ufwStatus,
       ufwActive,
       ufwCmd: lan && ufwActive ? ufwCmd : null,
     };
@@ -131,7 +208,8 @@ export function installPhoenixAddon({ homeDir, port = 6006, lanPort = 6007, lan 
     phoenixUnit,
     lanUnit: lan ? lanUnit : null,
     credentials: lan ? { username, password } : null,
+    ufwStatus,
     ufwActive,
-    ufwCmd: lan && ufwActive ? ufwCmd : null,
+    ufwCmd,
   };
 }

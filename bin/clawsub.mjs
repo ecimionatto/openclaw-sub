@@ -30,7 +30,7 @@ import { installSystemdService } from "../src/ubuntu-systemd.mjs";
 import { evalMetrics } from "../src/eval/metrics.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
 import { renderDashboard } from "../src/eval/dashboard.mjs";
-import { installPhoenixAddon } from "../src/addon-phoenix.mjs";
+import { installPhoenixAddon, validatePort } from "../src/addon-phoenix.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
 
@@ -738,8 +738,13 @@ function cmdBaton(flags) {
 function cmdAddonInstallPhoenix(flags) {
   const dryRun = Boolean(flags["dry-run"]);
   const lan = Boolean(flags.lan);
-  const port = flags.port ? Number(flags.port) : 6006;
-  const lanPort = flags["lan-port"] ? Number(flags["lan-port"]) : 6007;
+  const phoenixPort = 6006;
+  let lanPort = 6007;
+  const rawPort = flags.port || flags["lan-port"];
+  if (rawPort) {
+    try { lanPort = validatePort(rawPort); }
+    catch (err) { console.error(`✗ ${err.message}`); process.exit(1); }
+  }
 
   if (dryRun) {
     console.log("🦞 clawsub addon install phoenix (dry-run)\n");
@@ -747,7 +752,7 @@ function cmdAddonInstallPhoenix(flags) {
     console.log("🦞 clawsub addon install phoenix\n");
   }
 
-  const result = installPhoenixAddon({ port, lanPort, lan, dryRun });
+  const result = installPhoenixAddon({ port: phoenixPort, lanPort, lan, dryRun });
 
   if (dryRun) {
     console.log("Steps that would be executed:");
@@ -799,6 +804,11 @@ async function cmdDashboard(flags) {
     outputPath: flags.output,
     phoenixUrl: flags["phoenix-url"] || "http://localhost:6006",
   });
+
+  if (!result.ok) {
+    console.error(`✗ ${result.error}`);
+    process.exit(1);
+  }
 
   if (flags.output) {
     console.log(`✓ Dashboard written to ${result.outputPath}`);

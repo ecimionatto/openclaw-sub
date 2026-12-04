@@ -1,26 +1,63 @@
 import fs from "node:fs";
 import path from "node:path";
 
-export function parsePRLog(logContent) {
-  const prs = { active: [], queued: [], merged: [] };
+function escHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#x27;");
+}
+
+function safeHttpUrl(url, fallback = "http://localhost:6006") {
+  try {
+    const u = new URL(String(url));
+    return (u.protocol === "http:" || u.protocol === "https:") ? String(url) : fallback;
+  } catch { return fallback; }
+}
+
+export function parsePRLog(logContent, { now = new Date() } = {}) {
+  const prs = { active: [], queued: [], merged: [], mergedToday: 0 };
+  const state = new Map();
   const lines = logContent.split("\n").filter(Boolean);
+  const todayStart = new Date(now);
+  todayStart.setUTCHours(0, 0, 0, 0);
+
   for (const line of lines) {
-    const m = line.match(/task:(\S+)\s+(\w+)/);
-    if (!m) continue;
-    const taskId = m[1];
-    const event = m[2];
+    const m = line.match(/^(\S+)\s+repo:\S+\s+task:(\S+)\s+(\w+)/);
+    const taskId = m ? m[2] : (() => { const ml = line.match(/task:(\S+)\s+(\w+)/); return ml ? ml[1] : null; })();
+    const event = m ? m[3] : (() => { const ml = line.match(/task:(\S+)\s+(\w+)/); return ml ? ml[2] : null; })();
+    if (!taskId || !event) continue;
+
+    const ts = m ? new Date(m[1]) : null;
+    const prev = state.get(taskId);
+
     if (event === "spawned") {
-      prs.queued.push(taskId);
+      if (!prev) {
+        state.set(taskId, "queued");
+        prs.queued.push(taskId);
+      }
     } else if (event === "opened") {
-      const qi = prs.queued.indexOf(taskId);
-      if (qi !== -1) prs.queued.splice(qi, 1);
-      prs.active.push(taskId);
+      if (prev === "queued") {
+        prs.queued.splice(prs.queued.indexOf(taskId), 1);
+        prs.active.push(taskId);
+        state.set(taskId, "active");
+      } else if (!prev) {
+        prs.active.push(taskId);
+        state.set(taskId, "active");
+      }
     } else if (event === "merged") {
-      const ai = prs.active.indexOf(taskId);
-      if (ai !== -1) prs.active.splice(ai, 1);
-      prs.merged.push(taskId);
+      if (prev !== "merged") {
+        if (prev === "queued") prs.queued.splice(prs.queued.indexOf(taskId), 1);
+        else if (prev === "active") prs.active.splice(prs.active.indexOf(taskId), 1);
+        prs.merged.push(taskId);
+        state.set(taskId, "merged");
+        if (ts && !isNaN(ts) && ts >= todayStart) prs.mergedToday++;
+      }
     }
   }
+
   return prs;
 }
 
@@ -31,11 +68,12 @@ export function renderDashboardHtml({
   phoenixUrl = "http://localhost:6006",
   title = "clawsub Dashboard",
 } = {}) {
+  const safeUrl = safeHttpUrl(phoenixUrl);
   const kpiCards = [
-    { label: "Active PRs", value: String(prs.active?.length ?? kpis.activePRs ?? 0), icon: "🔄" },
-    { label: "Queued Tasks", value: String(prs.queued?.length ?? kpis.queuedTasks ?? 0), icon: "⏳" },
-    { label: "Merged Today", value: String(prs.merged?.length ?? kpis.mergedToday ?? 0), icon: "✅" },
-    { label: "Spans (1h)", value: String(spans.length ?? kpis.recentSpans ?? 0), icon: "📊" },
+    { label: "Active PRs", value: escHtml(String(prs.active?.length ?? kpis.activePRs ?? 0)), icon: "🔄" },
+    { label: "Queued Tasks", value: escHtml(String(prs.queued?.length ?? kpis.queuedTasks ?? 0)), icon: "⏳" },
+    { label: "Merged Today", value: escHtml(String(kpis.mergedToday ?? prs.mergedToday ?? prs.merged?.length ?? 0)), icon: "✅" },
+    { label: "Spans (1h)", value: escHtml(String(kpis.recentSpans ?? spans.length ?? 0)), icon: "📊" },
   ];
 
   const kpiHtml = kpiCards
@@ -50,16 +88,16 @@ export function renderDashboardHtml({
     .join("");
 
   const prHtml =
-    (prs.active || []).map((id) => `<li class="pr-item pr-active">${id}</li>`).join("") +
-    (prs.queued || []).map((id) => `<li class="pr-item pr-queued">${id}</li>`).join("") +
-    (prs.merged || []).map((id) => `<li class="pr-item pr-merged">${id}</li>`).join("");
+    (prs.active || []).map((id) => `<li class="pr-item pr-active">${escHtml(id)}</li>`).join("") +
+    (prs.queued || []).map((id) => `<li class="pr-item pr-queued">${escHtml(id)}</li>`).join("") +
+    (prs.merged || []).map((id) => `<li class="pr-item pr-merged">${escHtml(id)}</li>`).join("");
 
   const spansHtml = (spans || [])
     .slice(0, 10)
     .map(
       (s) =>
-        `<li class="span-item"><span class="span-name">${s.name ?? s}</span>${
-          s.duration ? `<span class="span-dur">${s.duration}ms</span>` : ""
+        `<li class="span-item"><span class="span-name">${escHtml(s.name ?? s)}</span>${
+          s.duration ? `<span class="span-dur">${escHtml(String(s.duration))}ms</span>` : ""
         }</li>`
     )
     .join("");
@@ -69,7 +107,7 @@ export function renderDashboardHtml({
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
-  <title>${title}</title>
+  <title>${escHtml(title)}</title>
   <style>
     :root {
       --bg: #0f1117;
@@ -96,19 +134,20 @@ export function renderDashboardHtml({
     .section { background: var(--card-bg); border-radius: var(--radius); padding: 16px; margin-bottom: var(--gap); }
     .section h2 { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-bottom: 8px; }
     ul { list-style: none; }
-    .pr-item { padding: 6px 0; font-size: 0.9rem; border-bottom: 1px solid rgba(148,163,184,0.1); }
+    .pr-item { padding: 6px 0; font-size: 0.9rem; border-bottom: 1px solid rgba(148,163,184,0.1); word-break: break-word; overflow-wrap: break-word; }
     .pr-active::before { content: "🔄 "; }
     .pr-queued::before { content: "⏳ "; }
     .pr-merged::before { content: "✅ "; }
-    .span-item { display: flex; justify-content: space-between; padding: 5px 0; font-size: 0.85rem; border-bottom: 1px solid rgba(148,163,184,0.1); }
-    .span-dur { color: var(--text-muted); }
+    .span-item { display: flex; justify-content: space-between; padding: 5px 0; font-size: 0.85rem; border-bottom: 1px solid rgba(148,163,184,0.1); min-width: 0; }
+    .span-name { word-break: break-word; overflow-wrap: break-word; min-width: 0; flex: 1 1 0; }
+    .span-dur { color: var(--text-muted); flex-shrink: 0; margin-left: 8px; }
     .phoenix-link { display: block; background: var(--accent); color: white; text-decoration: none; text-align: center; padding: 14px; border-radius: var(--radius); font-weight: 600; margin-bottom: var(--gap); }
     .empty { color: var(--text-muted); font-size: 0.85rem; }
     @media (min-width: 480px) { .kpi-grid { grid-template-columns: repeat(4, 1fr); } }
   </style>
 </head>
 <body>
-  <h1>🦞 ${title}</h1>
+  <h1>🦞 ${escHtml(title)}</h1>
   <div class="kpi-grid">${kpiHtml}
   </div>
   <section class="section">
@@ -119,23 +158,34 @@ export function renderDashboardHtml({
     <h2>Recent OTel Spans</h2>
     <ul>${spansHtml || '<li class="empty">No spans — start Phoenix to collect traces</li>'}</ul>
   </section>
-  <a class="phoenix-link" href="${phoenixUrl}" target="_blank" rel="noopener">Open Full Phoenix UI →</a>
+  <a class="phoenix-link" href="${escHtml(safeUrl)}" target="_blank" rel="noopener">Open Full Phoenix UI →</a>
 </body>
 </html>`;
 }
 
-export function renderDashboard({ logPath, boardPath, outputPath, phoenixUrl } = {}) {
+export function renderDashboard({ logPath, boardPath, outputPath, phoenixUrl, spans = [], now = new Date() } = {}) {
   void boardPath;
-  let prs = { active: [], queued: [], merged: [] };
+  let prs = { active: [], queued: [], merged: [], mergedToday: 0 };
 
   if (logPath) {
+    let logContent;
     try {
-      const logContent = fs.readFileSync(logPath, "utf8");
-      prs = parsePRLog(logContent);
-    } catch {}
+      logContent = fs.readFileSync(logPath, "utf8");
+    } catch (err) {
+      return { ok: false, error: `Cannot read log file ${logPath}: ${err.message}` };
+    }
+    prs = parsePRLog(logContent, { now });
   }
 
-  const html = renderDashboardHtml({ prs, phoenixUrl });
+  const oneHourAgo = new Date(Number(now) - 60 * 60 * 1000);
+  const recentSpans = (spans || []).filter((s) => !s.timestamp || new Date(s.timestamp) >= oneHourAgo);
+
+  const html = renderDashboardHtml({
+    prs,
+    spans: recentSpans,
+    phoenixUrl,
+    kpis: { mergedToday: prs.mergedToday, recentSpans: recentSpans.length },
+  });
 
   if (outputPath) {
     fs.mkdirSync(path.dirname(outputPath), { recursive: true });
