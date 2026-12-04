@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import {
+  compactBatonSession,
   getSessionBaton,
   loadBatonStore,
   saveBatonStore,
@@ -44,7 +45,7 @@ Usage:
   clawsub install-skill [--workspace <path>] [--global]
   clawsub version [--json]
   clawsub status [--short] [--json]
-  clawsub baton [--session <key>] [--clear] [--json]
+  clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
   clawsub doctor [--json]
   clawsub savings [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
@@ -699,6 +700,19 @@ function cmdBaton(flags) {
     delete store.sessions[sessionKey];
     saveBatonStore(store, stateDir);
     console.log(`✓ Cleared shared session baton for session '${sessionKey}'`);
+    return;
+  }
+
+  if (flags.compact) {
+    const maxTurns = typeof flags["max-turns"] === "string" ? parseInt(flags["max-turns"], 10) : 2;
+    const result = compactBatonSession(sessionKey, { maxTurns, stateDir });
+    if (flags.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(
+        `✓ Compacted session '${sessionKey}': ${result.compacted} turns condensed, ${result.kept} turns kept`
+      );
+    }
     return;
   }
 

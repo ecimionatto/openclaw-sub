@@ -239,6 +239,46 @@ export function buildSessionHandoffHeader(store, { sessionKey = "main", targetPr
 }
 
 /**
+ * Compacts a session's turn history in-place, condensing all turns older than the most recent
+ * `maxTurns` into a single summary entry. Writes the updated store back to disk.
+ *
+ * Returns `{ compacted, kept }` counts.
+ */
+export function compactBatonSession(sessionKey = "main", { maxTurns = 2, maxCharsPerTurn, stateDir } = {}) {
+  const dir = stateDir || getDefaultStateDir();
+  const store = loadBatonStore(dir);
+  const session = getSessionBaton(store, sessionKey);
+  const turns = session.turns;
+
+  if (turns.length <= maxTurns) {
+    return { compacted: 0, kept: turns.length };
+  }
+
+  const toCompact = turns.slice(0, turns.length - maxTurns);
+  const toKeep = turns.slice(turns.length - maxTurns);
+
+  const keptTurns = maxCharsPerTurn
+    ? toKeep.map((t) => ({
+        ...t,
+        prompt: truncateText(redactSecrets(t.prompt), maxCharsPerTurn),
+        response: truncateText(redactSecrets(t.response), maxCharsPerTurn),
+      }))
+    : toKeep;
+
+  const summaryEntry = {
+    turnId: toCompact[0].turnId,
+    timestamp: toCompact[0].timestamp,
+    provider: "[compacted]",
+    prompt: `[Compacted History: ${toCompact.length} earlier turns]`,
+    response: "",
+  };
+
+  session.turns = [summaryEntry, ...keptTurns];
+  saveBatonStore(store, dir);
+  return { compacted: toCompact.length, kept: keptTurns.length };
+}
+
+/**
  * Decorates a user prompt with the cross-model session baton if `targetProvider` missed turns
  * or is taking over from a mid-turn credit exhaustion.
  */

@@ -31,9 +31,12 @@ import {
   saveState,
 } from "../src/index.mjs";
 import {
+  loadBatonStore,
   recordCompletedTurn,
   recordMidTurnCreditExhaustion,
   redactSecrets,
+  saveBatonStore,
+  compactBatonSession,
 } from "../src/baton.mjs";
 import { inspectOpenClawJson } from "../src/openclaw-config.mjs";
 import { generateSystemdService, installSystemdService, resolvePATHDirs } from "../src/ubuntu-systemd.mjs";
@@ -3062,4 +3065,83 @@ test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
   );
   assert.ok(ciYml.includes("scripts/check-pack.sh"), "ci.yml must reference scripts/check-pack.sh");
   assert.ok(ciYml.includes("check-pack:"), "ci.yml must have a check-pack job");
+});
+
+test("compactBatonSession: condenses older turns into summary, keeps maxTurns verbatim", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-"));
+  const store = { sessions: {} };
+  for (let i = 1; i <= 5; i++) {
+    recordCompletedTurn(store, {
+      sessionKey: "main",
+      provider: "claude",
+      prompt: `prompt ${i}`,
+      response: `response ${i}`,
+      now: new Date(`2025-01-0${i}T00:00:00Z`),
+    });
+  }
+  saveBatonStore(store, tmpDir);
+
+  const result = compactBatonSession("main", { maxTurns: 2, stateDir: tmpDir });
+  assert.equal(result.compacted, 3);
+  assert.equal(result.kept, 2);
+
+  const updated = loadBatonStore(tmpDir);
+  const turns = updated.sessions.main.turns;
+  assert.equal(turns.length, 3, "1 summary + 2 kept");
+  assert.ok(turns[0].prompt.includes("Compacted History: 3 earlier turns"), "summary entry present");
+  assert.equal(turns[1].turnId, 4, "fourth turn preserved verbatim");
+  assert.equal(turns[2].turnId, 5, "fifth turn preserved verbatim");
+});
+
+test("compactBatonSession: no-op when turns <= maxTurns", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-noop-"));
+  const store = { sessions: {} };
+  recordCompletedTurn(store, { sessionKey: "main", provider: "claude", prompt: "p", response: "r", now: new Date() });
+  saveBatonStore(store, tmpDir);
+
+  const result = compactBatonSession("main", { maxTurns: 2, stateDir: tmpDir });
+  assert.equal(result.compacted, 0);
+  assert.equal(result.kept, 1);
+});
+
+test("compactBatonSession: redacts secrets from kept turns when maxCharsPerTurn set", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-redact-"));
+  const store = { sessions: {} };
+  for (let i = 1; i <= 3; i++) {
+    recordCompletedTurn(store, {
+      sessionKey: "main",
+      provider: "claude",
+      prompt: `turn ${i} with sk-abc12345678901234567`,
+      response: `ok ${i}`,
+      now: new Date(),
+    });
+  }
+  saveBatonStore(store, tmpDir);
+
+  compactBatonSession("main", { maxTurns: 2, maxCharsPerTurn: 500, stateDir: tmpDir });
+
+  const updated = loadBatonStore(tmpDir);
+  const turns = updated.sessions.main.turns;
+  for (const t of turns.slice(1)) {
+    assert.ok(!t.prompt.includes("sk-abc12345678901234567"), "secret must be redacted from kept turns");
+  }
+});
+
+test("clawsub baton --compact outputs compaction summary", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-cli-"));
+  const store = { sessions: {} };
+  for (let i = 1; i <= 4; i++) {
+    recordCompletedTurn(store, { sessionKey: "main", provider: "claude", prompt: `p${i}`, response: `r${i}`, now: new Date() });
+  }
+  saveBatonStore(store, tmpDir);
+
+  const result = spawnSync(
+    process.execPath,
+    [new URL("../bin/clawsub.mjs", import.meta.url).pathname, "baton", "--compact", "--max-turns", "2", "--json"],
+    { encoding: "utf8", env: { ...process.env, CLAWSUB_HOME: tmpDir } }
+  );
+  assert.equal(result.status, 0, `CLI exited non-zero: ${result.stderr}`);
+  const out = JSON.parse(result.stdout.trim());
+  assert.equal(out.compacted, 2, "2 turns compacted");
+  assert.equal(out.kept, 2, "2 turns kept");
 });
