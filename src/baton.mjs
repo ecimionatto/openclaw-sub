@@ -245,32 +245,57 @@ export function buildSessionHandoffHeader(store, { sessionKey = "main", targetPr
  * Returns `{ compacted, kept }` counts.
  */
 export function compactBatonSession(sessionKey = "main", { maxTurns = 2, maxCharsPerTurn, stateDir } = {}) {
+  if (!Number.isInteger(maxTurns) || maxTurns < 1) {
+    throw new RangeError(`maxTurns must be a positive integer, got: ${maxTurns}`);
+  }
+
   const dir = stateDir || getDefaultStateDir();
   const store = loadBatonStore(dir);
   const session = getSessionBaton(store, sessionKey);
   const turns = session.turns;
 
-  if (turns.length <= maxTurns) {
-    return { compacted: 0, kept: turns.length };
+  const redactAndMaybeTruncate = (t) => ({
+    ...t,
+    prompt: maxCharsPerTurn
+      ? truncateText(redactSecrets(t.prompt), maxCharsPerTurn)
+      : redactSecrets(t.prompt),
+    response: maxCharsPerTurn
+      ? truncateText(redactSecrets(t.response), maxCharsPerTurn)
+      : redactSecrets(t.response),
+  });
+
+  // If the first turn is already a compacted summary, extract how many real turns it represents.
+  const existingSummaryCount =
+    turns.length > 0 && turns[0].provider === "[compacted]"
+      ? (turns[0]._summarizedCount ?? 1)
+      : 0;
+  const nonSummaryTurns = existingSummaryCount > 0 ? turns.slice(1) : turns;
+
+  if (nonSummaryTurns.length <= maxTurns) {
+    // Nothing new to compact, but still apply redaction to kept turns.
+    const keptTurns = nonSummaryTurns.map(redactAndMaybeTruncate);
+    if (existingSummaryCount > 0) {
+      session.turns = [turns[0], ...keptTurns];
+    } else {
+      session.turns = keptTurns;
+    }
+    saveBatonStore(store, dir);
+    return { compacted: 0, kept: keptTurns.length };
   }
 
-  const toCompact = turns.slice(0, turns.length - maxTurns);
-  const toKeep = turns.slice(turns.length - maxTurns);
+  const toCompact = nonSummaryTurns.slice(0, nonSummaryTurns.length - maxTurns);
+  const toKeep = nonSummaryTurns.slice(nonSummaryTurns.length - maxTurns);
 
-  const keptTurns = maxCharsPerTurn
-    ? toKeep.map((t) => ({
-        ...t,
-        prompt: truncateText(redactSecrets(t.prompt), maxCharsPerTurn),
-        response: truncateText(redactSecrets(t.response), maxCharsPerTurn),
-      }))
-    : toKeep;
+  const keptTurns = toKeep.map(redactAndMaybeTruncate);
+  const newlySummarizedCount = existingSummaryCount + toCompact.length;
 
   const summaryEntry = {
     turnId: toCompact[0].turnId,
     timestamp: toCompact[0].timestamp,
     provider: "[compacted]",
-    prompt: `[Compacted History: ${toCompact.length} earlier turns]`,
+    prompt: `[Compacted History: ${newlySummarizedCount} earlier turns]`,
     response: "",
+    _summarizedCount: newlySummarizedCount,
   };
 
   session.turns = [summaryEntry, ...keptTurns];

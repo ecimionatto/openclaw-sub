@@ -704,7 +704,19 @@ function cmdBaton(flags) {
   }
 
   if (flags.compact) {
-    const maxTurns = typeof flags["max-turns"] === "string" ? parseInt(flags["max-turns"], 10) : 2;
+    let maxTurns = 2;
+    if (flags["max-turns"] !== undefined) {
+      const raw = String(flags["max-turns"]);
+      if (!/^\d+$/.test(raw)) {
+        console.error(`Error: --max-turns must be a positive integer, got: '${raw}'`);
+        process.exit(1);
+      }
+      maxTurns = Number(raw);
+      if (maxTurns < 1) {
+        console.error(`Error: --max-turns must be >= 1, got: ${maxTurns}`);
+        process.exit(1);
+      }
+    }
     const result = compactBatonSession(sessionKey, { maxTurns, stateDir });
     if (flags.json) {
       console.log(JSON.stringify(result, null, 2));
