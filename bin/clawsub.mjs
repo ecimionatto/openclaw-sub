@@ -29,6 +29,8 @@ import {
 import { installSystemdService } from "../src/ubuntu-systemd.mjs";
 import { evalMetrics } from "../src/eval/metrics.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
+import { renderDashboard } from "../src/eval/dashboard.mjs";
+import { installPhoenixAddon } from "../src/addon-phoenix.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
 
@@ -52,6 +54,8 @@ Usage:
   clawsub run [--session <key>] <prompt>
   clawsub exec <provider> [--session <key>] [--] <prompt>
   clawsub test [--chain claude,codex,agy]
+  clawsub addon install phoenix [--lan] [--port <port>] [--dry-run]
+  clawsub dashboard [--log <file>] [--board <file>] [--output <html-file>] [--serve <port>]
   clawsub uninstall [--dry-run]
   clawsub reset [provider]
   clawsub help
@@ -731,6 +735,92 @@ function cmdBaton(flags) {
   }
 }
 
+function cmdAddonInstallPhoenix(flags) {
+  const dryRun = Boolean(flags["dry-run"]);
+  const lan = Boolean(flags.lan);
+  const port = flags.port ? Number(flags.port) : 6006;
+  const lanPort = flags["lan-port"] ? Number(flags["lan-port"]) : 6007;
+
+  if (dryRun) {
+    console.log("🦞 clawsub addon install phoenix (dry-run)\n");
+  } else {
+    console.log("🦞 clawsub addon install phoenix\n");
+  }
+
+  const result = installPhoenixAddon({ port, lanPort, lan, dryRun });
+
+  if (dryRun) {
+    console.log("Steps that would be executed:");
+    for (const step of result.steps) {
+      if (step.type === "shell") {
+        console.log(`  $ ${step.cmd}`);
+      } else if (step.type === "write") {
+        console.log(`  write ${step.path}`);
+      }
+    }
+    if (lan && result.credentials) {
+      console.log(`\n  LAN dashboard credentials:`);
+      console.log(`    Username: ${result.credentials.username}`);
+      console.log(`    Password: ${result.credentials.password}`);
+    }
+    if (result.ufwCmd) {
+      console.log(`\n  UFW is active — run to allow LAN access:`);
+      console.log(`    sudo ${result.ufwCmd}`);
+    }
+    return;
+  }
+
+  if (!result.ok) {
+    console.error(`✗ ${result.error}`);
+    process.exit(1);
+  }
+
+  console.log("  ✓ Phoenix venv installed");
+  console.log("  ✓ clawsub-phoenix.service installed");
+  if (lan) {
+    console.log("  ✓ clawsub-phoenix-lan.service installed");
+    console.log(`\n  LAN dashboard credentials:`);
+    console.log(`    Username: ${result.credentials.username}`);
+    console.log(`    Password: ${result.credentials.password}`);
+    console.log(`    URL:      http://<lan-ip>:${lanPort}`);
+  }
+  if (result.ufwCmd) {
+    console.log(`\n  UFW is active — run to allow LAN access:`);
+    console.log(`    sudo ${result.ufwCmd}`);
+  }
+  console.log(`\n  Phoenix UI: http://localhost:${port}`);
+  console.log("  Run `clawsub dashboard` to open the mobile summary view.");
+}
+
+async function cmdDashboard(flags) {
+  const result = renderDashboard({
+    logPath: flags.log,
+    boardPath: flags.board,
+    outputPath: flags.output,
+    phoenixUrl: flags["phoenix-url"] || "http://localhost:6006",
+  });
+
+  if (flags.output) {
+    console.log(`✓ Dashboard written to ${result.outputPath}`);
+  } else {
+    console.log(result.html);
+  }
+
+  if (flags.serve) {
+    const port = Number(flags.serve) || 6008;
+    const http = await import("node:http");
+    const html = result.html;
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(html);
+    });
+    server.listen(port, "127.0.0.1", () => {
+      console.log(`  Dashboard serving at http://127.0.0.1:${port}`);
+      console.log("  Press Ctrl+C to stop.");
+    });
+  }
+}
+
 function main() {
   const { positional, flags } = parseFlags(process.argv.slice(2));
   if (flags.version && positional.length === 0) {
@@ -840,6 +930,28 @@ function main() {
 
   if (subcmd === "baton") {
     cmdBaton(flags);
+    return;
+  }
+
+  if (subcmd === "addon") {
+    const addonSubcmd = positional[1];
+    if (addonSubcmd === "install") {
+      const addonName = positional[2];
+      if (addonName === "phoenix") {
+        cmdAddonInstallPhoenix(flags);
+      } else {
+        console.error(`Unknown addon: ${addonName || "(none)"}. Available: phoenix`);
+        process.exit(1);
+      }
+    } else {
+      console.error(`Unknown addon subcommand: ${addonSubcmd || "(none)"}. Use: clawsub addon install <name>`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (subcmd === "dashboard") {
+    cmdDashboard(flags);
     return;
   }
 

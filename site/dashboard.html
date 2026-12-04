@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+  <title>clawsub Dashboard (preview)</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --card-bg: #1a1d2e;
+      --accent: #6366f1;
+      --text: #e2e8f0;
+      --text-muted: #94a3b8;
+      --success: #22c55e;
+      --warn: #f59e0b;
+      --radius: 12px;
+      --gap: 12px;
+    }
+    @media (prefers-color-scheme: light) {
+      :root { --bg: #f8fafc; --card-bg: #ffffff; --text: #1e293b; --text-muted: #64748b; }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; padding: var(--gap); min-height: 100vh; }
+    h1 { font-size: 1.1rem; color: var(--text-muted); margin-bottom: var(--gap); }
+    .kpi-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--gap); margin-bottom: var(--gap); }
+    .kpi-card { background: var(--card-bg); border-radius: var(--radius); padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+    .kpi-icon { font-size: 1.5rem; }
+    .kpi-value { font-size: 1.8rem; font-weight: 700; color: var(--accent); }
+    .kpi-label { font-size: 0.75rem; color: var(--text-muted); text-align: center; }
+    .section { background: var(--card-bg); border-radius: var(--radius); padding: 16px; margin-bottom: var(--gap); }
+    .section h2 { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-bottom: 8px; }
+    ul { list-style: none; }
+    .pr-item { padding: 6px 0; font-size: 0.9rem; border-bottom: 1px solid rgba(148,163,184,0.1); }
+    .pr-active::before { content: "🔄 "; }
+    .pr-queued::before { content: "⏳ "; }
+    .pr-merged::before { content: "✅ "; }
+    .span-item { display: flex; justify-content: space-between; padding: 5px 0; font-size: 0.85rem; border-bottom: 1px solid rgba(148,163,184,0.1); }
+    .span-dur { color: var(--text-muted); }
+    .phoenix-link { display: block; background: var(--accent); color: white; text-decoration: none; text-align: center; padding: 14px; border-radius: var(--radius); font-weight: 600; margin-bottom: var(--gap); }
+    .empty { color: var(--text-muted); font-size: 0.85rem; }
+    @media (min-width: 480px) { .kpi-grid { grid-template-columns: repeat(4, 1fr); } }
+  </style>
+</head>
+<body>
+  <h1>🦞 clawsub Dashboard (preview)</h1>
+  <div class="kpi-grid">
+    <div class="kpi-card">
+      <span class="kpi-icon">🔄</span>
+      <span class="kpi-value">2</span>
+      <span class="kpi-label">Active PRs</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-icon">⏳</span>
+      <span class="kpi-value">1</span>
+      <span class="kpi-label">Queued Tasks</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-icon">✅</span>
+      <span class="kpi-value">2</span>
+      <span class="kpi-label">Merged Today</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-icon">📊</span>
+      <span class="kpi-value">3</span>
+      <span class="kpi-label">Spans (1h)</span>
+    </div>
+  </div>
+  <section class="section">
+    <h2>PRs &amp; Tasks</h2>
+    <ul><li class="pr-item pr-active">CS-46</li><li class="pr-item pr-active">CS-47</li><li class="pr-item pr-queued">CS-48</li><li class="pr-item pr-merged">CS-44</li><li class="pr-item pr-merged">CS-45</li></ul>
+  </section>
+  <section class="section">
+    <h2>Recent OTel Spans</h2>
+    <ul><li class="span-item"><span class="span-name">agent.turn</span><span class="span-dur">1240ms</span></li><li class="span-item"><span class="span-name">router.route</span><span class="span-dur">320ms</span></li><li class="span-item"><span class="span-name">provider.claude</span><span class="span-dur">890ms</span></li></ul>
+  </section>
+  <a class="phoenix-link" href="http://localhost:6006" target="_blank" rel="noopener">Open Full Phoenix UI →</a>
+</body>
+</html>
