@@ -19,6 +19,8 @@
     "docs/",
     "evals/",
     "loop-pack/",
+    "addons/",
+    "site/",
     ".well-known/",
     "llms.txt",
     "llms-full.txt",
