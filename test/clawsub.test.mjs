@@ -3079,12 +3079,32 @@ test("loop-metrics.json fixture has required summary fields and consistent count
     fixture.summary.firstPassApprovalRate >= 0 && fixture.summary.firstPassApprovalRate <= 1,
     "firstPassApprovalRate must be between 0 and 1"
   );
+  assert.ok("rescopeRate" in fixture.summary, "fixture summary must use rescopeRate (not rescupeRate)");
   for (const task of fixture.tasks) {
     assert.ok(typeof task.id === "string", `task ${task.id} must have string id`);
     assert.ok(typeof task.fixRuns === "number", `task ${task.id} must have numeric fixRuns`);
     assert.ok(typeof task.rescoped === "boolean", `task ${task.id} must have boolean rescoped`);
     assert.ok(typeof task.blocked === "boolean", `task ${task.id} must have boolean blocked`);
   }
+});
+
+test("clawsub eval metrics produces correct figures from work-tick.txt fixture", () => {
+  const logPath = new URL("fixtures/work-tick.txt", import.meta.url).pathname;
+  const binPath = new URL("../bin/clawsub.mjs", import.meta.url).pathname;
+  const result = spawnSync(
+    process.execPath,
+    [binPath, "eval", "metrics", "--repo", "ecimionatto/openclaw-sub", "--json", "--log", logPath],
+    { encoding: "utf8" }
+  );
+  assert.equal(result.status, 0, `clawsub eval metrics exited ${result.status}: ${result.stderr}`);
+  const metrics = JSON.parse(result.stdout);
+  const m = metrics["ecimionatto/openclaw-sub"];
+  assert.ok(m, "output must contain ecimionatto/openclaw-sub key");
+  assert.equal(m.taskCount, 4, "taskCount must be 4 (CS-01..CS-04)");
+  assert.equal(m.firstPassApproveRate, 25, "firstPassApproveRate must be 25% (1 APPROVE-first of 4 reviewed tasks)");
+  assert.equal(m.fixRunsPerMergedPR, 1, "fixRunsPerMergedPR must be 1.0 (3 fix runs across 3 merged tasks)");
+  assert.equal(m.rescopeRate, 25, "rescopeRate must be 25% (1 rescoped of 4 total tasks)");
+  assert.equal(m.medianTimeToMergeMinutes, 10, "medianTimeToMergeMinutes must be 10 (median of 5, 10, 20)");
 });
 
 test("site/sdlc.md exists and contains required sections", () => {

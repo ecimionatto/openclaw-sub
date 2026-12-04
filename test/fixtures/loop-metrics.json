@@ -1,6 +1,7 @@
 {
   "generated": "2026-11-26T14:30:00Z",
   "source": "test/fixtures/work-tick.txt",
+  "sourceCommand": "node ./bin/clawsub.mjs eval metrics --repo ecimionatto/openclaw-sub --json --log test/fixtures/work-tick.txt",
   "repo": "ecimionatto/openclaw-sub",
   "tasks": [
     {
@@ -52,9 +53,14 @@
     "totalTasks": 4,
     "mergedTasks": 3,
     "blockedTasks": 1,
-    "firstPassApprovalRate": 0.333,
+    "firstPassApprovalRate": 0.25,
     "avgFixRunsPerMerge": 1.0,
-    "rescupeRate": 0.333,
-    "avgTimeToMergeMinutes": 11.7
+    "rescopeRate": 0.25,
+    "medianTimeToMergeMinutes": 10,
+    "notes": {
+      "firstPassApprovalRate": "1 first-pass APPROVE out of 4 tasks with at least one review round",
+      "rescopeRate": "1 rescoped task (CS-03) out of 4 total tasks; CS-04 was blocked (never merged), not rescoped",
+      "medianTimeToMergeMinutes": "median of CS-01 (5), CS-02 (10), CS-03 (20)"
+    }
   }
 }

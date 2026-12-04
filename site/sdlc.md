@@ -1,6 +1,6 @@
 # `clawsub` SDLC Handbook
 
-How the `openclaw-sub` project turns a backlog row into a shipped npm release — with zero human intervention between ticket and merge.
+How the `openclaw-sub` project turns a backlog row into a shipped npm release — with minimal human intervention between ticket and merge (human approval is required for non-documentation changes; see §6).
 
 ---
 
@@ -11,10 +11,11 @@ flowchart TD
     A[Backlog row\nwith acceptance criteria] --> B[Isolated worker\nsandbox user + git worktree]
     B --> C[Open PR on\nfeat/CS-N branch]
     C --> D{Blind reviewer\nAPPROVE / FIX / BLOCK}
-    D -->|APPROVE| E[Merge gate\nbranch protection + CI]
+    D -->|APPROVE| E[Merge gate\npr-reviewer ✓ + branch protection + CI]
     D -->|FIX| F[Fix round\ncapped at 3 attempts]
-    F --> D
-    D -->|BLOCK| G[Rescope or discard]
+    F -->|attempt < 3| D
+    F -->|cap reached| G[Rescope or discard]
+    D -->|BLOCK| G
     G -->|rescoped| B
     E --> H[Trunk-based CD\nsemver tag + GitHub Release + npm publish]
     H --> I[Daily standup\nnightly research digest]
@@ -41,7 +42,7 @@ A task is not ready to spawn until it has all six columns filled in.  Acceptance
 
 ## 3. Isolated Worker
 
-Each task runs in a **dedicated git worktree** checked out at `main` and branched to `feat/CS-N`.  The worker runs as a sandboxed subprocess — no shared mutable state with other workers, no access to `~/.ssh` keys outside what `gh` already has.
+Each task runs in a **dedicated git worktree** checked out at `main` and branched to `feat/CS-N`.  The worker runs under a **dedicated sandbox OS account** (`clawworker`) with its own home directory, separate from the developer's account — no shared mutable state with other workers, no access to `~/.ssh` keys outside what `gh` already has.
 
 The worker follows a strict pre-code checklist:
 
@@ -77,7 +78,7 @@ A `FIX` verdict triggers a new worker run on the same branch.  Fix rounds are **
 
 A `BLOCK` verdict skips fix rounds entirely and goes straight to rescope.
 
-Rescoping is not failure.  The loop log shows that ~33% of tasks hit at least one rescope.  Big PRs with cross-cutting changes block more often; the fix is to split them before spawning workers.
+Rescoping is not failure.  The loop log shows that ~25% of tasks hit at least one rescope.  Big PRs with cross-cutting changes block more often; the fix is to split them before spawning workers.
 
 ---
 
@@ -87,9 +88,11 @@ GitHub branch protection on `main` requires:
 
 - All CI checks pass (`test`, `check-pack`, `lint`).
 - The `pr-reviewer` status check is `APPROVE`.
-- At least one human review approval (waivable for doc-only changes).
+- At least one human review approval (waivable for doc-only changes by repository admin configuration).
 
 No force-pushes to `main`.  No bypassing hooks with `--no-verify`.
+
+The human-approval requirement means code-changing PRs always have a human in the loop at the merge gate, even if every prior step ran autonomously.
 
 ---
 
@@ -115,33 +118,43 @@ There is no staging branch.  `main` is always releasable.
 
 ## 9. Evals: Measuring the Loop
 
-Run `clawsub eval metrics` against a loop-log fixture to get a snapshot of delivery health.
+Run `clawsub eval metrics` against a loop-log file to get a snapshot of delivery health.
 
-The numbers below come from the committed fixture at `test/fixtures/loop-metrics.json`, which covers the first four tasks shipped on this repo.
+The numbers below come from the committed fixture at `test/fixtures/work-tick.txt`.  To reproduce:
+
+```bash
+node ./bin/clawsub.mjs eval metrics \
+  --repo ecimionatto/openclaw-sub \
+  --log test/fixtures/work-tick.txt
+```
+
+The fixture covers the first four tasks tracked on this repo (CS-01 through CS-04).  CS-04 was blocked and never merged.
 
 | Metric | Value | Notes |
 |--------|-------|-------|
-| First-pass approval rate | **33%** | 1 of 3 merged tasks approved without a fix round |
-| Fix runs per merge | **1.0** avg | CS-01: 0, CS-02: 1, CS-03: 2 |
-| Rescope rate | **33%** | CS-03 required a rescope before APPROVE |
+| First-pass approval rate | **25%** | 1 of 4 tasks received APPROVE on the first review round |
+| Fix runs per merged PR | **1.0** avg | CS-01: 0, CS-02: 1, CS-03: 2 fix runs across 3 merged tasks |
+| Rescope rate | **25%** | 1 of 4 tasks rescoped (CS-03); denominator is all tasks |
 | Block rate | **25%** | CS-04 blocked; never merged |
-| Avg time to merge | **11.7 min** | CS-01: 5 min, CS-02: 10 min, CS-03: 20 min |
+| Median time to merge | **10 min** | CS-01: 5 min, CS-02: 10 min, CS-03: 20 min |
 
 **What these numbers tell you:**
 
-- A first-pass rate below 50% is a signal that acceptance criteria are too vague, or that tasks are too large.  At 33%, this repo is at the low end; splitting big PRs is the primary lever.
+- A first-pass rate below 50% is a signal that acceptance criteria are too vague, or that tasks are too large.  At 25%, this repo is at the low end; splitting big PRs is the primary lever.
 - An avg of 1.0 fix runs per merge is acceptable for a new repo.  Below 0.5 means reviewers are too lenient.  Above 2.0 means tasks need better upfront scoping.
 - A 25% block rate is high.  CS-04 was blocked because the scope touched system-level init code that required device-verify; the fix is to flag `DV: yes` tasks earlier and schedule them separately.
 
 ---
 
-## 10. Phoenix Observability
+## 10. Phoenix Observability (Planned)
 
-`clawsub` emits [OpenTelemetry](https://opentelemetry.io/) traces for every router decision, provider invocation, and failover event.  Phoenix (Arize) is the local trace viewer.
+> **Status: not yet implemented.**  The instrumentation described below is the target design; `src/router.mjs` does not yet emit OTEL spans.  This section documents the intended architecture so contributors can implement it correctly.
 
-### How traces are collected
+`clawsub` will emit [OpenTelemetry](https://opentelemetry.io/) traces for every router decision, provider invocation, and failover event.  Phoenix (Arize) is the planned local trace viewer.
 
-Each `routePrompt` call wraps its execution in an OTEL span:
+### Planned trace structure
+
+Each `routePrompt` call will wrap its execution in an OTEL span:
 
 ```
 clawsub.route
@@ -150,25 +163,27 @@ clawsub.route
   └── clawsub.baton.write   (tokens=820)
 ```
 
-Spans include attributes like `provider`, `exit_code`, `quota_hit`, `cooldown_until`, and `baton_tokens`.  They do **not** include the prompt text or the model's response.
+Spans will include attributes like `provider`, `exit_code`, `quota_hit`, `cooldown_until`, and `baton_tokens`.  Spans may also capture prompt text and model responses depending on the attribute set chosen at instrumentation time — see the privacy section below.
 
-### Running Phoenix locally
+### Running Phoenix locally (once instrumentation lands)
 
 ```bash
 pip install arize-phoenix
 python -m phoenix.server.main --host 127.0.0.1 --port 6006
 ```
 
-Then point the OTEL exporter at `http://127.0.0.1:6006/v1/traces`:
+Then point the OTEL exporter at the Phoenix traces endpoint:
 
 ```bash
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:6006/v1/traces
-clawsub exec claude "explain the baton"
+export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:6006/v1/traces
+node ./bin/clawsub.mjs exec claude "explain the baton"
 ```
 
 Open `http://127.0.0.1:6006` in your browser.
 
 **Phoenix must only bind to `127.0.0.1`.** Never expose it on `0.0.0.0` or publish its port externally.
+
+Note: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` takes the full `/v1/traces` URL.  The generic `OTEL_EXPORTER_OTLP_ENDPOINT` variable takes only the base URL and is not recommended here.
 
 ### Views and metrics to watch
 
@@ -179,15 +194,15 @@ Open `http://127.0.0.1:6006` in your browser.
 | **Trace waterfall** | Long gaps between `provider.try` spans mean cooldown skip is not firing correctly |
 | **Baton token count** | Growth over a session signals context is not being summarized at handoff |
 
-### Why trace data is never published
+### Trace privacy
 
-Traces contain span attributes derived from the prompt and response pipeline.  Even though the prompt text itself is excluded from attributes, timing and token-count patterns can indirectly reveal what was asked.  Traces are therefore:
+Traces can contain prompt text, model responses, and code snippets depending on which span attributes are recorded.  This makes them sensitive by default.  Traces are therefore:
 
 - Never committed to the repository.
-- Never uploaded to a cloud OTEL collector.
-- Deleted when the local Phoenix instance stops.
+- Never uploaded to a cloud OTEL collector without an explicit data-sharing policy approved by the repository maintainers.
+- Stored locally by Phoenix in SQLite; they persist across Phoenix restarts until manually cleared (`rm -rf ~/.phoenix`).
 
-If you need to share a trace for debugging, export only the span IDs and durations — not attributes.
+If you need to share a trace for debugging, strip all string-valued attributes before exporting — keep only span IDs, durations, and numeric counters.
 
 ---
 
