@@ -128,6 +128,9 @@ test("parseRetryAfterValue: malformed value returns null", () => {
   assert.equal(parseRetryAfterValue("not-a-date", now), null);
   assert.equal(parseRetryAfterValue("", now), null);
   assert.equal(parseRetryAfterValue(null, now), null);
+  assert.equal(parseRetryAfterValue("1.5", now), null, "decimal seconds rejected");
+  assert.equal(parseRetryAfterValue("2030-01-01", now), null, "ISO date rejected");
+  assert.equal(parseRetryAfterValue("2030-01-01T10:00:00Z", now), null, "ISO timestamp rejected");
 });
 
 test("computeCooldownUntil: Retry-After seconds in quota output returns hint provenance", () => {
@@ -178,7 +181,22 @@ test("computeCooldownUntil: parsed reset time has provenance 'parsed'", () => {
   assert.equal(result.provenance, "parsed");
 });
 
-test("routePrompt: quota_exhausted attempt includes cooldownProvenance", () => {
+test("computeCooldownUntil: Retry-After in auth failure output is ignored (isQuotaError gate)", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "authentication failed: invalid credentials\nRetry-After: 120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "auth failure should not use hint provenance");
+  assert.equal(result.getTime(), now.getTime() + 60 * 60_000);
+});
+
+test("computeCooldownUntil: Retry-After in generic error output is ignored (isQuotaError gate)", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "Error: command exited with code 1\nRetry-After: 120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "generic error should not use hint provenance");
+});
+
+test("routePrompt: quota_exhausted without Retry-After has provenance 'default'", () => {
   const now = new Date("2026-12-07T10:00:00.000Z");
   const state = { providers: {} };
   const config = { chain: ["claude"], workspace: "/tmp", quietWindows: [] };
@@ -196,8 +214,33 @@ test("routePrompt: quota_exhausted attempt includes cooldownProvenance", () => {
   assert.ok(ran, "runner should have been called");
   const attempt = result.attempts.find(a => a.status === "quota_exhausted");
   assert.ok(attempt, "should have a quota_exhausted attempt");
-  assert.ok(["hint", "parsed", "default"].includes(attempt.cooldownProvenance),
-    `cooldownProvenance should be one of hint/parsed/default, got: ${attempt.cooldownProvenance}`);
+  assert.equal(attempt.cooldownProvenance, "default",
+    `header-less quota output should use default provenance, got: ${attempt.cooldownProvenance}`);
+});
+
+test("routePrompt: quota_exhausted with Retry-After: 120 has provenance 'hint' and exact cooldownUntil", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const state = { providers: {} };
+  const config = { chain: ["claude"], workspace: "/tmp", quietWindows: [] };
+  const result = routePrompt("hello", {
+    now,
+    state,
+    config,
+    runner: () => ({
+      stdout: "HTTP 429 rate_limit_error\nRetry-After: 120",
+      stderr: "",
+      exitCode: 1,
+      latencyMs: 10,
+    }),
+    detectBinary: () => ({ installed: true }),
+  });
+  const attempt = result.attempts.find(a => a.status === "quota_exhausted");
+  assert.ok(attempt, "should have a quota_exhausted attempt");
+  assert.equal(attempt.cooldownProvenance, "hint",
+    `Retry-After: 120 quota output should use hint provenance, got: ${attempt.cooldownProvenance}`);
+  const expectedMs = now.getTime() + (120 + 5 * 60) * 1_000;
+  assert.equal(new Date(attempt.cooldownUntil).getTime(), expectedMs,
+    "cooldownUntil should be now + 120s + 5min buffer");
 });
 
 test("isQuotaError table: session/model/weekly limits, curly apostrophe, Request rejected (429)", () => {

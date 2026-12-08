@@ -293,6 +293,15 @@ export function parseResetTime(output, now = new Date()) {
  * @param {Date} [now]
  * @returns {Date | null}
  */
+
+const HTTP_DATE_IMF = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+const HTTP_DATE_RFC850 = /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT$/;
+const HTTP_DATE_ASCTIME = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) {1,2}\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/;
+
+function isHttpDate(s) {
+  return HTTP_DATE_IMF.test(s) || HTTP_DATE_RFC850.test(s) || HTTP_DATE_ASCTIME.test(s);
+}
+
 export function parseRetryAfterValue(value, now = new Date()) {
   if (!value || typeof value !== "string") return null;
   const trimmed = value.trim();
@@ -302,6 +311,7 @@ export function parseRetryAfterValue(value, now = new Date()) {
     const result = new Date(now.getTime() + secs * 1_000);
     return result > now ? result : null;
   }
+  if (!isHttpDate(trimmed)) return null;
   const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) return null;
   return parsed > now ? parsed : null;
@@ -327,7 +337,7 @@ export function computeCooldownUntil(output, opts = {}) {
   const stamp = (date, provenance) => Object.assign(new Date(date.getTime()), { provenance });
 
   if (isQuotaError(output)) {
-    const headerMatch = output.match(/Retry-After:\s*(.+?)(?:\r?\n|$)/i);
+    const headerMatch = output.match(/^[ \t]*Retry-After:[ \t]*([^\r\n]*)/im);
     if (headerMatch) {
       const hint = parseRetryAfterValue(headerMatch[1], now);
       if (hint) {
