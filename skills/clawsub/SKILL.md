@@ -18,6 +18,9 @@ tags:
 permissions:
   - read_files
   - run_commands
+compatibility:
+  runtime_node: ">=18.0.0"
+  installer_node: ">=22.20.0"
 ---
 
 # `clawsub` (`openclaw-sub`) Agent Skill
@@ -106,6 +109,15 @@ The session state is stored in `~/.openclaw/clawsub-baton.json` (overridden by `
 ---
 
 ## 5. Installing This Skill
+
+> **Node.js prerequisites**
+>
+> | Installation path | Minimum Node |
+> | :--- | :--- |
+> | `npx skills add` (vercel-labs/skills) | **≥ 22.20** |
+> | `clawsub install-skill` and all runtime commands | **≥ 18** |
+>
+> On Node 18–22.19, skip `npx skills add` and use `clawsub install-skill` instead.
 
 ### Via OpenClaw (ClawHub)
 ```bash

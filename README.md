@@ -94,6 +94,16 @@ flowchart TD
 
 ## Install
 
+> **Node.js prerequisites**
+>
+> | Path | Minimum Node |
+> | :--- | :--- |
+> | `npx skills add` (vercel-labs/skills skill installer) | **≥ 22.20** |
+> | `clawsub install-skill` and all runtime `clawsub` commands | **≥ 18** |
+>
+> If your machine runs Node 18–22.19, skip `npx skills add` and install the skill via
+> `clawsub install-skill` or the Option A bootstrapper (which installs Node 22 LTS).
+
 ### Option A: One-Line Ubuntu 22.04 / 24.04 Bootstrapper
 
 Installs Ubuntu system dependencies, Node.js 22+ LTS, OpenClaw, the subscription CLIs

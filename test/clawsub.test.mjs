@@ -613,6 +613,22 @@ test("versioning, skill installer, and Ubuntu OpenClaw installer work end-to-end
     "Root SKILL.md must be byte-identical to skills/clawsub/SKILL.md"
   );
 
+  // 2d. SKILL.md must document the Node prerequisites distinction:
+  //     installer floor (npx skills → Node >=22.20) vs runtime floor (clawsub → Node >=18)
+  const rootSkillContent = fs.readFileSync(rootSkillPath, "utf8");
+  assert.ok(
+    rootSkillContent.includes(">=22.20") || rootSkillContent.includes(">= 22.20") || rootSkillContent.includes("22.20"),
+    "SKILL.md must document Node >=22.20 as the npx skills installer floor"
+  );
+  assert.ok(
+    rootSkillContent.includes(">=18") || rootSkillContent.includes(">= 18"),
+    "SKILL.md must document Node >=18 as the clawsub runtime floor"
+  );
+  assert.ok(
+    rootSkillContent.includes("installer_node") || rootSkillContent.includes("runtime_node"),
+    "SKILL.md frontmatter must include compatibility fields (installer_node / runtime_node)"
+  );
+
   // 3. Ubuntu installer dry-run and mocked execution with version pinning
   const dry = installOpenClawUbuntu({
     openclawVersion: "2026.11.0",
