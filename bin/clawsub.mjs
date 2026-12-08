@@ -643,7 +643,15 @@ function cmdSavings(flags) {
   }
   console.log(`Total Turns Routed:  ${result.turnsTracked}`);
   console.log(`Days Tracked:        ${result.daysTracked}`);
-  console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (subscription fees & cache overhead excluded)`);
+  const pricedCount = result.byProvider.filter((p) => p.pricingKnown).length;
+  const unpricedCount = result.byProvider.filter((p) => !p.pricingKnown).length;
+  if (pricedCount === 0) {
+    console.log(`Est. API-Equiv. Cost: unavailable (no pricing data for tracked providers)`);
+  } else if (unpricedCount > 0) {
+    console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (priced providers only; subscription fees & cache overhead excluded)`);
+  } else {
+    console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (subscription fees & cache overhead excluded)`);
+  }
   console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
   console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
   console.log("By Provider:");

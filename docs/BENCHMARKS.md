@@ -189,3 +189,13 @@ Excluded from the estimate:
 The token heuristic (`chars ÷ 4`) is an approximation; real token counts vary by model and
 content. Use `--json` output with `provenance.tokenHeuristic` and `provenance.disclaimer` to
 programmatically surface these caveats in downstream tooling.
+
+### Legacy JSON fields
+
+The `--json` output includes these fields for backward compatibility:
+
+| Field | Derives from |
+|---|---|
+| `dailyAvgUsd` | Priced-provider subtotal (`totalSavedUsd`) divided by `daysTracked` (full tracking period, idle time included) |
+| `monthlyProjectionUsd` | `dailyAvgUsd × 30` |
+| `turnsTracked` | Sum of `turnCount` across **all** providers, including those with `pricingKnown: false` |

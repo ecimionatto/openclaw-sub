@@ -78,7 +78,9 @@ export function computeSavings(savingsStats, { now = new Date() } = {}) {
     provenance: {
       tokenHeuristic: "chars/4",
       charsPerToken: CHARS_PER_TOKEN,
-      pricingSource: "PROVIDER_PRICING",
+      pricingRates: Object.fromEntries(
+        Object.entries(PROVIDER_PRICING).map(([k, v]) => [k, { inputPerM: v.inputPerM, outputPerM: v.outputPerM }])
+      ),
       disclaimer: "estimated API-equivalent cost; subscription fees and cache/tool overhead excluded",
     },
   };
