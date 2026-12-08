@@ -1388,6 +1388,96 @@ test("recordTurnSavings initializes savings on state without it", () => {
   assert.equal(state.savings.providers.agy.turnCount, 1);
 });
 
+test("computeSavings: provenance metadata is present in all results", () => {
+  const result = computeSavings({ providers: {}, firstRecordedAt: null, lastRecordedAt: null });
+  assert.ok(result.provenance, "provenance field must be present");
+  assert.equal(result.provenance.charsPerToken, 4, "charsPerToken heuristic must be 4");
+  assert.equal(result.provenance.tokenHeuristic, "chars/4");
+  assert.ok(typeof result.provenance.disclaimer === "string", "disclaimer must be a string");
+  assert.ok(
+    result.provenance.disclaimer.includes("estimated API-equivalent cost"),
+    "disclaimer must label output as estimated API-equivalent cost"
+  );
+  assert.ok(
+    result.provenance.disclaimer.includes("subscription fees"),
+    "disclaimer must disclose subscription fees excluded"
+  );
+  assert.ok(result.provenance.pricingRates, "pricingRates must be present in provenance");
+  assert.ok(typeof result.provenance.pricingRates.claude === "object", "claude rates must be in pricingRates");
+  assert.equal(result.provenance.pricingRates.claude.inputPerM, 15);
+  assert.equal(result.provenance.pricingRates.claude.outputPerM, 75);
+  assert.equal(result.totalSavedUsd, 0, "empty history totalSavedUsd must be 0");
+  assert.equal(result.dailyAvgUsd, 0, "empty history dailyAvgUsd must be 0");
+  assert.equal(result.monthlyProjectionUsd, 0, "empty history monthlyProjectionUsd must be 0");
+  assert.equal(result.daysTracked, 1, "empty history daysTracked must be 1");
+  assert.equal(result.turnsTracked, 0, "empty history turnsTracked must be 0");
+  assert.deepEqual(result.byProvider, []);
+});
+
+test("computeSavings: unknown provider has pricingKnown=false and savedUsd=null, not Codex fallback", () => {
+  const stats = {
+    providers: { myunknown: { turnCount: 1, promptChars: 4000, responseChars: 8000 } },
+    firstRecordedAt: "2026-11-01T00:00:00Z",
+    lastRecordedAt: "2026-11-01T00:00:00Z",
+  };
+  const result = computeSavings(stats, { now: new Date("2026-11-01T00:00:00Z") });
+  assert.equal(result.byProvider.length, 1);
+  const entry = result.byProvider[0];
+  assert.equal(entry.pricingKnown, false, "unknown provider must have pricingKnown=false");
+  assert.equal(entry.savedUsd, null, "unknown provider savedUsd must be null, not Codex estimate");
+  assert.equal(result.totalSavedUsd, 0, "unknown provider must not inflate totalSavedUsd");
+  assert.equal(result.turnsTracked, 1, "unknown provider turnCount must still be tracked");
+});
+
+test("computeSavings: known provider has pricingKnown=true", () => {
+  const stats = {
+    providers: { claude: { turnCount: 1, promptChars: 4000, responseChars: 8000 } },
+    firstRecordedAt: "2026-11-01T00:00:00Z",
+    lastRecordedAt: "2026-11-01T00:00:00Z",
+  };
+  const result = computeSavings(stats, { now: new Date("2026-11-01T00:00:00Z") });
+  assert.equal(result.byProvider[0].pricingKnown, true);
+  assert.equal(typeof result.byProvider[0].savedUsd, "number", "known provider savedUsd must be a number");
+});
+
+test("computeSavings: known-provider compatibility — fixed amounts match expected rates", () => {
+  // claude: inputTokens=1000, outputTokens=2000; savedUsd=(1000/1M)*15+(2000/1M)*75=0.015+0.15=0.165
+  const stats = {
+    providers: { claude: { turnCount: 1, promptChars: 4000, responseChars: 8000 } },
+    firstRecordedAt: "2026-11-01T00:00:00Z",
+    lastRecordedAt: "2026-11-01T00:00:00Z",
+  };
+  const result = computeSavings(stats, { now: new Date("2026-11-01T00:00:00Z") });
+  assert.equal(result.byProvider[0].inputTokens, 1000);
+  assert.equal(result.byProvider[0].outputTokens, 2000);
+  assert.equal(result.byProvider[0].savedUsd, 0.165);
+  assert.equal(result.totalSavedUsd, 0.165);
+  assert.equal(result.dailyAvgUsd, 0.165);
+  assert.equal(result.monthlyProjectionUsd, 4.95);
+  assert.equal(result.turnsTracked, 1);
+});
+
+test("computeSavings: mixed known and unknown providers only sum known into totalSavedUsd", () => {
+  const stats = {
+    providers: {
+      claude:    { turnCount: 1, promptChars: 4000, responseChars: 8000 },
+      newcliXYZ: { turnCount: 2, promptChars: 8000, responseChars: 16000 },
+    },
+    firstRecordedAt: "2026-11-01T00:00:00Z",
+    lastRecordedAt: "2026-11-01T00:00:00Z",
+  };
+  const result = computeSavings(stats, { now: new Date("2026-11-01T00:00:00Z") });
+  const claudeEntry = result.byProvider.find((p) => p.provider === "claude");
+  const unknownEntry = result.byProvider.find((p) => p.provider === "newcliXYZ");
+  assert.equal(claudeEntry.pricingKnown, true);
+  assert.equal(unknownEntry.pricingKnown, false);
+  assert.equal(unknownEntry.savedUsd, null);
+  // claude: inputTokens=1000, outputTokens=2000; savedUsd=(1000/1M)*15+(2000/1M)*75=0.165
+  assert.equal(claudeEntry.savedUsd, 0.165);
+  assert.equal(result.totalSavedUsd, 0.165, "totalSavedUsd must only include priced providers");
+  assert.equal(result.turnsTracked, 3, "turnsTracked must include turns from unknown providers");
+});
+
 test("routePrompt records savings stats on successful turn", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-savings-route-"));
   const state = { providers: {} };
@@ -1511,6 +1601,53 @@ test("cmdSavings CLI command outputs savings for both empty and populated state 
   const popJson = JSON.parse(popResult.stdout);
   assert.equal(popJson.turnsTracked, 5);
   assert.ok(popJson.totalSavedUsd > 0, "totalSavedUsd should be positive for codex turns");
+});
+
+test("cmdSavings CLI: mixed-provider history labels total as priced-providers-only", () => {
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sv-mixed-"));
+  const stateDirPath = path.join(tmpDir, ".openclaw");
+  fs.mkdirSync(stateDirPath, { recursive: true });
+  fs.writeFileSync(path.join(stateDirPath, "clawsub-state.json"), JSON.stringify({
+    providers: {},
+    savings: {
+      providers: {
+        claude:    { turnCount: 1, promptChars: 4000, responseChars: 8000 },
+        unknownXY: { turnCount: 2, promptChars: 8000, responseChars: 16000 },
+      },
+      firstRecordedAt: "2026-11-01T00:00:00Z",
+      lastRecordedAt: "2026-11-01T00:00:00Z",
+    },
+  }));
+  const result = spawnSync(process.execPath, [binPath, "savings"], {
+    env: { ...process.env, HOME: tmpDir }, encoding: "utf8",
+  });
+  assert.equal(result.status, 0, `savings failed: ${result.stderr}`);
+  assert.ok(result.stdout.includes("priced providers only"), "mixed history must label cost as priced providers only");
+  assert.ok(!result.stdout.includes("unavailable"), "mixed history must not say unavailable");
+});
+
+test("cmdSavings CLI: entirely unpriced history shows estimate unavailable", () => {
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sv-unpriced-"));
+  const stateDirPath = path.join(tmpDir, ".openclaw");
+  fs.mkdirSync(stateDirPath, { recursive: true });
+  fs.writeFileSync(path.join(stateDirPath, "clawsub-state.json"), JSON.stringify({
+    providers: {},
+    savings: {
+      providers: {
+        unknownXY: { turnCount: 3, promptChars: 12000, responseChars: 24000 },
+      },
+      firstRecordedAt: "2026-11-01T00:00:00Z",
+      lastRecordedAt: "2026-11-01T00:00:00Z",
+    },
+  }));
+  const result = spawnSync(process.execPath, [binPath, "savings"], {
+    env: { ...process.env, HOME: tmpDir }, encoding: "utf8",
+  });
+  assert.equal(result.status, 0, `savings failed: ${result.stderr}`);
+  assert.ok(result.stdout.includes("unavailable"), "entirely unpriced history must show estimate unavailable");
+  assert.ok(!result.stdout.includes("priced providers only"), "entirely unpriced must not say priced providers only");
 });
 
 test("docs/BENCHMARKS.md exists and contains required sections and workload numbers", () => {
