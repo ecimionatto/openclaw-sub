@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import {
+  compactBatonSession,
   getSessionBaton,
   loadBatonStore,
   saveBatonStore,
@@ -44,7 +45,7 @@ Usage:
   clawsub install-skill [--workspace <path>] [--global]
   clawsub version [--json]
   clawsub status [--short] [--json]
-  clawsub baton [--session <key>] [--clear] [--json]
+  clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
   clawsub doctor [--json] [--probe]
   clawsub savings [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
@@ -704,6 +705,31 @@ function cmdBaton(flags) {
     delete store.sessions[sessionKey];
     saveBatonStore(store, stateDir);
     console.log(`✓ Cleared shared session baton for session '${sessionKey}'`);
+    return;
+  }
+
+  if (flags.compact) {
+    let maxTurns = 2;
+    if (flags["max-turns"] !== undefined) {
+      const raw = String(flags["max-turns"]);
+      if (!/^\d+$/.test(raw)) {
+        console.error(`Error: --max-turns must be a positive integer, got: '${raw}'`);
+        process.exit(1);
+      }
+      maxTurns = Number(raw);
+      if (maxTurns < 1) {
+        console.error(`Error: --max-turns must be >= 1, got: ${maxTurns}`);
+        process.exit(1);
+      }
+    }
+    const result = compactBatonSession(sessionKey, { maxTurns, stateDir });
+    if (flags.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(
+        `✓ Compacted session '${sessionKey}': ${result.compacted} turns condensed, ${result.kept} turns kept`
+      );
+    }
     return;
   }
 

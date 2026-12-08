@@ -342,6 +342,7 @@ export function defaultCommandRunner({ command, args, input, cwd, timeoutMs = 90
     env: env ?? process.env,
     encoding: "utf8",
     timeout: timeoutMs,
+    killSignal: "SIGKILL",
     maxBuffer: 16 * 1024 * 1024,
     stdio: [input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
   });
@@ -349,11 +350,13 @@ export function defaultCommandRunner({ command, args, input, cwd, timeoutMs = 90
   const stdout = (res.stdout || "").trim();
   const stderr = (res.stderr || "").trim();
   const exitCode = res.status ?? (res.error ? 1 : 0);
+  const timedOut = res.error?.code === "ETIMEDOUT";
   return {
     exitCode,
     stdout,
     stderr,
     latencyMs,
+    timedOut,
     error: res.error ? res.error.message : null,
   };
 }

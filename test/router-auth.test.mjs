@@ -216,3 +216,104 @@ test("all-auth-expired result includes auth_expired token and login commands in 
   assert.match(result.output, /claude login/);
   assert.match(result.output, /openclaw models auth login/);
 });
+
+// ── CS-51: Missing bearer/basic auth classified as auth failure, not quota ──
+
+import { isAuthError, isQuotaError } from "../src/quota.mjs";
+
+test("missing bearer token classifies as auth error not quota", () => {
+  const msg = "Error: bearer token is missing from the request";
+  assert.equal(isAuthError(msg), true, "should be auth error");
+  assert.equal(isQuotaError(msg), false, "should not be quota error");
+});
+
+test("HTTP 401 response classifies as auth error not quota", () => {
+  const msg = "Request failed with HTTP 401 Unauthorized";
+  assert.equal(isAuthError(msg), true, "should be auth error");
+  assert.equal(isQuotaError(msg), false, "should not be quota error");
+});
+
+test("basic auth failure classifies as auth error not quota", () => {
+  const msg = "basic auth credentials are required";
+  assert.equal(isAuthError(msg), true, "should be auth error");
+  assert.equal(isQuotaError(msg), false, "should not be quota error");
+});
+
+test("router classifies missing bearer token as auth_expired, not quota_exhausted", () => {
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner: () => ({ exitCode: 1, stdout: "", stderr: "Error: bearer token is missing from the request", latencyMs: 5, error: null }),
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.attempts[0].status, "auth_expired", "bearer token missing should be auth_expired not quota_exhausted");
+  assert.ok(!result.output.includes("Earliest reset"), "auth failure should not produce a quota reset ETA");
+});
+
+test("quota response that incidentally mentions bearer token is NOT misclassified as auth_expired", () => {
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner: () => ({ exitCode: 1, stdout: "", stderr: "rate_limit_error: use bearer token for a paid plan", latencyMs: 5, error: null }),
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.attempts[0].status, "quota_exhausted", "quota response with incidental bearer mention should be quota_exhausted not auth_expired");
+});
+
+test("basic auth combined phrasing classifies as auth_expired", () => {
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner: () => ({ exitCode: 1, stdout: "", stderr: "Missing bearer or basic authentication in header", latencyMs: 5, error: null }),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.attempts[0].status, "auth_expired");
+  assert.ok(!result.output.includes("Earliest reset"), "combined auth failure should not produce a quota reset ETA");
+});
+
+test("missing basic authentication classifies as auth_expired", () => {
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner: () => ({ exitCode: 1, stdout: "", stderr: "missing basic authentication", latencyMs: 5, error: null }),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.attempts[0].status, "auth_expired");
+});
+
+test("quota message mentioning bearer token not misclassified as auth_expired", () => {
+  const msg = "no requests remaining for this bearer token";
+  assert.equal(isAuthError(msg), false, "should NOT be auth error");
+  assert.equal(isQuotaError("rate_limit_error: " + msg), true, "rate_limit_error should still be quota");
+});
+
+test("quota message mentioning basic auth credentials not misclassified as auth_expired", () => {
+  const msg = "usage limit reached for basic auth credentials";
+  assert.equal(isAuthError(msg), false, "should NOT be auth error");
+});
+
+test("router classifies HTTP 401 with overlapping quota wording as auth_expired, no reset ETA", () => {
+  const result = routePrompt("hello", {
+    config: baseConfig(["claude"]),
+    state: { providers: {} },
+    batonStore: {},
+    runner: () => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: "HTTP 401 Unauthorized: usage_limit_reached - your bearer token is missing or invalid",
+      latencyMs: 5,
+      error: null,
+    }),
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.attempts[0].status, "auth_expired", "HTTP 401 with quota wording should be auth_expired not quota_exhausted");
+  assert.ok(!result.output.includes("Earliest reset"), "auth failure should not produce a quota reset ETA");
+  assert.ok(!result.output.includes("quota cooldown"), "auth failure should not describe quota cooldown");
+});
