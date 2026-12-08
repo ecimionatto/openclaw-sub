@@ -283,6 +283,19 @@ export function parseResetTime(output, now = new Date()) {
   return null;
 }
 
+const HTTP_DATE_IMF = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+const HTTP_DATE_RFC850 = /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT$/;
+const HTTP_DATE_ASCTIME = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) {1,2}\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/;
+
+function isHttpDate(s) {
+  return HTTP_DATE_IMF.test(s) || HTTP_DATE_RFC850.test(s) || HTTP_DATE_ASCTIME.test(s);
+}
+
+function parseHttpDate(s) {
+  if (HTTP_DATE_ASCTIME.test(s)) return new Date(s + ' GMT');
+  return new Date(s);
+}
+
 /**
  * Parses a raw Retry-After header value as either integer seconds or an HTTP-date.
  * Returns a future Date on success, or null for malformed/past values.
@@ -293,15 +306,6 @@ export function parseResetTime(output, now = new Date()) {
  * @param {Date} [now]
  * @returns {Date | null}
  */
-
-const HTTP_DATE_IMF = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
-const HTTP_DATE_RFC850 = /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT$/;
-const HTTP_DATE_ASCTIME = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) {1,2}\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/;
-
-function isHttpDate(s) {
-  return HTTP_DATE_IMF.test(s) || HTTP_DATE_RFC850.test(s) || HTTP_DATE_ASCTIME.test(s);
-}
-
 export function parseRetryAfterValue(value, now = new Date()) {
   if (!value || typeof value !== "string") return null;
   const trimmed = value.trim();
@@ -312,7 +316,7 @@ export function parseRetryAfterValue(value, now = new Date()) {
     return result > now ? result : null;
   }
   if (!isHttpDate(trimmed)) return null;
-  const parsed = new Date(trimmed);
+  const parsed = parseHttpDate(trimmed);
   if (Number.isNaN(parsed.getTime())) return null;
   return parsed > now ? parsed : null;
 }

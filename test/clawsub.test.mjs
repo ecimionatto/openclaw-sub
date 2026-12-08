@@ -133,6 +133,13 @@ test("parseRetryAfterValue: malformed value returns null", () => {
   assert.equal(parseRetryAfterValue("2030-01-01T10:00:00Z", now), null, "ISO timestamp rejected");
 });
 
+test("parseRetryAfterValue: asctime HTTP-date parsed as GMT regardless of host timezone", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const result = parseRetryAfterValue("Mon Dec  7 12:00:00 2026", now);
+  assert.ok(result instanceof Date, "asctime should parse to a Date");
+  assert.equal(result.getTime(), new Date("2026-12-07T12:00:00Z").getTime(), "asctime parsed in UTC/GMT");
+});
+
 test("computeCooldownUntil: Retry-After seconds in quota output returns hint provenance", () => {
   const now = new Date("2026-12-07T10:00:00.000Z");
   const output = "HTTP 429 Too Many Requests\nRetry-After: 120\nPlease wait.";
@@ -194,6 +201,20 @@ test("computeCooldownUntil: Retry-After in generic error output is ignored (isQu
   const output = "Error: command exited with code 1\nRetry-After: 120";
   const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
   assert.equal(result.provenance, "default", "generic error should not use hint provenance");
+});
+
+test("computeCooldownUntil: empty Retry-After line does not cross into next line's value", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 rate_limit_error\nRetry-After:\n120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "empty header value must not use next line as value");
+});
+
+test("computeCooldownUntil: prefixed X-Foo-Retry-After header is not matched", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 rate_limit_error\nX-Foo-Retry-After: 120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "prefixed header must not match Retry-After");
 });
 
 test("routePrompt: quota_exhausted without Retry-After has provenance 'default'", () => {
