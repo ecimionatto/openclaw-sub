@@ -618,29 +618,47 @@ test("versioning, skill installer, and Ubuntu OpenClaw installer work end-to-end
   const rootSkillContent = fs.readFileSync(rootSkillPath, "utf8");
   const skillLines = rootSkillContent.split("\n");
 
-  // compatibility must be a single-string field (not a YAML mapping)
-  const compatLine = skillLines.find(l => l.startsWith("compatibility:"));
+  // Extract YAML frontmatter (between first and second "---" lines)
+  const fmStart = skillLines.indexOf("---");
+  const fmEnd = skillLines.indexOf("---", fmStart + 1);
+  assert.ok(fmStart !== -1 && fmEnd > fmStart, "SKILL.md must have YAML frontmatter delimiters");
+  const frontmatterLines = skillLines.slice(fmStart + 1, fmEnd);
+
+  // compatibility must be a single-string field inside the frontmatter (not a YAML mapping)
+  const compatLine = frontmatterLines.find(l => l.startsWith("compatibility:"));
   assert.ok(compatLine, "SKILL.md frontmatter must include a compatibility field");
+  // must pair npx skills add with >=22.20 in the same string
   assert.ok(
-    compatLine.includes("22.20"),
-    "compatibility string must state Node >=22.20 prerequisite"
+    compatLine.includes("npx skills add") && compatLine.includes("22.20"),
+    "frontmatter compatibility must pair `npx skills add` with Node >=22.20"
+  );
+  // must pair clawsub install-skill with >=18 in the same string
+  assert.ok(
+    compatLine.includes("clawsub install-skill") && compatLine.includes("18"),
+    "frontmatter compatibility must pair `clawsub install-skill` with Node >=18"
   );
   assert.ok(
-    compatLine.includes("18"),
-    "compatibility string must state Node >=18 prerequisite"
-  );
-  assert.ok(
-    compatLine.includes("clawsub install-skill") && compatLine.includes("fallback"),
-    "compatibility string must identify clawsub install-skill as the bundled fallback"
+    compatLine.includes("fallback"),
+    "frontmatter compatibility must identify clawsub install-skill as the bundled fallback"
   );
 
-  // installation section must pair npx skills add with Node >=22.20 in the same table row
-  const npxSkillsLine = skillLines.find(l => l.includes("npx skills add") && l.includes("22.20"));
-  assert.ok(npxSkillsLine, "SKILL.md must pair `npx skills add` with Node >=22.20 in the same table row");
+  // Extract Section 5 (from "## 5." header to the next "## " header)
+  const sec5Start = skillLines.findIndex(l => l.startsWith("## 5."));
+  assert.ok(sec5Start !== -1, "SKILL.md must contain a Section 5 (Installing This Skill)");
+  const sec5End = skillLines.findIndex((l, i) => i > sec5Start && l.startsWith("## "));
+  const sec5Lines = skillLines.slice(sec5Start, sec5End === -1 ? undefined : sec5End);
 
-  // installation section must pair clawsub install-skill with Node >=18 in the same table row
-  const clawsubInstallLine = skillLines.find(l => l.includes("clawsub install-skill") && l.includes("18"));
-  assert.ok(clawsubInstallLine, "SKILL.md must pair `clawsub install-skill` with Node >=18 in the same table row");
+  // Section 5 must have a table row pairing `npx skills add` with Node >=22.20
+  const npxSkillsRow = sec5Lines.find(l => l.includes("npx skills add") && l.includes("22.20"));
+  assert.ok(npxSkillsRow, "Section 5 table must pair `npx skills add` with Node >=22.20 on the same row");
+
+  // Section 5 must have a table row pairing `clawsub install-skill` with Node >=18
+  const clawsubInstallRow = sec5Lines.find(l => l.includes("clawsub install-skill") && l.includes("18"));
+  assert.ok(clawsubInstallRow, "Section 5 table must pair `clawsub install-skill` with Node >=18 on the same row");
+
+  // Section 5 must name clawsub install-skill as the fallback for Node below 22.20
+  const fallbackLine = sec5Lines.find(l => l.includes("clawsub install-skill") && (l.includes("22.20") || l.includes("fallback") || l.includes("skip")));
+  assert.ok(fallbackLine, "Section 5 must identify `clawsub install-skill` as the fallback below Node 22.20");
 
   // 3. Ubuntu installer dry-run and mocked execution with version pinning
   const dry = installOpenClawUbuntu({
