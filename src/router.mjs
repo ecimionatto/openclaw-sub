@@ -253,6 +253,7 @@ export function routePrompt(prompt, opts = {}) {
         key: entryKey,
         status: "quota_exhausted",
         cooldownUntil: until.toISOString(),
+        cooldownProvenance: until.provenance,
         latencyMs: result.latencyMs,
         handoffRecorded: !heartbeat,
         error: combinedOutput.slice(-200),
