@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync as nodeSpawnSync } from "node:child_process";
 import { PROVIDERS, detectBinary, inspectProvider } from "./providers.mjs";
 import { getDefaultStateDir, getProviderCooldown, loadConfig, loadState } from "./state.mjs";
 import { CLAWSUB_BACKUP_SUFFIX } from "./uninstall.mjs";
@@ -88,6 +89,7 @@ export function readOpenClawJson(homeDir) {
     throw err;
   }
 }
+
 
 const SESSION_CATALOG_PROVIDERS = ["anthropic", "codex"];
 
@@ -254,6 +256,89 @@ export function inspectOpenClawJson(parsed, opts = {}) {
   }
 
   return { issues, recommendations };
+}
+
+/**
+ * Opt-in native path: patches sessionCatalog settings via `openclaw gateway call config.get/patch`.
+ * Uses baseHash for optimistic concurrency — no direct-file fallback.
+ *
+ * Recovery: on conflict, re-fetch the config before retrying. On timeout, verify the saved and
+ * applied state first because the gateway may have already committed the patch before the deadline.
+ * Changes take effect on the next OpenClaw restart or config reload.
+ *
+ * @param {{
+ *   openclawBin?: string,
+ *   timeoutMs?: number,
+ *   _spawnSync?: Function,
+ * }} [opts]
+ * @returns {{ result: 'ok'|'noop'|'conflict'|'unsupported'|'timeout', patches?: string[] }}
+ */
+export function patchSessionCatalogNative(opts = {}) {
+  const spawnFn = opts._spawnSync || nodeSpawnSync;
+  const bin = opts.openclawBin || "openclaw";
+  const rawTimeout = opts.timeoutMs ?? 5000;
+  const MAX_SPAWN_TIMEOUT = 2_147_483_647;
+  const timeoutMs = (Number.isFinite(rawTimeout) && rawTimeout >= 1) ? Math.min(Math.trunc(rawTimeout), MAX_SPAWN_TIMEOUT) : 5000;
+
+  const getResult = spawnFn(bin, ["gateway", "call", "config.get", "--json"], {
+    timeout: timeoutMs,
+    killSignal: "SIGKILL",
+    encoding: "utf8",
+  });
+
+  if (getResult.error?.code === "ETIMEDOUT") return { result: "timeout" };
+  if (getResult.status !== 0 || getResult.error) return { result: "unsupported" };
+
+  let parsed;
+  try {
+    parsed = JSON.parse(getResult.stdout);
+  } catch {
+    return { result: "unsupported" };
+  }
+
+  if (!parsed || typeof parsed !== "object") return { result: "unsupported" };
+
+  const baseHash = typeof parsed.hash === "string" ? parsed.hash : null;
+  if (!baseHash) return { result: "unsupported" };
+
+  const snapshot = parsed.resolved;
+  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return { result: "unsupported" };
+  const entries = snapshot.plugins?.entries;
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)) return { result: "unsupported" };
+
+  const patchEntries = {};
+  const patches = [];
+  for (const providerId of SESSION_CATALOG_PROVIDERS) {
+    if (!(providerId in entries)) continue;
+    const sc = entries[providerId]?.config?.sessionCatalog;
+    if (!sc || typeof sc !== "object" || Array.isArray(sc) || !("enabled" in sc)) continue;
+    if (sc.enabled === false) continue;
+    patchEntries[providerId] = { config: { sessionCatalog: { enabled: false } } };
+    patches.push(`plugins.entries.${providerId}.config.sessionCatalog.enabled`);
+  }
+
+  if (patches.length === 0) return { result: "noop" };
+
+  const params = JSON.stringify({ raw: JSON.stringify({ plugins: { entries: patchEntries } }), baseHash });
+  const patchResult = spawnFn(bin, ["gateway", "call", "config.patch", "--json", "--params", params], {
+    timeout: timeoutMs,
+    killSignal: "SIGKILL",
+    encoding: "utf8",
+  });
+
+  if (patchResult.error?.code === "ETIMEDOUT") return { result: "timeout" };
+
+  if (patchResult.status !== 0 || patchResult.error) {
+    if (/stale.revision/i.test(patchResult.stderr || "")) return { result: "conflict" };
+    let patchParsed;
+    try { patchParsed = JSON.parse(patchResult.stdout); } catch {}
+    if (
+      patchParsed?.error?.code === "INVALID_REQUEST" &&
+      /stale/i.test(patchParsed.error.message || "")
+    ) return { result: "conflict" };
+    return { result: "unsupported" };
+  }
+  return { result: "ok", patches };
 }
 
 /**
