@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeOpenClawJson } from "../src/openclaw-config.mjs";
+import { writeOpenClawJson, computeOpenClawJsonHash, patchSessionCatalogNative } from "../src/openclaw-config.mjs";
 
 const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "../..");
 
@@ -299,6 +299,150 @@ test("writeOpenClawJson: symlinked openclaw.json stays a symlink, target gets me
   const written = JSON.parse(fs.readFileSync(realTarget, "utf8"));
   assert.equal(written.userSetting, "keep", "user key preserved in target");
   assert.equal(written.plugins.entries.anthropic.config.sessionCatalog.enabled, false, "clawsub key set in target");
+});
+
+test("writeOpenClawJson: returns conflict when baseHash is stale (file modified since caller read)", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  fs.writeFileSync(jsonPath, JSON.stringify({ old: "data" }, null, 2) + "\n", "utf8");
+  const staleHash = computeOpenClawJsonHash(homeDir);
+
+  fs.writeFileSync(jsonPath, JSON.stringify({ new: "data" }, null, 2) + "\n", "utf8");
+
+  const result = writeOpenClawJson(homeDir, { baseHash: staleHash });
+  assert.equal(result.changed, false, "changed is false on conflict");
+  assert.equal(result.conflict, true, "conflict is true when hash is stale");
+  assert.equal(result.backupPath, null, "no backup created on conflict");
+  assert.deepEqual(JSON.parse(fs.readFileSync(jsonPath, "utf8")), { new: "data" }, "file not overwritten on conflict");
+});
+
+test("writeOpenClawJson: conflict preserves unrelated keys (file left byte-identical)", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  const staleContent = JSON.stringify({ initial: "content" }, null, 2) + "\n";
+  fs.writeFileSync(jsonPath, staleContent, "utf8");
+  const staleHash = computeOpenClawJsonHash(homeDir);
+
+  const current = {
+    preserve: "this",
+    plugins: { entries: { anthropic: { config: { sessionCatalog: { enabled: true } } } } },
+  };
+  fs.writeFileSync(jsonPath, JSON.stringify(current, null, 2) + "\n", "utf8");
+
+  const result = writeOpenClawJson(homeDir, { baseHash: staleHash });
+  assert.equal(result.conflict, true, "conflict detected");
+  const written = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+  assert.equal(written.preserve, "this", "unrelated key preserved on conflict");
+  assert.equal(written.plugins.entries.anthropic.config.sessionCatalog.enabled, true, "session catalog not modified");
+});
+
+test("writeOpenClawJson: succeeds when baseHash matches current content", () => {
+  const homeDir = makeTmpHome();
+  const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
+  fs.writeFileSync(jsonPath, JSON.stringify({ userKey: "keep" }, null, 2) + "\n", "utf8");
+  const currentHash = computeOpenClawJsonHash(homeDir);
+
+  const result = writeOpenClawJson(homeDir, { baseHash: currentHash });
+  assert.equal(result.changed, true, "file changed when hash matches");
+  assert.equal(result.conflict, undefined, "no conflict when hash matches");
+});
+
+test("patchSessionCatalogNative: returns noop when all sessionCatalog settings already correct", () => {
+  const mockGet = {
+    status: 0,
+    stdout: JSON.stringify({
+      hash: "abc123",
+      plugins: {
+        entries: {
+          anthropic: { config: { sessionCatalog: { enabled: false } } },
+          codex: { config: { sessionCatalog: { enabled: false } } },
+        },
+      },
+    }),
+    stderr: "",
+    error: null,
+  };
+  const result = patchSessionCatalogNative({ _spawnSync: () => mockGet });
+  assert.equal(result.result, "noop");
+});
+
+test("patchSessionCatalogNative: returns conflict when config.patch reports conflict", () => {
+  let call = 0;
+  const mockSpawn = () => {
+    call++;
+    if (call === 1) {
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          hash: "abc123",
+          plugins: {
+            entries: {
+              anthropic: { config: { sessionCatalog: { enabled: true } } },
+              codex: { config: { sessionCatalog: { enabled: true } } },
+            },
+          },
+        }),
+        stderr: "",
+        error: null,
+      };
+    }
+    return { status: 409, stdout: "", stderr: "conflict: base-hash mismatch", error: null };
+  };
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "conflict");
+});
+
+test("patchSessionCatalogNative: returns unsupported when CLI does not support config commands", () => {
+  const mockSpawn = () => ({ status: 1, stdout: "", stderr: "unknown command: config", error: null });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "unsupported");
+});
+
+test("patchSessionCatalogNative: returns timeout when subprocess times out", () => {
+  const mockSpawn = () => ({ status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" } });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "timeout");
+});
+
+test("patchSessionCatalogNative: returns ok and lists patched keys when successful", () => {
+  let call = 0;
+  const mockSpawn = () => {
+    call++;
+    if (call === 1) {
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          hash: "abc123",
+          plugins: {
+            entries: {
+              anthropic: { config: { sessionCatalog: { enabled: true } } },
+              codex: { config: { sessionCatalog: { enabled: true } } },
+            },
+          },
+        }),
+        stderr: "",
+        error: null,
+      };
+    }
+    return { status: 0, stdout: "{}", stderr: "", error: null };
+  };
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "ok");
+  assert.ok(Array.isArray(result.patches), "patches is an array");
+  assert.equal(result.patches.length, 2, "two providers patched");
+  assert.ok(result.patches[0].includes("anthropic"), "first patch is for anthropic");
+  assert.ok(result.patches[1].includes("codex"), "second patch is for codex");
+});
+
+test("patchSessionCatalogNative: unsupported when config.get response has no hash field", () => {
+  const mockSpawn = () => ({
+    status: 0,
+    stdout: JSON.stringify({ plugins: { entries: {} } }),
+    stderr: "",
+    error: null,
+  });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "unsupported", "no hash field means unsupported interface");
 });
 
 test("cmdInit: 4-space openclaw.json that needs changes exits 0, warns on stderr, file byte-identical", () => {

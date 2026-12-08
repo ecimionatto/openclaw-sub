@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
+import { spawnSync as nodeSpawnSync } from "node:child_process";
 import { PROVIDERS, detectBinary, inspectProvider } from "./providers.mjs";
 import { getDefaultStateDir, getProviderCooldown, loadConfig, loadState } from "./state.mjs";
 import { CLAWSUB_BACKUP_SUFFIX } from "./uninstall.mjs";
@@ -89,6 +91,27 @@ export function readOpenClawJson(homeDir) {
   }
 }
 
+function hashContent(content) {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+/**
+ * Returns the SHA-256 hex hash of ~/.openclaw/openclaw.json content, or null if absent.
+ * Pass the returned value as `opts.baseHash` to `writeOpenClawJson` to guard against stale updates.
+ * @param {string} [homeDir]
+ * @returns {string|null}
+ */
+export function computeOpenClawJsonHash(homeDir) {
+  const dir = homeDir || os.homedir();
+  const jsonPath = path.join(dir, ".openclaw", "openclaw.json");
+  try {
+    return hashContent(fs.readFileSync(jsonPath, "utf8"));
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
 const SESSION_CATALOG_PROVIDERS = ["anthropic", "codex"];
 
 /**
@@ -132,7 +155,8 @@ const CLAWSUB_PATCH = {
  * @param {string} [homeDir]
  * @returns {{ changed: boolean, jsonPath: string, backupPath: string|null }}
  */
-export function writeOpenClawJson(homeDir) {
+export function writeOpenClawJson(homeDir, opts = {}) {
+  const { baseHash } = opts;
   const dir = homeDir || os.homedir();
   const ocDir = path.join(dir, ".openclaw");
   const jsonPath = path.join(ocDir, "openclaw.json");
@@ -182,6 +206,10 @@ export function writeOpenClawJson(homeDir) {
         `openclaw.json has non-standard formatting that cannot be round-tripped safely. ` +
         `Manually set ${manualKeys} in ${jsonPath}.`,
     };
+  }
+
+  if (typeof baseHash === "string" && hashContent(existingRaw) !== baseHash) {
+    return { changed: false, jsonPath, backupPath: null, warning: null, conflict: true };
   }
 
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
@@ -254,6 +282,69 @@ export function inspectOpenClawJson(parsed, opts = {}) {
   }
 
   return { issues, recommendations };
+}
+
+/**
+ * Opt-in native path: patches sessionCatalog settings via `openclaw config get/patch` subprocesses.
+ * Uses baseHash for optimistic concurrency — no direct-file fallback.
+ * @param {{
+ *   openclawBin?: string,
+ *   timeoutMs?: number,
+ *   _spawnSync?: Function,
+ * }} [opts]
+ * @returns {{ result: 'ok'|'noop'|'conflict'|'unsupported'|'timeout', patches?: string[] }}
+ */
+export function patchSessionCatalogNative(opts = {}) {
+  const spawnFn = opts._spawnSync || nodeSpawnSync;
+  const bin = opts.openclawBin || "openclaw";
+  const timeoutMs = opts.timeoutMs ?? 5000;
+
+  const getResult = spawnFn(bin, ["config", "get", "--json"], {
+    timeout: timeoutMs,
+    encoding: "utf8",
+  });
+
+  if (getResult.error?.code === "ETIMEDOUT") return { result: "timeout" };
+  if (getResult.status !== 0 || getResult.error) return { result: "unsupported" };
+
+  let parsed;
+  try {
+    parsed = JSON.parse(getResult.stdout);
+  } catch {
+    return { result: "unsupported" };
+  }
+
+  const baseHash = typeof parsed.hash === "string" ? parsed.hash : null;
+  if (!baseHash) return { result: "unsupported" };
+
+  const entries = parsed.value?.plugins?.entries ?? parsed.plugins?.entries ?? {};
+  const allCorrect = SESSION_CATALOG_PROVIDERS.every(
+    (p) => entries[p]?.config?.sessionCatalog?.enabled === false
+  );
+  if (allCorrect) return { result: "noop" };
+
+  const patches = [];
+  for (const providerId of SESSION_CATALOG_PROVIDERS) {
+    const key = `plugins.entries.${providerId}.config.sessionCatalog.enabled`;
+    const patchResult = spawnFn(
+      bin,
+      ["config", "patch", "--json", "--base-hash", baseHash, `${key}=false`],
+      { timeout: timeoutMs, encoding: "utf8" }
+    );
+
+    if (patchResult.error?.code === "ETIMEDOUT") return { result: "timeout" };
+    if (
+      patchResult.status === 409 ||
+      patchResult.stderr?.includes("conflict") ||
+      patchResult.stderr?.includes("base-hash")
+    ) {
+      return { result: "conflict" };
+    }
+    if (patchResult.status !== 0 || patchResult.error) return { result: "unsupported" };
+    patches.push(key);
+  }
+
+  return { result: "ok", patches };
 }
 
 /**
