@@ -613,6 +613,66 @@ test("versioning, skill installer, and Ubuntu OpenClaw installer work end-to-end
     "Root SKILL.md must be byte-identical to skills/clawsub/SKILL.md"
   );
 
+  // 2d. SKILL.md must document the Node prerequisites distinction:
+  //     installer floor (npx skills → Node >=22.20) vs runtime floor (clawsub → Node >=18)
+  const rootSkillContent = fs.readFileSync(rootSkillPath, "utf8");
+  const skillLines = rootSkillContent.split("\n");
+
+  // Extract YAML frontmatter (between first and second "---" lines)
+  const fmStart = skillLines.indexOf("---");
+  const fmEnd = skillLines.indexOf("---", fmStart + 1);
+  assert.ok(fmStart !== -1 && fmEnd > fmStart, "SKILL.md must have YAML frontmatter delimiters");
+  const frontmatterLines = skillLines.slice(fmStart + 1, fmEnd);
+
+  // compatibility must be exactly one single-string field in the frontmatter (not a YAML mapping)
+  const compatLineMatches = frontmatterLines.filter(l => l.startsWith("compatibility:"));
+  assert.equal(compatLineMatches.length, 1, "SKILL.md frontmatter must have exactly one compatibility field");
+  const compatLine = compatLineMatches[0];
+  // Split on ";" so each command-to-version pairing is verified independently (swapping versions must fail)
+  const compatParts = compatLine.split(";");
+  const npxCompatPart = compatParts.find(p => p.includes("npx skills add"));
+  assert.ok(npxCompatPart && npxCompatPart.includes("22.20"),
+    "frontmatter compatibility must pair `npx skills add` with 22.20 in its own segment");
+  assert.ok(npxCompatPart && !npxCompatPart.includes("18"),
+    "frontmatter compatibility must not assign 18 to `npx skills add` (swapped-version guard)");
+  const clawsubCompatPart = compatParts.find(p => p.includes("clawsub install-skill"));
+  assert.ok(clawsubCompatPart && clawsubCompatPart.includes("18"),
+    "frontmatter compatibility must pair `clawsub install-skill` with 18 in its own segment");
+  assert.ok(clawsubCompatPart && !clawsubCompatPart.includes("22.20"),
+    "frontmatter compatibility must not assign 22.20 to `clawsub install-skill` (swapped-version guard)");
+  assert.ok(clawsubCompatPart && clawsubCompatPart.includes("fallback"),
+    "frontmatter compatibility must identify clawsub install-skill as the bundled fallback");
+
+  // Extract Section 5 (from "## 5." header to the next "## " header)
+  const sec5Start = skillLines.findIndex(l => l.startsWith("## 5."));
+  assert.ok(sec5Start !== -1, "SKILL.md must contain a Section 5 (Installing This Skill)");
+  const sec5End = skillLines.findIndex((l, i) => i > sec5Start && l.startsWith("## "));
+  const sec5Lines = skillLines.slice(sec5Start, sec5End === -1 ? undefined : sec5End);
+
+  // Section 5 must have an actual Markdown table row (|...|) pairing `npx skills add` with 22.20 in the version cell
+  // Rows may be inside a blockquote ("> | col | col |"), so strip the leading "> " before splitting cells
+  const npxSkillsRow = sec5Lines.find(l => l.includes("|") && l.includes("npx skills add") && l.includes("22.20"));
+  assert.ok(npxSkillsRow, "Section 5 must have a Markdown table row (|...|) pairing `npx skills add` with 22.20");
+  const npxCells = npxSkillsRow.replace(/^>\s*/, "").split("|");
+  assert.ok(npxCells[2]?.includes("22.20"),
+    "Section 5: 22.20 must appear in the minimum-version cell of the `npx skills add` row");
+
+  // Section 5 must have an actual Markdown table row (|...|) pairing `clawsub install-skill` with 18 in the version cell
+  const clawsubInstallRow = sec5Lines.find(l => l.includes("|") && l.includes("clawsub install-skill") && l.includes("18"));
+  assert.ok(clawsubInstallRow, "Section 5 must have a Markdown table row (|...|) pairing `clawsub install-skill` with 18");
+  const clawsubCells = clawsubInstallRow.replace(/^>\s*/, "").split("|");
+  assert.ok(clawsubCells[2]?.includes("18"),
+    "Section 5: 18 must appear in the minimum-version cell of the `clawsub install-skill` row");
+
+  // Section 5 must direct users on Node below 22.20 to use clawsub install-skill instead of npx skills add
+  const fallbackLine = sec5Lines.find(l =>
+    l.includes("clawsub install-skill") &&
+    l.includes("npx skills add") &&
+    (l.includes("22.19") || l.includes("below") || l.includes("instead"))
+  );
+  assert.ok(fallbackLine,
+    "Section 5 must direct users below Node 22.20 to use `clawsub install-skill` instead of `npx skills add`");
+
   // 3. Ubuntu installer dry-run and mocked execution with version pinning
   const dry = installOpenClawUbuntu({
     openclawVersion: "2026.11.0",
