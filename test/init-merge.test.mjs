@@ -439,13 +439,26 @@ test("patchSessionCatalogNative: skips absent provider, patches only present one
 });
 
 test("patchSessionCatalogNative: stateful gateway — applies patch, stale hash returns conflict", () => {
+  function deepMerge(target, source) {
+    const result = { ...target };
+    for (const [key, val] of Object.entries(source)) {
+      if (val && typeof val === "object" && !Array.isArray(val) && result[key] && typeof result[key] === "object") {
+        result[key] = deepMerge(result[key], val);
+      } else {
+        result[key] = val;
+      }
+    }
+    return result;
+  }
+
   const state = {
     hash: "v1",
     resolved: {
       plugins: {
         entries: {
-          anthropic: { config: { sessionCatalog: { enabled: true } } },
+          anthropic: { config: { sessionCatalog: { enabled: true }, apiKey: "sk-test" } },
           codex: { config: { sessionCatalog: { enabled: true } } },
+          gemini: { config: { model: "gemini-pro" } },
           unrelated: { config: { keepMe: "yes" } },
         },
       },
@@ -461,13 +474,14 @@ test("patchSessionCatalogNative: stateful gateway — applies patch, stale hash 
     const paramIdx = args.indexOf("--params");
     const params = JSON.parse(args[paramIdx + 1]);
     assert.equal(typeof params.raw, "string", "raw must be a JSON string");
+    assert.equal(typeof params.baseHash, "string", "baseHash must be a string");
     if (params.baseHash !== state.hash) {
-      return { status: 1, stdout: JSON.stringify({ error: { code: "INVALID_REQUEST", message: "stale revision" } }), stderr: "", error: null };
+      return { status: 1, stdout: "", stderr: "stale revision: expected v2 got v1", error: null };
     }
     const rawObj = JSON.parse(params.raw);
     state.hash = "v2";
     for (const [id, val] of Object.entries(rawObj.plugins.entries)) {
-      state.resolved.plugins.entries[id] = { ...state.resolved.plugins.entries[id], ...val };
+      state.resolved.plugins.entries[id] = deepMerge(state.resolved.plugins.entries[id], val);
     }
     return { status: 0, stdout: JSON.stringify({ success: true }), stderr: "", error: null };
   };
@@ -476,17 +490,35 @@ test("patchSessionCatalogNative: stateful gateway — applies patch, stale hash 
   assert.equal(result.result, "ok");
   assert.equal(state.hash, "v2", "state updated after patch");
   assert.equal(state.resolved.plugins.entries.anthropic.config.sessionCatalog.enabled, false, "anthropic patched");
-  assert.equal(state.resolved.plugins.entries.unrelated.config.keepMe, "yes", "unrelated key preserved");
+  assert.equal(state.resolved.plugins.entries.anthropic.config.apiKey, "sk-test", "anthropic sibling apiKey preserved");
+  assert.equal(state.resolved.plugins.entries.unrelated.config.keepMe, "yes", "unrelated provider untouched");
+  assert.ok(!("enabled" in (state.resolved.plugins.entries.gemini.config.sessionCatalog ?? {})), "gemini enabled key absent");
 
+  const staleState = {
+    hash: "v1",
+    resolved: {
+      plugins: {
+        entries: {
+          anthropic: { config: { sessionCatalog: { enabled: true } } },
+          codex: { config: { sessionCatalog: { enabled: true } } },
+        },
+      },
+    },
+  };
+  let staleGetCount = 0;
   const staleSpawn = (bin, args) => {
     if (args[2] === "config.get") {
-      return { status: 0, stdout: JSON.stringify({ hash: "v1", resolved: state.resolved }), stderr: "", error: null };
+      staleGetCount++;
+      return { status: 0, stdout: JSON.stringify({ hash: staleState.hash, resolved: staleState.resolved }), stderr: "", error: null };
     }
     const params = JSON.parse(args[args.indexOf("--params") + 1]);
-    return { status: 1, stdout: JSON.stringify({ error: { code: "INVALID_REQUEST", message: "stale revision" } }), stderr: "", error: null };
+    assert.equal(params.baseHash, "v1", "stale attempt uses fetched hash");
+    return { status: 1, stdout: "", stderr: "stale revision: expected v2 got v1", error: null };
   };
-  const stateResult = patchSessionCatalogNative({ _spawnSync: staleSpawn });
-  assert.equal(stateResult.result, "noop", "already-patched state produces noop");
+  const staleResult = patchSessionCatalogNative({ _spawnSync: staleSpawn });
+  assert.equal(staleResult.result, "conflict", "stale hash returns conflict");
+  assert.equal(staleState.resolved.plugins.entries.anthropic.config.sessionCatalog.enabled, true, "no mutation on conflict");
+  assert.equal(staleState.resolved.plugins.entries.codex.config.sessionCatalog.enabled, true, "no mutation on conflict");
 });
 
 test("patchSessionCatalogNative: returns conflict on INVALID_REQUEST stale revision", () => {

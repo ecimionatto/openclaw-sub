@@ -277,7 +277,8 @@ export function patchSessionCatalogNative(opts = {}) {
   const spawnFn = opts._spawnSync || nodeSpawnSync;
   const bin = opts.openclawBin || "openclaw";
   const rawTimeout = opts.timeoutMs ?? 5000;
-  const timeoutMs = (Number.isFinite(rawTimeout) && rawTimeout >= 1) ? Math.trunc(rawTimeout) : 5000;
+  const MAX_SPAWN_TIMEOUT = 2_147_483_647;
+  const timeoutMs = (Number.isFinite(rawTimeout) && rawTimeout >= 1) ? Math.min(Math.trunc(rawTimeout), MAX_SPAWN_TIMEOUT) : 5000;
 
   const getResult = spawnFn(bin, ["gateway", "call", "config.get", "--json"], {
     timeout: timeoutMs,
@@ -301,16 +302,16 @@ export function patchSessionCatalogNative(opts = {}) {
   if (!baseHash) return { result: "unsupported" };
 
   const snapshot = parsed.resolved;
-  if (!snapshot || typeof snapshot !== "object") return { result: "unsupported" };
+  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return { result: "unsupported" };
   const entries = snapshot.plugins?.entries;
-  if (!entries || typeof entries !== "object") return { result: "unsupported" };
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)) return { result: "unsupported" };
 
   const patchEntries = {};
   const patches = [];
   for (const providerId of SESSION_CATALOG_PROVIDERS) {
     if (!(providerId in entries)) continue;
     const sc = entries[providerId]?.config?.sessionCatalog;
-    if (!sc || !("enabled" in sc)) continue;
+    if (!sc || typeof sc !== "object" || Array.isArray(sc) || !("enabled" in sc)) continue;
     if (sc.enabled === false) continue;
     patchEntries[providerId] = { config: { sessionCatalog: { enabled: false } } };
     patches.push(`plugins.entries.${providerId}.config.sessionCatalog.enabled`);
@@ -328,9 +329,13 @@ export function patchSessionCatalogNative(opts = {}) {
   if (patchResult.error?.code === "ETIMEDOUT") return { result: "timeout" };
 
   if (patchResult.status !== 0 || patchResult.error) {
+    if (/stale.revision/i.test(patchResult.stderr || "")) return { result: "conflict" };
     let patchParsed;
     try { patchParsed = JSON.parse(patchResult.stdout); } catch {}
-    if (patchParsed?.error?.code === "INVALID_REQUEST") return { result: "conflict" };
+    if (
+      patchParsed?.error?.code === "INVALID_REQUEST" &&
+      /stale/i.test(patchParsed.error.message || "")
+    ) return { result: "conflict" };
     return { result: "unsupported" };
   }
   return { result: "ok", patches };
