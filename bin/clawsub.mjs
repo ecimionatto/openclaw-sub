@@ -652,8 +652,13 @@ function cmdSavings(flags) {
   } else {
     console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (subscription fees & cache overhead excluded)`);
   }
-  console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
-  console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
+  if (pricedCount === 0) {
+    console.log(`Daily Average:        unavailable`);
+    console.log(`Monthly Projection:   unavailable\n`);
+  } else {
+    console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
+    console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
+  }
   console.log("By Provider:");
   for (const p of result.byProvider) {
     const savedStr = p.savedUsd !== null ? `$${p.savedUsd.toFixed(4)} est. API-equiv.` : "pricing unknown";

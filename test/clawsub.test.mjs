@@ -1411,6 +1411,7 @@ test("computeSavings: provenance metadata is present in all results", () => {
   assert.equal(result.monthlyProjectionUsd, 0, "empty history monthlyProjectionUsd must be 0");
   assert.equal(result.daysTracked, 1, "empty history daysTracked must be 1");
   assert.equal(result.turnsTracked, 0, "empty history turnsTracked must be 0");
+  assert.deepEqual(result.byProvider, []);
 });
 
 test("computeSavings: unknown provider has pricingKnown=false and savedUsd=null, not Codex fallback", () => {
