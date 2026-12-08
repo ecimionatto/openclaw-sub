@@ -171,3 +171,21 @@ For comparison, running all 2,700 turns through the Claude Opus API (1,338,000 i
 - The 5-hour window model assumes uniform turn distribution; burst usage drains quota faster.
 - Setup C uptime descriptions are qualitative — actual uptime depends on your subscription tier
   and usage pattern. Use `clawsub status --json` to observe real-world cooldown behavior.
+
+## Savings Estimate Disclosure
+
+`clawsub savings` outputs **estimated API-equivalent cost** — the amount you would have spent
+at published API rates for the same token volume. It is not a measured net savings figure.
+
+Excluded from the estimate:
+- **Subscription fees** (Claude Pro, Codex subscription, Gemini Advanced, etc.) — these are fixed
+  costs you pay regardless of usage and are not deducted from the estimate.
+- **Cache and tool overhead** — API cache read/write tokens and tool-call overhead tokens are not
+  tracked by `clawsub` and are not included.
+- **Unknown providers** — if `clawsub` sees a provider ID it does not recognise, it reports
+  `pricingKnown: false` and `savedUsd: null` in `--json` output rather than silently applying
+  Codex rates; that provider's turns are excluded from `totalSavedUsd`.
+
+The token heuristic (`chars ÷ 4`) is an approximation; real token counts vary by model and
+content. Use `--json` output with `provenance.tokenHeuristic` and `provenance.disclaimer` to
+programmatically surface these caveats in downstream tooling.

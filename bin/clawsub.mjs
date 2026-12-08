@@ -643,14 +643,15 @@ function cmdSavings(flags) {
   }
   console.log(`Total Turns Routed:  ${result.turnsTracked}`);
   console.log(`Days Tracked:        ${result.daysTracked}`);
-  console.log(`Total API Cost Saved: $${result.totalSavedUsd.toFixed(4)}`);
+  console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (subscription fees & cache overhead excluded)`);
   console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
   console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
   console.log("By Provider:");
   for (const p of result.byProvider) {
+    const savedStr = p.savedUsd !== null ? `$${p.savedUsd.toFixed(4)} est. API-equiv.` : "pricing unknown";
     console.log(
       `  • ${p.provider.padEnd(8)} (${p.label}): ${p.turnCount} turns, ` +
-        `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens → $${p.savedUsd.toFixed(4)} saved`
+        `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens → ${savedStr}`
     );
   }
 }

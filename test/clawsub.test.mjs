@@ -1388,6 +1388,68 @@ test("recordTurnSavings initializes savings on state without it", () => {
   assert.equal(state.savings.providers.agy.turnCount, 1);
 });
 
+test("computeSavings: provenance metadata is present in all results", () => {
+  const result = computeSavings({ providers: {}, firstRecordedAt: null, lastRecordedAt: null });
+  assert.ok(result.provenance, "provenance field must be present");
+  assert.equal(result.provenance.charsPerToken, 4, "charsPerToken heuristic must be 4");
+  assert.equal(result.provenance.tokenHeuristic, "chars/4");
+  assert.ok(typeof result.provenance.disclaimer === "string", "disclaimer must be a string");
+  assert.ok(
+    result.provenance.disclaimer.includes("estimated API-equivalent cost"),
+    "disclaimer must label output as estimated API-equivalent cost"
+  );
+  assert.ok(
+    result.provenance.disclaimer.includes("subscription fees"),
+    "disclaimer must disclose subscription fees excluded"
+  );
+});
+
+test("computeSavings: unknown provider has pricingKnown=false and savedUsd=null, not Codex fallback", () => {
+  const stats = {
+    providers: { myunknown: { turnCount: 1, promptChars: 4000, responseChars: 8000 } },
+    firstRecordedAt: "2026-11-01T00:00:00Z",
+    lastRecordedAt: "2026-11-01T00:00:00Z",
+  };
+  const result = computeSavings(stats, { now: new Date("2026-11-01T00:00:00Z") });
+  assert.equal(result.byProvider.length, 1);
+  const entry = result.byProvider[0];
+  assert.equal(entry.pricingKnown, false, "unknown provider must have pricingKnown=false");
+  assert.equal(entry.savedUsd, null, "unknown provider savedUsd must be null, not Codex estimate");
+  assert.equal(result.totalSavedUsd, 0, "unknown provider must not inflate totalSavedUsd");
+  assert.equal(result.turnsTracked, 1, "unknown provider turnCount must still be tracked");
+});
+
+test("computeSavings: known provider has pricingKnown=true", () => {
+  const stats = {
+    providers: { claude: { turnCount: 1, promptChars: 4000, responseChars: 8000 } },
+    firstRecordedAt: "2026-11-01T00:00:00Z",
+    lastRecordedAt: "2026-11-01T00:00:00Z",
+  };
+  const result = computeSavings(stats, { now: new Date("2026-11-01T00:00:00Z") });
+  assert.equal(result.byProvider[0].pricingKnown, true);
+  assert.ok(result.byProvider[0].savedUsd !== null, "known provider savedUsd must not be null");
+});
+
+test("computeSavings: mixed known and unknown providers only sum known into totalSavedUsd", () => {
+  const stats = {
+    providers: {
+      claude:    { turnCount: 1, promptChars: 4000, responseChars: 8000 },
+      newcliXYZ: { turnCount: 2, promptChars: 8000, responseChars: 16000 },
+    },
+    firstRecordedAt: "2026-11-01T00:00:00Z",
+    lastRecordedAt: "2026-11-01T00:00:00Z",
+  };
+  const result = computeSavings(stats, { now: new Date("2026-11-01T00:00:00Z") });
+  const claudeEntry = result.byProvider.find((p) => p.provider === "claude");
+  const unknownEntry = result.byProvider.find((p) => p.provider === "newcliXYZ");
+  assert.equal(claudeEntry.pricingKnown, true);
+  assert.equal(unknownEntry.pricingKnown, false);
+  assert.equal(unknownEntry.savedUsd, null);
+  assert.ok(Math.abs(result.totalSavedUsd - claudeEntry.savedUsd) < 0.0001,
+    "totalSavedUsd must only include known providers");
+  assert.equal(result.turnsTracked, 3, "turnsTracked must include turns from unknown providers");
+});
+
 test("routePrompt records savings stats on successful turn", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-savings-route-"));
   const state = { providers: {} };
