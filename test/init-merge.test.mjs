@@ -310,7 +310,7 @@ test("patchSessionCatalogNative: uses gateway RPC and returns noop when all corr
       status: 0,
       stdout: JSON.stringify({
         hash: "abc123",
-        value: {
+        resolved: {
           plugins: {
             entries: {
               anthropic: { config: { sessionCatalog: { enabled: false } } },
@@ -333,12 +333,33 @@ test("patchSessionCatalogNative: uses gateway RPC and returns noop when all corr
 test("patchSessionCatalogNative: returns noop when provider entries absent from config", () => {
   const mockSpawn = () => ({
     status: 0,
-    stdout: JSON.stringify({ hash: "abc123", value: { plugins: { entries: {} } } }),
+    stdout: JSON.stringify({ hash: "abc123", resolved: { plugins: { entries: {} } } }),
     stderr: "",
     error: null,
   });
   const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
   assert.equal(result.result, "noop", "no present entries to patch means noop");
+});
+
+test("patchSessionCatalogNative: returns noop for provider entry without sessionCatalog.enabled key", () => {
+  const mockSpawn = () => ({
+    status: 0,
+    stdout: JSON.stringify({
+      hash: "abc123",
+      resolved: {
+        plugins: {
+          entries: {
+            anthropic: { config: { otherSetting: true } },
+            codex: { config: { sessionCatalog: {} } },
+          },
+        },
+      },
+    }),
+    stderr: "",
+    error: null,
+  });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "noop", "entries without enabled key are skipped");
 });
 
 test("patchSessionCatalogNative: single patch call covers both providers, preserves unrelated entries", () => {
@@ -350,7 +371,7 @@ test("patchSessionCatalogNative: single patch call covers both providers, preser
         status: 0,
         stdout: JSON.stringify({
           hash: "hash1",
-          value: {
+          resolved: {
             plugins: {
               entries: {
                 anthropic: { config: { sessionCatalog: { enabled: true } } },
@@ -369,11 +390,13 @@ test("patchSessionCatalogNative: single patch call covers both providers, preser
   const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
   assert.equal(result.result, "ok");
   assert.equal(calls.length, 2, "get + single patch, not one per provider");
-  assert.deepEqual(calls[1].slice(0, 3), ["gateway", "call", "config.patch"], "patch uses gateway RPC");
+  assert.deepEqual(calls[1].slice(0, 5), ["gateway", "call", "config.patch", "--json", "--params"], "patch uses --params flag");
   const payload = JSON.parse(calls[1][calls[1].length - 1]);
-  assert.ok("anthropic" in payload.raw.plugins.entries, "anthropic in patch");
-  assert.ok("codex" in payload.raw.plugins.entries, "codex in patch");
-  assert.ok(!("unrelated" in payload.raw.plugins.entries), "unrelated entry not in patch");
+  assert.equal(typeof payload.raw, "string", "raw is a JSON string");
+  const rawObj = JSON.parse(payload.raw);
+  assert.ok("anthropic" in rawObj.plugins.entries, "anthropic in patch");
+  assert.ok("codex" in rawObj.plugins.entries, "codex in patch");
+  assert.ok(!("unrelated" in rawObj.plugins.entries), "unrelated entry not in patch");
   assert.equal(payload.baseHash, "hash1", "baseHash matches fetched hash");
   assert.ok(Array.isArray(result.patches), "patches is an array");
   assert.equal(result.patches.length, 2, "two providers listed");
@@ -390,7 +413,7 @@ test("patchSessionCatalogNative: skips absent provider, patches only present one
         status: 0,
         stdout: JSON.stringify({
           hash: "h2",
-          value: {
+          resolved: {
             plugins: {
               entries: {
                 anthropic: { config: { sessionCatalog: { enabled: true } } },
@@ -409,11 +432,64 @@ test("patchSessionCatalogNative: skips absent provider, patches only present one
   assert.equal(result.patches.length, 1, "only anthropic patched");
   assert.ok(result.patches[0].includes("anthropic"));
   const payload = JSON.parse(calls[1][calls[1].length - 1]);
-  assert.ok("anthropic" in payload.raw.plugins.entries, "anthropic in patch");
-  assert.ok(!("codex" in payload.raw.plugins.entries), "codex absent from config not patched");
+  assert.equal(typeof payload.raw, "string", "raw is a JSON string");
+  const rawObj = JSON.parse(payload.raw);
+  assert.ok("anthropic" in rawObj.plugins.entries, "anthropic in patch");
+  assert.ok(!("codex" in rawObj.plugins.entries), "codex absent from config not patched");
 });
 
-test("patchSessionCatalogNative: returns conflict on gateway CONFLICT error code", () => {
+test("patchSessionCatalogNative: stateful gateway — applies patch, stale hash returns conflict", () => {
+  const state = {
+    hash: "v1",
+    resolved: {
+      plugins: {
+        entries: {
+          anthropic: { config: { sessionCatalog: { enabled: true } } },
+          codex: { config: { sessionCatalog: { enabled: true } } },
+          unrelated: { config: { keepMe: "yes" } },
+        },
+      },
+    },
+  };
+  const calls = [];
+  const mockSpawn = (bin, args) => {
+    calls.push(args);
+    if (args[2] === "config.get") {
+      return { status: 0, stdout: JSON.stringify({ hash: state.hash, resolved: state.resolved }), stderr: "", error: null };
+    }
+    assert.ok(args.includes("--params"), "patch must pass --params");
+    const paramIdx = args.indexOf("--params");
+    const params = JSON.parse(args[paramIdx + 1]);
+    assert.equal(typeof params.raw, "string", "raw must be a JSON string");
+    if (params.baseHash !== state.hash) {
+      return { status: 1, stdout: JSON.stringify({ error: { code: "INVALID_REQUEST", message: "stale revision" } }), stderr: "", error: null };
+    }
+    const rawObj = JSON.parse(params.raw);
+    state.hash = "v2";
+    for (const [id, val] of Object.entries(rawObj.plugins.entries)) {
+      state.resolved.plugins.entries[id] = { ...state.resolved.plugins.entries[id], ...val };
+    }
+    return { status: 0, stdout: JSON.stringify({ success: true }), stderr: "", error: null };
+  };
+
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "ok");
+  assert.equal(state.hash, "v2", "state updated after patch");
+  assert.equal(state.resolved.plugins.entries.anthropic.config.sessionCatalog.enabled, false, "anthropic patched");
+  assert.equal(state.resolved.plugins.entries.unrelated.config.keepMe, "yes", "unrelated key preserved");
+
+  const staleSpawn = (bin, args) => {
+    if (args[2] === "config.get") {
+      return { status: 0, stdout: JSON.stringify({ hash: "v1", resolved: state.resolved }), stderr: "", error: null };
+    }
+    const params = JSON.parse(args[args.indexOf("--params") + 1]);
+    return { status: 1, stdout: JSON.stringify({ error: { code: "INVALID_REQUEST", message: "stale revision" } }), stderr: "", error: null };
+  };
+  const stateResult = patchSessionCatalogNative({ _spawnSync: staleSpawn });
+  assert.equal(stateResult.result, "noop", "already-patched state produces noop");
+});
+
+test("patchSessionCatalogNative: returns conflict on INVALID_REQUEST stale revision", () => {
   let call = 0;
   const mockSpawn = () => {
     call++;
@@ -422,7 +498,7 @@ test("patchSessionCatalogNative: returns conflict on gateway CONFLICT error code
         status: 0,
         stdout: JSON.stringify({
           hash: "abc123",
-          value: {
+          resolved: {
             plugins: {
               entries: {
                 anthropic: { config: { sessionCatalog: { enabled: true } } },
@@ -436,8 +512,8 @@ test("patchSessionCatalogNative: returns conflict on gateway CONFLICT error code
       };
     }
     return {
-      status: 0,
-      stdout: JSON.stringify({ error: { code: "CONFLICT", message: "hash mismatch" } }),
+      status: 1,
+      stdout: JSON.stringify({ error: { code: "INVALID_REQUEST", message: "stale revision: expected v1 got v0" } }),
       stderr: "",
       error: null,
     };
@@ -472,7 +548,7 @@ test("patchSessionCatalogNative: returns unsupported when config.get returns JSO
 test("patchSessionCatalogNative: returns unsupported when config.get response has no hash field", () => {
   const mockSpawn = () => ({
     status: 0,
-    stdout: JSON.stringify({ value: { plugins: { entries: {} } } }),
+    stdout: JSON.stringify({ resolved: { plugins: { entries: {} } } }),
     stderr: "",
     error: null,
   });

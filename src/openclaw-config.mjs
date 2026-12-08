@@ -276,7 +276,8 @@ export function inspectOpenClawJson(parsed, opts = {}) {
 export function patchSessionCatalogNative(opts = {}) {
   const spawnFn = opts._spawnSync || nodeSpawnSync;
   const bin = opts.openclawBin || "openclaw";
-  const timeoutMs = Math.max(1, opts.timeoutMs ?? 5000);
+  const rawTimeout = opts.timeoutMs ?? 5000;
+  const timeoutMs = (Number.isFinite(rawTimeout) && rawTimeout >= 1) ? Math.trunc(rawTimeout) : 5000;
 
   const getResult = spawnFn(bin, ["gateway", "call", "config.get", "--json"], {
     timeout: timeoutMs,
@@ -299,21 +300,26 @@ export function patchSessionCatalogNative(opts = {}) {
   const baseHash = typeof parsed.hash === "string" ? parsed.hash : null;
   if (!baseHash) return { result: "unsupported" };
 
-  const entries = parsed.value?.plugins?.entries ?? parsed.plugins?.entries ?? {};
+  const snapshot = parsed.resolved;
+  if (!snapshot || typeof snapshot !== "object") return { result: "unsupported" };
+  const entries = snapshot.plugins?.entries;
+  if (!entries || typeof entries !== "object") return { result: "unsupported" };
 
   const patchEntries = {};
   const patches = [];
   for (const providerId of SESSION_CATALOG_PROVIDERS) {
     if (!(providerId in entries)) continue;
-    if (entries[providerId]?.config?.sessionCatalog?.enabled === false) continue;
+    const sc = entries[providerId]?.config?.sessionCatalog;
+    if (!sc || !("enabled" in sc)) continue;
+    if (sc.enabled === false) continue;
     patchEntries[providerId] = { config: { sessionCatalog: { enabled: false } } };
     patches.push(`plugins.entries.${providerId}.config.sessionCatalog.enabled`);
   }
 
   if (patches.length === 0) return { result: "noop" };
 
-  const patchPayload = JSON.stringify({ raw: { plugins: { entries: patchEntries } }, baseHash });
-  const patchResult = spawnFn(bin, ["gateway", "call", "config.patch", "--json", patchPayload], {
+  const params = JSON.stringify({ raw: JSON.stringify({ plugins: { entries: patchEntries } }), baseHash });
+  const patchResult = spawnFn(bin, ["gateway", "call", "config.patch", "--json", "--params", params], {
     timeout: timeoutMs,
     killSignal: "SIGKILL",
     encoding: "utf8",
@@ -321,11 +327,12 @@ export function patchSessionCatalogNative(opts = {}) {
 
   if (patchResult.error?.code === "ETIMEDOUT") return { result: "timeout" };
 
-  let patchParsed;
-  try { patchParsed = JSON.parse(patchResult.stdout); } catch {}
-  if (patchParsed?.error?.code === "CONFLICT") return { result: "conflict" };
-
-  if (patchResult.status !== 0 || patchResult.error) return { result: "unsupported" };
+  if (patchResult.status !== 0 || patchResult.error) {
+    let patchParsed;
+    try { patchParsed = JSON.parse(patchResult.stdout); } catch {}
+    if (patchParsed?.error?.code === "INVALID_REQUEST") return { result: "conflict" };
+    return { result: "unsupported" };
+  }
   return { result: "ok", patches };
 }
 
