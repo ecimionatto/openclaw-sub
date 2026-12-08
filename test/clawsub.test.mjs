@@ -20,6 +20,7 @@ import {
   isAuthError,
   isHeartbeatPrompt,
   isQuotaError,
+  parseRetryAfterValue,
   loadState,
   loopInit,
   parseResetTime,
@@ -93,6 +94,174 @@ test("computeCooldownUntil adds safety buffer to parsed reset time or falls back
     defaultMinutes: 60,
   });
   assert.equal(fallback.getTime() - now.getTime(), 60 * 60_000);
+});
+
+test("parseRetryAfterValue: seconds format", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const result = parseRetryAfterValue("120", now);
+  assert.ok(result instanceof Date, "should return a Date");
+  assert.equal(result.getTime() - now.getTime(), 120_000, "should be 120 seconds later");
+});
+
+test("parseRetryAfterValue: zero or negative seconds returns null", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  assert.equal(parseRetryAfterValue("0", now), null, "0 seconds should be null");
+  assert.equal(parseRetryAfterValue("-1", now), null, "negative should be null");
+});
+
+test("parseRetryAfterValue: HTTP-date format future", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const future = new Date("2026-12-07T12:00:00.000Z");
+  const result = parseRetryAfterValue(future.toUTCString(), now);
+  assert.ok(result instanceof Date, "should return a Date");
+  assert.equal(result.getTime(), future.getTime());
+});
+
+test("parseRetryAfterValue: HTTP-date in the past returns null", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const past = new Date("2026-12-06T10:00:00.000Z");
+  assert.equal(parseRetryAfterValue(past.toUTCString(), now), null);
+});
+
+test("parseRetryAfterValue: malformed value returns null", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  assert.equal(parseRetryAfterValue("not-a-date", now), null);
+  assert.equal(parseRetryAfterValue("", now), null);
+  assert.equal(parseRetryAfterValue(null, now), null);
+  assert.equal(parseRetryAfterValue("1.5", now), null, "decimal seconds rejected");
+  assert.equal(parseRetryAfterValue("2030-01-01", now), null, "ISO date rejected");
+  assert.equal(parseRetryAfterValue("2030-01-01T10:00:00Z", now), null, "ISO timestamp rejected");
+});
+
+test("parseRetryAfterValue: asctime HTTP-date parsed as GMT regardless of host timezone", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const result = parseRetryAfterValue("Mon Dec  7 12:00:00 2026", now);
+  assert.ok(result instanceof Date, "asctime should parse to a Date");
+  assert.equal(result.getTime(), new Date("2026-12-07T12:00:00Z").getTime(), "asctime parsed in UTC/GMT");
+});
+
+test("computeCooldownUntil: Retry-After seconds in quota output returns hint provenance", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 Too Many Requests\nRetry-After: 120\nPlease wait.";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.ok(result instanceof Date, "should return a Date");
+  assert.equal(result.provenance, "hint");
+  const expectedMs = now.getTime() + (120 + 5 * 60) * 1_000;
+  assert.equal(result.getTime(), expectedMs, "should be 120s + 5min buffer");
+});
+
+test("computeCooldownUntil: absent Retry-After falls back to default provenance", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 rate_limit_error";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default");
+  assert.equal(result.getTime() - now.getTime(), 60 * 60_000);
+});
+
+test("computeCooldownUntil: invalid Retry-After falls back to default", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 Too Many Requests\nRetry-After: garbage-value";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default");
+});
+
+test("computeCooldownUntil: Retry-After HTTP-date in quota output returns hint provenance", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const future = new Date("2026-12-07T12:00:00.000Z");
+  const output = `HTTP 429 Too Many Requests\nRetry-After: ${future.toUTCString()}`;
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "hint");
+  assert.equal(result.getTime(), future.getTime() + 5 * 60_000);
+});
+
+test("computeCooldownUntil: past Retry-After HTTP-date falls back to default", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const past = new Date("2026-12-06T10:00:00.000Z");
+  const output = `HTTP 429 Too Many Requests\nRetry-After: ${past.toUTCString()}`;
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default");
+});
+
+test("computeCooldownUntil: parsed reset time has provenance 'parsed'", () => {
+  const now = new Date(2026, 10, 25, 16, 0);
+  const result = computeCooldownUntil("resets 6:50pm", { now, bufferMinutes: 5 });
+  assert.equal(result.provenance, "parsed");
+});
+
+test("computeCooldownUntil: Retry-After in auth failure output is ignored (isQuotaError gate)", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "authentication failed: invalid credentials\nRetry-After: 120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "auth failure should not use hint provenance");
+  assert.equal(result.getTime(), now.getTime() + 60 * 60_000);
+});
+
+test("computeCooldownUntil: Retry-After in generic error output is ignored (isQuotaError gate)", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "Error: command exited with code 1\nRetry-After: 120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "generic error should not use hint provenance");
+});
+
+test("computeCooldownUntil: empty Retry-After line does not cross into next line's value", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 rate_limit_error\nRetry-After:\n120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "empty header value must not use next line as value");
+});
+
+test("computeCooldownUntil: prefixed X-Foo-Retry-After header is not matched", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 rate_limit_error\nX-Foo-Retry-After: 120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "prefixed header must not match Retry-After");
+});
+
+test("routePrompt: quota_exhausted without Retry-After has provenance 'default'", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const state = { providers: {} };
+  const config = { chain: ["claude"], workspace: "/tmp", quietWindows: [] };
+  let ran = false;
+  const result = routePrompt("hello", {
+    now,
+    state,
+    config,
+    runner: () => {
+      ran = true;
+      return { stdout: "HTTP 429 rate_limit_error", stderr: "", exitCode: 1, latencyMs: 10 };
+    },
+    detectBinary: () => ({ installed: true }),
+  });
+  assert.ok(ran, "runner should have been called");
+  const attempt = result.attempts.find(a => a.status === "quota_exhausted");
+  assert.ok(attempt, "should have a quota_exhausted attempt");
+  assert.equal(attempt.cooldownProvenance, "default",
+    `header-less quota output should use default provenance, got: ${attempt.cooldownProvenance}`);
+});
+
+test("routePrompt: quota_exhausted with Retry-After: 120 has provenance 'hint' and exact cooldownUntil", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const state = { providers: {} };
+  const config = { chain: ["claude"], workspace: "/tmp", quietWindows: [] };
+  const result = routePrompt("hello", {
+    now,
+    state,
+    config,
+    runner: () => ({
+      stdout: "HTTP 429 rate_limit_error\nRetry-After: 120",
+      stderr: "",
+      exitCode: 1,
+      latencyMs: 10,
+    }),
+    detectBinary: () => ({ installed: true }),
+  });
+  const attempt = result.attempts.find(a => a.status === "quota_exhausted");
+  assert.ok(attempt, "should have a quota_exhausted attempt");
+  assert.equal(attempt.cooldownProvenance, "hint",
+    `Retry-After: 120 quota output should use hint provenance, got: ${attempt.cooldownProvenance}`);
+  const expectedMs = now.getTime() + (120 + 5 * 60) * 1_000;
+  assert.equal(new Date(attempt.cooldownUntil).getTime(), expectedMs,
+    "cooldownUntil should be now + 120s + 5min buffer");
 });
 
 test("isQuotaError table: session/model/weekly limits, curly apostrophe, Request rejected (429)", () => {

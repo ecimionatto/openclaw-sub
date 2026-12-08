@@ -283,25 +283,78 @@ export function parseResetTime(output, now = new Date()) {
   return null;
 }
 
+const HTTP_DATE_IMF = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+const HTTP_DATE_RFC850 = /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT$/;
+const HTTP_DATE_ASCTIME = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) {1,2}\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/;
+
+function isHttpDate(s) {
+  return HTTP_DATE_IMF.test(s) || HTTP_DATE_RFC850.test(s) || HTTP_DATE_ASCTIME.test(s);
+}
+
+function parseHttpDate(s) {
+  if (HTTP_DATE_ASCTIME.test(s)) return new Date(s + ' GMT');
+  return new Date(s);
+}
+
+/**
+ * Parses a raw Retry-After header value as either integer seconds or an HTTP-date.
+ * Returns a future Date on success, or null for malformed/past values.
+ * Only accepts the two forms defined in RFC 9110: delay-seconds and HTTP-date.
+ * Note: CLI header availability is not guaranteed — treat absence as a normal fallback.
+ *
+ * @param {string} value
+ * @param {Date} [now]
+ * @returns {Date | null}
+ */
+export function parseRetryAfterValue(value, now = new Date()) {
+  if (!value || typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const secs = Number.parseInt(trimmed, 10);
+    if (secs <= 0) return null;
+    const result = new Date(now.getTime() + secs * 1_000);
+    return result > now ? result : null;
+  }
+  if (!isHttpDate(trimmed)) return null;
+  const parsed = parseHttpDate(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed > now ? parsed : null;
+}
+
 /**
  * Computes the cooldown expiration timestamp for an exhausted provider.
- * Adds a 5-minute buffer when a concrete reset timestamp is parsed, or defaults
- * to `defaultMinutes` (60 min) when no reset time is reported.
+ * When the CLI output contains a `Retry-After:` header and the output is a
+ * classified throttle failure, the hint is honored (provenance: 'hint').
+ * Falls back to parseResetTime (provenance: 'parsed') or the default duration
+ * (provenance: 'default') when no valid hint is present.
+ * Adds a buffer when a concrete reset timestamp is parsed.
  *
  * @param {string} output
  * @param {{ now?: Date, defaultMinutes?: number, bufferMinutes?: number }} [opts]
- * @returns {Date}
+ * @returns {Date & { provenance: 'hint' | 'parsed' | 'default' }}
  */
 export function computeCooldownUntil(output, opts = {}) {
   const now = opts.now || new Date();
   const defaultMinutes = opts.defaultMinutes ?? 60;
   const bufferMinutes = opts.bufferMinutes ?? 5;
 
+  const stamp = (date, provenance) => Object.assign(new Date(date.getTime()), { provenance });
+
+  if (isQuotaError(output)) {
+    const headerMatch = output.match(/^[ \t]*Retry-After:[ \t]*([^\r\n]*)/im);
+    if (headerMatch) {
+      const hint = parseRetryAfterValue(headerMatch[1], now);
+      if (hint) {
+        return stamp(new Date(hint.getTime() + bufferMinutes * 60_000), 'hint');
+      }
+    }
+  }
+
   const parsed = parseResetTime(output, now);
   if (parsed) {
-    return new Date(parsed.getTime() + bufferMinutes * 60_000);
+    return stamp(new Date(parsed.getTime() + bufferMinutes * 60_000), 'parsed');
   }
-  return new Date(now.getTime() + defaultMinutes * 60_000);
+  return stamp(new Date(now.getTime() + defaultMinutes * 60_000), 'default');
 }
 
 /**
