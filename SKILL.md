@@ -18,9 +18,7 @@ tags:
 permissions:
   - read_files
   - run_commands
-compatibility:
-  runtime_node: ">=18.0.0"
-  installer_node: ">=22.20.0"
+compatibility: "Node >=22.20 for npx skills add; Node >=18 for clawsub install-skill (bundled fallback)"
 ---
 
 # `clawsub` (`openclaw-sub`) Agent Skill

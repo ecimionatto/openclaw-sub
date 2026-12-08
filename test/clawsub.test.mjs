@@ -616,18 +616,31 @@ test("versioning, skill installer, and Ubuntu OpenClaw installer work end-to-end
   // 2d. SKILL.md must document the Node prerequisites distinction:
   //     installer floor (npx skills → Node >=22.20) vs runtime floor (clawsub → Node >=18)
   const rootSkillContent = fs.readFileSync(rootSkillPath, "utf8");
+  const skillLines = rootSkillContent.split("\n");
+
+  // compatibility must be a single-string field (not a YAML mapping)
+  const compatLine = skillLines.find(l => l.startsWith("compatibility:"));
+  assert.ok(compatLine, "SKILL.md frontmatter must include a compatibility field");
   assert.ok(
-    rootSkillContent.includes(">=22.20") || rootSkillContent.includes(">= 22.20") || rootSkillContent.includes("22.20"),
-    "SKILL.md must document Node >=22.20 as the npx skills installer floor"
+    compatLine.includes("22.20"),
+    "compatibility string must state Node >=22.20 prerequisite"
   );
   assert.ok(
-    rootSkillContent.includes(">=18") || rootSkillContent.includes(">= 18"),
-    "SKILL.md must document Node >=18 as the clawsub runtime floor"
+    compatLine.includes("18"),
+    "compatibility string must state Node >=18 prerequisite"
   );
   assert.ok(
-    rootSkillContent.includes("installer_node") || rootSkillContent.includes("runtime_node"),
-    "SKILL.md frontmatter must include compatibility fields (installer_node / runtime_node)"
+    compatLine.includes("clawsub install-skill") && compatLine.includes("fallback"),
+    "compatibility string must identify clawsub install-skill as the bundled fallback"
   );
+
+  // installation section must pair npx skills add with Node >=22.20 in the same table row
+  const npxSkillsLine = skillLines.find(l => l.includes("npx skills add") && l.includes("22.20"));
+  assert.ok(npxSkillsLine, "SKILL.md must pair `npx skills add` with Node >=22.20 in the same table row");
+
+  // installation section must pair clawsub install-skill with Node >=18 in the same table row
+  const clawsubInstallLine = skillLines.find(l => l.includes("clawsub install-skill") && l.includes("18"));
+  assert.ok(clawsubInstallLine, "SKILL.md must pair `clawsub install-skill` with Node >=18 in the same table row");
 
   // 3. Ubuntu installer dry-run and mocked execution with version pinning
   const dry = installOpenClawUbuntu({
