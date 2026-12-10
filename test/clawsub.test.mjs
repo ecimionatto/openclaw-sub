@@ -2278,16 +2278,31 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
         "awesome-claude-code must NOT use a PR-based recipe (upstream requires human web-form)"
       );
       assert.ok(
-        slice.match(/2026-12-0[0-9]/),
-        "awesome-claude-code must include a dated source reference (research date)"
+        !slice.includes("Suggested PR body"),
+        "awesome-claude-code must NOT include a PR body template"
       );
       assert.ok(
-        slice.match(/[Dd]o not|[Nn]ot.*PR|[Ff]orbid|prohibit|web.?form|manual/i),
-        "awesome-claude-code must explicitly state no automated/PR submission"
+        slice.match(/\[CONTRIBUTING\.md\]\(https:\/\/[^\)]+\).*2026-12-0[0-9]|2026-12-0[0-9].*\[CONTRIBUTING\.md\]\(https:\/\/[^\)]+\)/s),
+        "awesome-claude-code must include a dated link to upstream CONTRIBUTING.md (not a bare date)"
       );
       assert.ok(
-        slice.match(/[Ee]ligibility|[Cc]hecklist|criteria/i),
-        "awesome-claude-code must include eligibility guidance"
+        slice.match(/explicitly forbid/i) && slice.match(/gh pr create|automated PR|PR.*automated/i),
+        "awesome-claude-code must explicitly prohibit both PR and automated submissions"
+      );
+      assert.ok(
+        slice.match(/- \[ \].*firsthand|firsthand.*- \[ \]|- \[ \].*evidence|evidence.*- \[ \]/is) ||
+        slice.match(/- \[ \].*[Pp]ersonal use/),
+        "awesome-claude-code eligibility checklist must include substantive evidence items (e.g. firsthand use, links)"
+      );
+      assert.ok(
+        slice.match(/- \[ \].*[Ll]icense|LICENSE.*- \[ \]|- \[ \].*[Rr]elease|- \[ \].*[Cc]ommit/),
+        "awesome-claude-code eligibility checklist must specify evidence for repository eligibility (license, release, commit)"
+      );
+      const readmePath = fileURLToPath(new URL("../README.md", import.meta.url));
+      const readme = fs.readFileSync(readmePath, "utf8");
+      assert.ok(
+        readme.match(/SOCIALIZATION\.md#awesome-claude-code/),
+        "README.md must link to the awesome-claude-code section of docs/SOCIALIZATION.md"
       );
     } else {
       assert.ok(slice.includes("Suggested PR title"), `${list} subsection must have a Suggested PR title`);
