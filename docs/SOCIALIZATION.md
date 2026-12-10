@@ -129,16 +129,25 @@ Ready-to-submit entries for community awesome-lists. Copy the entry for each lis
 
 ### awesome-claude-code
 
+> **Submission method changed — research 2026-12-08:** `awesome-claude-code` requires human
+> web-form recommendations submitted by real community members. It explicitly forbids automated
+> PR submissions or agent-driven contributions. Do **not** submit via `gh pr create`, a bot, or
+> any automated tooling. See the list's [CONTRIBUTING.md](https://github.com/hesreallyhim/awesome-claude-code/blob/main/CONTRIBUTING.md) (source, 2026-12-08) for the current web-form link.
+
 **Category:** Tools / Agent Utilities
 
-```markdown
-- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Run OpenClaw 24/7 on your Claude Pro / Max subscription (plus Codex and Gemini as fallbacks) with zero API bills, 0ms quota failover, and a built-in `SKILL.md` agent skill for Claude Code.
+**Suggested description (copy into the web form):**
+
+```
+[openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Subscription-backed CLI router for OpenClaw: chains `claude`, `codex`, and `agy` with quota-aware failover, parses 5-hour and weekly quota windows, and ships a `SKILL.md` agent skill for use inside Claude Code.
 ```
 
-**Suggested PR title:** `feat: add openclaw-sub — $0 API-bill failover router for Claude Code + OpenClaw`
+**Eligibility checklist** (verify before submitting — criteria sourced from [CONTRIBUTING.md](https://github.com/hesreallyhim/awesome-claude-code/blob/main/CONTRIBUTING.md), 2026-12-08):
 
-**Suggested PR body:**
-> `openclaw-sub` complements Claude Code by routing OpenClaw's always-on agent turns through the `claude` CLI (OAuth, no API key) and failing over to `codex` / `agy` / `ollama` when the 5-hour or weekly quota is exhausted, until it resets. The package ships a [`SKILL.md`](https://github.com/ecimionatto/openclaw-sub/blob/main/skills/clawsub/SKILL.md) that can be installed via `clawsub init --install-skill` (or `clawsub install-skill`) into `.agents/skills/clawsub/` so agents can query `clawsub status` and trigger failover from inside a Claude Code session.
+- [ ] **Personal use (required evidence):** You have personally used `openclaw-sub` and can describe the benefit from firsthand experience — prepare a **concrete example** or specific usage description you can paste into the web form (e.g. "I used it to run overnight agents without hitting API quotas").
+- [ ] **Repository eligibility:** Verify the [LICENSE file](https://github.com/ecimionatto/openclaw-sub/blob/main/LICENSE) (MIT) and confirm the repository meets upstream eligibility: either a first commit on the default branch **at least 14 days ago** with subsequent development activity, or **at least 100 GitHub stars**. Include a [release tag](https://github.com/ecimionatto/openclaw-sub/releases) and [recent commits](https://github.com/ecimionatto/openclaw-sub/commits/main) as supporting evidence.
+- [ ] The description above is accurate and matches the current feature set.
+- [ ] You are submitting via the list's official web form (see [CONTRIBUTING.md](https://github.com/hesreallyhim/awesome-claude-code/blob/main/CONTRIBUTING.md)), not a PR or automated script.
 
 ---
 

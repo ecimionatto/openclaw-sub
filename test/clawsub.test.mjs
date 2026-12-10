@@ -2272,8 +2272,73 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
       slice.includes(`[openclaw-sub](${repoUrl})`),
       `${list} entry must include the full markdown link [openclaw-sub](${repoUrl})`
     );
-    assert.ok(slice.includes("Suggested PR title"), `${list} subsection must have a Suggested PR title`);
-    assert.ok(slice.includes("Suggested PR body"), `${list} subsection must have a Suggested PR body`);
+    if (list === "awesome-claude-code") {
+      assert.ok(
+        !slice.includes("Suggested PR title"),
+        "awesome-claude-code must NOT use a PR-based recipe (upstream requires human web-form)"
+      );
+      assert.ok(
+        !slice.includes("Suggested PR body"),
+        "awesome-claude-code must NOT include a PR body template"
+      );
+      assert.ok(
+        slice.split('\n').some(line =>
+          line.includes("https://github.com/hesreallyhim/awesome-claude-code/blob/main/CONTRIBUTING.md") &&
+          /2026-12-\d\d/.test(line)
+        ),
+        "awesome-claude-code source note must link to CONTRIBUTING.md and include a date on the same line"
+      );
+      const sliceLines = slice.split('\n');
+      assert.ok(
+        sliceLines.some(l => /official web.?form/i.test(l)),
+        "awesome-claude-code must require human web-form submission through the official form"
+      );
+      assert.ok(
+        sliceLines.some(l => /\bnot\b.*(a PR|pull.?request|gh pr create)/i.test(l) || /forbid.*(PR|pull.?request)/i.test(l)),
+        "awesome-claude-code must explicitly prohibit pull request submissions"
+      );
+      assert.ok(
+        sliceLines.some(l => /\bnot\b.*automated|forbid.*automated/i.test(l)),
+        "awesome-claude-code must explicitly prohibit automated submissions"
+      );
+      assert.ok(
+        sliceLines.some(l => /- \[ \]/.test(l) && /concrete example|firsthand/i.test(l)),
+        "awesome-claude-code eligibility checklist must require a concrete firsthand example"
+      );
+      assert.ok(
+        sliceLines.some(l => /- \[ \]/.test(l) && /license/i.test(l)),
+        "awesome-claude-code eligibility checklist must require LICENSE verification"
+      );
+      assert.ok(
+        sliceLines.some(l => /- \[ \]/.test(l) && /14 days/i.test(l)),
+        "awesome-claude-code eligibility checklist must require first-commit age of at least 14 days"
+      );
+      assert.ok(
+        sliceLines.some(l => /- \[ \]/.test(l) && /subsequent development/i.test(l)),
+        "awesome-claude-code eligibility checklist must require subsequent development activity"
+      );
+      assert.ok(
+        sliceLines.some(l => /- \[ \]/.test(l) && /100.*star/i.test(l)),
+        "awesome-claude-code eligibility checklist must require 100-star alternative"
+      );
+      assert.ok(
+        sliceLines.some(l => /- \[ \]/.test(l) && /release.?tag/i.test(l)),
+        "awesome-claude-code eligibility checklist must require release-tag evidence"
+      );
+      assert.ok(
+        sliceLines.some(l => /- \[ \]/.test(l) && /recent.?commit/i.test(l)),
+        "awesome-claude-code eligibility checklist must require recent-commit evidence"
+      );
+      const readmePath = fileURLToPath(new URL("../README.md", import.meta.url));
+      const readme = fs.readFileSync(readmePath, "utf8");
+      assert.ok(
+        readme.match(/SOCIALIZATION\.md#awesome-claude-code/),
+        "README.md must link to the awesome-claude-code section of docs/SOCIALIZATION.md"
+      );
+    } else {
+      assert.ok(slice.includes("Suggested PR title"), `${list} subsection must have a Suggested PR title`);
+      assert.ok(slice.includes("Suggested PR body"), `${list} subsection must have a Suggested PR body`);
+    }
   }
 
   assert.ok(content.includes("## 6."), "SOCIALIZATION.md must contain Section 6 heading");

@@ -285,7 +285,7 @@ Providers:
 - [Technical Architecture & Failover Internals](docs/ARCHITECTURE.md)
 - [30-Day Cost Model & Benchmarks](docs/BENCHMARKS.md)
 - [Terms of Use Guidance](docs/TERMS-OF-USE.md)
-- [Community & Launch Guide](docs/SOCIALIZATION.md)
+- [Community & Launch Guide](docs/SOCIALIZATION.md) — includes [awesome-claude-code submission handoff](docs/SOCIALIZATION.md#awesome-claude-code)
 - [Agent Skill Definition](skills/clawsub/SKILL.md)
 - [Changelog](CHANGELOG.md)
 
