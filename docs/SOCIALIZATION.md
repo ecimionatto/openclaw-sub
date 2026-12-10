@@ -129,16 +129,26 @@ Ready-to-submit entries for community awesome-lists. Copy the entry for each lis
 
 ### awesome-claude-code
 
+> **Submission method changed — research 2026-12-08:** `awesome-claude-code` requires human
+> web-form recommendations submitted by real community members. It explicitly forbids automated
+> PR submissions or agent-driven contributions. Do **not** submit via `gh pr create`, a bot, or
+> any automated tooling. See the list's `CONTRIBUTING.md` for the current web-form link.
+
 **Category:** Tools / Agent Utilities
 
-```markdown
-- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Run OpenClaw 24/7 on your Claude Pro / Max subscription (plus Codex and Gemini as fallbacks) with zero API bills, 0ms quota failover, and a built-in `SKILL.md` agent skill for Claude Code.
+**Suggested description (copy into the web form):**
+
+```
+[openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Run OpenClaw 24/7 on your Claude Pro / Max subscription (plus Codex and Gemini as fallbacks) with zero API bills, 0ms quota failover, and a built-in SKILL.md agent skill for Claude Code.
 ```
 
-**Suggested PR title:** `feat: add openclaw-sub — $0 API-bill failover router for Claude Code + OpenClaw`
+**Eligibility checklist** (verify before submitting):
 
-**Suggested PR body:**
-> `openclaw-sub` complements Claude Code by routing OpenClaw's always-on agent turns through the `claude` CLI (OAuth, no API key) and failing over to `codex` / `agy` / `ollama` when the 5-hour or weekly quota is exhausted, until it resets. The package ships a [`SKILL.md`](https://github.com/ecimionatto/openclaw-sub/blob/main/skills/clawsub/SKILL.md) that can be installed via `clawsub init --install-skill` (or `clawsub install-skill`) into `.agents/skills/clawsub/` so agents can query `clawsub status` and trigger failover from inside a Claude Code session.
+- [ ] You have personally used `openclaw-sub` and can describe the benefit from experience.
+- [ ] The repo has a README, an MIT license, and a release tag.
+- [ ] The repo is not abandoned (last commit within 6 months).
+- [ ] The description above is accurate and matches the current feature set.
+- [ ] You are submitting via the list's official web form, not a PR or automated script.
 
 ---
 

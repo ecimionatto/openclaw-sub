@@ -2272,8 +2272,27 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
       slice.includes(`[openclaw-sub](${repoUrl})`),
       `${list} entry must include the full markdown link [openclaw-sub](${repoUrl})`
     );
-    assert.ok(slice.includes("Suggested PR title"), `${list} subsection must have a Suggested PR title`);
-    assert.ok(slice.includes("Suggested PR body"), `${list} subsection must have a Suggested PR body`);
+    if (list === "awesome-claude-code") {
+      assert.ok(
+        !slice.includes("Suggested PR title"),
+        "awesome-claude-code must NOT use a PR-based recipe (upstream requires human web-form)"
+      );
+      assert.ok(
+        slice.match(/2026-12-0[0-9]/),
+        "awesome-claude-code must include a dated source reference (research date)"
+      );
+      assert.ok(
+        slice.match(/[Dd]o not|[Nn]ot.*PR|[Ff]orbid|prohibit|web.?form|manual/i),
+        "awesome-claude-code must explicitly state no automated/PR submission"
+      );
+      assert.ok(
+        slice.match(/[Ee]ligibility|[Cc]hecklist|criteria/i),
+        "awesome-claude-code must include eligibility guidance"
+      );
+    } else {
+      assert.ok(slice.includes("Suggested PR title"), `${list} subsection must have a Suggested PR title`);
+      assert.ok(slice.includes("Suggested PR body"), `${list} subsection must have a Suggested PR body`);
+    }
   }
 
   assert.ok(content.includes("## 6."), "SOCIALIZATION.md must contain Section 6 heading");
