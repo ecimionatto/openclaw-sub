@@ -19,6 +19,12 @@ Before switching CLIs, `clawsub` packages the conversation context — decisions
 edited, what to do next — into a structured handoff document. The incoming CLI picks it up and
 continues from where the last one stopped. **Context survives the switch.**
 
+> **What the baton provides:** a bounded text recap of the most recent turns across providers,
+> injected as a system prompt. It does **not** restore native tool state (open files, shell
+> history, IDE context); that depends on the receiving provider's own session mechanism. Use
+> `clawsub` worktree snapshots and mid-turn handoffs (`--capture-worktree`) to preserve
+> file-level state across switches.
+
 It also fixes three other 24/7 failure modes:
 
 - **0ms quota failover** — reads the CLI's exact reset timestamp and skips it instantly; no
