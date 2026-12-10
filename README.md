@@ -113,7 +113,11 @@ OPENCLAW_VERSION=2026.11.0 CLAWSUB_CHAIN=claude,codex,agy \
 
 After `openclaw gateway install` creates `~/.config/systemd/user/openclaw-gateway.service`,
 install the clawsub PATH drop-in so the failover chain resolves `claude`, `codex`, `agy`,
-`gemini` correctly under systemd (which does not inherit your login shell's PATH):
+`gemini` correctly under systemd (which does not inherit your login shell's PATH).
+
+> **XDG_CONFIG_HOME:** If `XDG_CONFIG_HOME` is set to an absolute path, `clawsub` resolves all
+> systemd paths under that directory instead of `~/.config`. If `XDG_CONFIG_HOME` is unset,
+> empty, or a relative path, it falls back to `~/.config`.
 
 ```bash
 # Dry-run to preview the drop-in and PATH
@@ -128,7 +132,8 @@ npx github:ecimionatto/openclaw-sub install-systemd --enable
 ```
 
 The drop-in is written to `~/.config/systemd/user/openclaw-gateway.service.d/clawsub.conf`
-and contains only:
+(or `$XDG_CONFIG_HOME/systemd/user/openclaw-gateway.service.d/clawsub.conf` when
+`XDG_CONFIG_HOME` is set to an absolute path) and contains only:
 
 ```ini
 [Service]
