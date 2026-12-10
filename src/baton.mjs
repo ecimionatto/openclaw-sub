@@ -195,15 +195,10 @@ export function buildSessionHandoffHeader(store, { sessionKey = "main", targetPr
   const midTurn = session.pendingMidTurnHandoff;
   const hasMidTurn = Boolean(midTurn && midTurn.failedProvider !== targetProvider);
 
-  if (missedTurns.length === 0 && !hasMidTurn) {
-    return null;
-  }
-
   const shownCount = missedTurns.length;
   const bufferedMissedCount = allMissedInBuffer.length;
   const omittedFromBuffer = bufferedMissedCount - shownCount;
 
-  // Evicted turns: how many turns older than the buffer were also missed by targetProvider.
   // Only computable when turnCounter is a positive integer (new stores); legacy stores lack it.
   const knownCounter = Number.isInteger(session.turnCounter) && session.turnCounter > 0;
   const firstBufferedId = session.turns.length > 0 ? session.turns[0].turnId : null;
@@ -212,19 +207,35 @@ export function buildSessionHandoffHeader(store, { sessionKey = "main", targetPr
       ? Math.max(0, firstBufferedId - 1 - lastSeen)
       : null;
 
+  const isLegacy = !knownCounter;
+  const hasKnownEviction = evictedMissedCount != null && evictedMissedCount > 0;
+  const hasKnownOmission = omittedFromBuffer > 0 || hasKnownEviction;
+
+  const coverage = {
+    shown: shownCount,
+    bufferedMissed: bufferedMissedCount,
+    omittedFromBuffer,
+    evictedMissed: evictedMissedCount,
+    isLegacy,
+  };
+
+  if (missedTurns.length === 0 && !hasMidTurn && !hasKnownOmission) {
+    return null;
+  }
+
   const lines = [
     `[CLAWSUB SHARED SESSION BATON — HANDOFF TO ${targetProvider.toUpperCase()}]`,
     "You are continuing an active session across multiple subscription CLI models.",
+    "This baton supplies a bounded recap of recent turns; native tool-state resume depends on the receiving provider's own session mechanism.",
     "Maintain seamless continuity with the prior turns and decisions below — do not restart or re-ask answered questions.",
   ];
 
-  if (shownCount > 0 && omittedFromBuffer > 0) {
-    const isLegacy = !knownCounter;
+  if (hasKnownOmission) {
     const totalEvicted = evictedMissedCount ?? 0;
     const totalOmitted = omittedFromBuffer + totalEvicted;
     if (isLegacy) {
       lines.push(`[Coverage: showing last ${shownCount} of ~${bufferedMissedCount}+ missed turns — ${omittedFromBuffer} omitted; prior eviction history unknown]`);
-    } else if (evictedMissedCount > 0) {
+    } else if (hasKnownEviction) {
       const totalMissed = bufferedMissedCount + evictedMissedCount;
       lines.push(`[Coverage: showing last ${shownCount} of ${totalMissed} missed turns — ${totalOmitted} omitted (${evictedMissedCount} evicted from buffer)]`);
     } else {
@@ -262,7 +273,7 @@ export function buildSessionHandoffHeader(store, { sessionKey = "main", targetPr
   }
 
   lines.push("[END CLAWSUB SESSION BATON]", "");
-  return lines.join("\n");
+  return { text: lines.join("\n"), coverage };
 }
 
 /**
@@ -335,11 +346,12 @@ export function compactBatonSession(sessionKey = "main", { maxTurns = 2, maxChar
  * or is taking over from a mid-turn credit exhaustion.
  */
 export function injectSessionBaton(store, { sessionKey = "main", targetProvider, prompt }) {
-  const header = buildSessionHandoffHeader(store, { sessionKey, targetProvider });
-  if (!header) return { prompt, handoffInjected: false, header: null };
+  const result = buildSessionHandoffHeader(store, { sessionKey, targetProvider });
+  if (!result) return { prompt, handoffInjected: false, header: null, coverage: null };
   return {
-    prompt: `${header}\n${prompt}`,
+    prompt: `${result.text}\n${prompt}`,
     handoffInjected: true,
-    header,
+    header: result.text,
+    coverage: result.coverage,
   };
 }
