@@ -175,17 +175,7 @@ export function recordCompletedTurn(
   return turnId;
 }
 
-/**
- * Builds the cross-model Session Pass-Down header for `targetProvider`.
- *
- * Includes:
- *  1. Delta turns that occurred on OTHER models since `targetProvider` was last active
- *     (solves both A -> B failover AND B -> A recovery when primary credits reset!).
- *  2. Mid-turn partial progress + modified files if the previous model ran out of credit mid-execution.
- *
- * Returns `null` if `targetProvider` is already caught up and there is no mid-turn handoff.
- */
-export function buildSessionHandoffHeader(store, { sessionKey = "main", targetProvider }) {
+function _buildHandoffResult(store, { sessionKey = "main", targetProvider }) {
   const session = getSessionBaton(store, sessionKey);
   const lastSeen = session.lastSeenTurnByProvider[targetProvider] || 0;
   const allMissedInBuffer = session.turns
@@ -199,13 +189,14 @@ export function buildSessionHandoffHeader(store, { sessionKey = "main", targetPr
   const bufferedMissedCount = allMissedInBuffer.length;
   const omittedFromBuffer = bufferedMissedCount - shownCount;
 
-  // Only computable when turnCounter is a positive integer (new stores); legacy stores lack it.
-  const knownCounter = Number.isInteger(session.turnCounter) && session.turnCounter > 0;
+  // knownCounter: true for new stores where turnCounter is a non-negative integer; false for legacy stores.
+  const knownCounter = Number.isInteger(session.turnCounter) && session.turnCounter >= 0;
   const firstBufferedId = session.turns.length > 0 ? session.turns[0].turnId : null;
-  const evictedMissedCount =
-    knownCounter && firstBufferedId != null
+  const evictedMissedCount = knownCounter
+    ? firstBufferedId != null
       ? Math.max(0, firstBufferedId - 1 - lastSeen)
-      : null;
+      : Math.max(0, session.turnCounter - lastSeen)
+    : null;
 
   const isLegacy = !knownCounter;
   const hasKnownEviction = evictedMissedCount != null && evictedMissedCount > 0;
@@ -274,6 +265,17 @@ export function buildSessionHandoffHeader(store, { sessionKey = "main", targetPr
 
   lines.push("[END CLAWSUB SESSION BATON]", "");
   return { text: lines.join("\n"), coverage };
+}
+
+/**
+ * Builds the cross-model Session Pass-Down header for `targetProvider`.
+ *
+ * Returns the header string, or `null` if `targetProvider` is already caught up and there is no
+ * mid-turn handoff. For structured coverage metadata, use `injectSessionBaton`.
+ */
+export function buildSessionHandoffHeader(store, { sessionKey = "main", targetProvider }) {
+  const result = _buildHandoffResult(store, { sessionKey, targetProvider });
+  return result ? result.text : null;
 }
 
 /**
@@ -346,7 +348,7 @@ export function compactBatonSession(sessionKey = "main", { maxTurns = 2, maxChar
  * or is taking over from a mid-turn credit exhaustion.
  */
 export function injectSessionBaton(store, { sessionKey = "main", targetProvider, prompt }) {
-  const result = buildSessionHandoffHeader(store, { sessionKey, targetProvider });
+  const result = _buildHandoffResult(store, { sessionKey, targetProvider });
   if (!result) return { prompt, handoffInjected: false, header: null, coverage: null };
   return {
     prompt: `${result.text}\n${prompt}`,

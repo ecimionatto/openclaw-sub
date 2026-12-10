@@ -33,6 +33,7 @@ import {
 } from "../src/index.mjs";
 import {
   buildSessionHandoffHeader,
+  injectSessionBaton,
   loadBatonStore,
   recordCompletedTurn,
   recordMidTurnCreditExhaustion,
@@ -3892,19 +3893,19 @@ function makeTurns(count, provider, startId = 1) {
 test("baton handoff: exactly 8 missed turns — all shown with no coverage note", () => {
   const store = makeStore(makeTurns(8, "claude"));
   const result = buildSessionHandoffHeader(store, { targetProvider: "codex" });
-  assert.ok(result, "result should be non-null when turns are missed");
-  assert.ok(!result.text.includes("[Coverage:"), "no coverage note for exactly 8 missed turns");
-  assert.match(result.text, /HANDOFF TO CODEX/);
-  const turnMatches = [...result.text.matchAll(/\[Turn #\d+ via claude\]/g)];
+  assert.ok(typeof result === "string", "buildSessionHandoffHeader returns string when turns are missed");
+  assert.ok(!result.includes("[Coverage:"), "no coverage note for exactly 8 missed turns");
+  assert.match(result, /HANDOFF TO CODEX/);
+  const turnMatches = [...result.matchAll(/\[Turn #\d+ via claude\]/g)];
   assert.equal(turnMatches.length, 8, "all 8 turns shown");
 });
 
 test("baton handoff: 8 of 9 missed turns shown with coverage note", () => {
   const store = makeStore(makeTurns(9, "claude"));
   const result = buildSessionHandoffHeader(store, { targetProvider: "codex" });
-  assert.ok(result, "result must be non-null");
-  assert.match(result.text, /\[Coverage: showing last 8 of 9 missed turns — 1 omitted\]/);
-  const turnMatches = [...result.text.matchAll(/\[Turn #(\d+) via claude\]/g)];
+  assert.ok(typeof result === "string", "result must be a string");
+  assert.match(result, /\[Coverage: showing last 8 of 9 missed turns — 1 omitted\]/);
+  const turnMatches = [...result.matchAll(/\[Turn #(\d+) via claude\]/g)];
   assert.equal(turnMatches.length, 8, "exactly 8 turns shown");
   const shownIds = turnMatches.map((m) => Number(m[1]));
   assert.ok(!shownIds.includes(1), "oldest turn (1) excluded — newest 8 shown");
@@ -3917,20 +3918,20 @@ test("baton handoff: 30-turn eviction — coverage note includes evicted count",
   const turns = makeTurns(30, "claude", 2); // turns 2..31 in buffer
   const store = makeStore(turns, 31);
   const result = buildSessionHandoffHeader(store, { targetProvider: "codex" });
-  assert.ok(result, "result must be non-null");
+  assert.ok(typeof result === "string", "result must be a string");
   // shown=8, bufferedMissed=30, evictedMissed=1, totalMissed=31, totalOmitted=23
-  assert.match(result.text, /\[Coverage: showing last 8 of 31 missed turns — 23 omitted \(1 evicted from buffer\)\]/);
+  assert.match(result, /\[Coverage: showing last 8 of 31 missed turns — 23 omitted \(1 evicted from buffer\)\]/);
 });
 
-test("baton handoff: eviction hides missed turns while ≤8 remain in buffer — coverage note still emitted", () => {
+test("baton handoff: eviction hides missed turns while ≤8 remain in buffer — coverage via injectSessionBaton", () => {
   // 6 turns total; turn 1 evicted; turns 2..6 in buffer (5 fits in 8-turn window, omittedFromBuffer=0)
   const turns = makeTurns(5, "claude", 2); // turns 2..6
   const store = makeStore(turns, 6);
-  const result = buildSessionHandoffHeader(store, { targetProvider: "codex" });
-  assert.ok(result, "result must be non-null — known eviction is an omission");
-  assert.match(result.text, /\[Coverage:.*evicted from buffer/);
-  assert.equal(result.coverage.evictedMissed, 1, "one evicted missed turn");
-  assert.equal(result.coverage.omittedFromBuffer, 0, "no buffer omissions");
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "test" });
+  assert.ok(injected.handoffInjected, "handoff must be injected — known eviction is an omission");
+  assert.match(injected.header, /\[Coverage:.*evicted from buffer/);
+  assert.equal(injected.coverage.evictedMissed, 1, "one evicted missed turn");
+  assert.equal(injected.coverage.omittedFromBuffer, 0, "no buffer omissions");
 });
 
 test("baton handoff: provider return after absence — coverage note shows buffer omissions only", () => {
@@ -3941,10 +3942,10 @@ test("baton handoff: provider return after absence — coverage note shows buffe
   const store = makeStore(allTurns, 15);
   store.sessions.main.lastSeenTurnByProvider = { claude: 5 };
   const result = buildSessionHandoffHeader(store, { targetProvider: "claude" });
-  assert.ok(result, "result must be non-null");
+  assert.ok(typeof result === "string", "result must be a string");
   // shown=8, bufferedMissed=10, evictedMissed=0, totalOmitted=2
-  assert.match(result.text, /\[Coverage: showing last 8 of 10 missed turns — 2 omitted\]/);
-  assert.ok(!result.text.includes("evicted"), "no eviction note when no eviction occurred");
+  assert.match(result, /\[Coverage: showing last 8 of 10 missed turns — 2 omitted\]/);
+  assert.ok(!result.includes("evicted"), "no eviction note when no eviction occurred");
 });
 
 test("baton handoff: legacy store without turnCounter — coverage note flags unknown eviction history", () => {
@@ -3966,10 +3967,32 @@ test("baton handoff: legacy store without turnCounter — coverage note flags un
   };
   fs.writeFileSync(path.join(tmpDir, "clawsub-baton.json"), JSON.stringify(fixture), "utf8");
   const store = loadBatonStore(tmpDir);
-  const result = buildSessionHandoffHeader(store, { targetProvider: "codex" });
-  assert.ok(result, "result must be non-null");
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "test" });
+  assert.ok(injected.handoffInjected, "handoff must be injected");
   // 9 in buffer, 8 shown, 1 omitted — eviction history unknown (no turnCounter in persisted fixture)
-  assert.match(result.text, /\[Coverage: showing last 8 of ~9\+ missed turns — 1 omitted; prior eviction history unknown\]/);
-  assert.equal(result.coverage.isLegacy, true, "isLegacy must be true for store without turnCounter");
+  assert.match(injected.header, /\[Coverage: showing last 8 of ~9\+ missed turns — 1 omitted; prior eviction history unknown\]/);
+  assert.equal(injected.coverage.isLegacy, true, "isLegacy must be true for store without turnCounter");
   fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("baton handoff: new session with turnCounter=0 is not legacy", () => {
+  const store = makeStore(makeTurns(3, "claude"), 3);
+  store.sessions.main.turnCounter = 0;
+  store.sessions.main.turns = [];
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "test" });
+  assert.ok(!injected.handoffInjected, "no handoff for empty new session with no turns missed");
+  assert.equal(injected.coverage, null, "coverage null when no handoff");
+});
+
+test("baton handoff: empty buffer with valid counter — eviction-only handoff shows warning with zero turns displayed", () => {
+  // 4 turns recorded, all evicted from buffer; target never saw any
+  const store = makeStore([], 4);
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "continue" });
+  assert.ok(injected.handoffInjected, "handoff must fire — evicted turns are an omission");
+  assert.match(injected.header, /\[Coverage:.*evicted from buffer/);
+  assert.equal(injected.coverage.evictedMissed, 4, "all 4 turns evicted");
+  assert.equal(injected.coverage.shown, 0, "zero turns displayed");
+  assert.equal(injected.coverage.isLegacy, false, "not legacy — turnCounter is valid");
+  const turnMatches = [...injected.header.matchAll(/\[Turn #\d+/g)];
+  assert.equal(turnMatches.length, 0, "no turns shown in body");
 });
