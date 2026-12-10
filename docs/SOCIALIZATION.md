@@ -132,7 +132,7 @@ Ready-to-submit entries for community awesome-lists. Copy the entry for each lis
 > **Submission method changed — research 2026-12-08:** `awesome-claude-code` requires human
 > web-form recommendations submitted by real community members. It explicitly forbids automated
 > PR submissions or agent-driven contributions. Do **not** submit via `gh pr create`, a bot, or
-> any automated tooling. See the list's [CONTRIBUTING.md](https://github.com/anthropics/awesome-claude-code/blob/main/CONTRIBUTING.md) (source, 2026-12-08) for the current web-form link.
+> any automated tooling. See the list's [CONTRIBUTING.md](https://github.com/hesreallyhim/awesome-claude-code/blob/main/CONTRIBUTING.md) (source, 2026-12-08) for the current web-form link.
 
 **Category:** Tools / Agent Utilities
 
@@ -142,12 +142,12 @@ Ready-to-submit entries for community awesome-lists. Copy the entry for each lis
 [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Subscription-backed CLI router for OpenClaw: chains `claude`, `codex`, and `agy` with quota-aware failover, parses 5-hour and weekly quota windows, and ships a `SKILL.md` agent skill for use inside Claude Code.
 ```
 
-**Eligibility checklist** (verify before submitting — criteria sourced from [CONTRIBUTING.md](https://github.com/anthropics/awesome-claude-code/blob/main/CONTRIBUTING.md), 2026-12-08):
+**Eligibility checklist** (verify before submitting — criteria sourced from [CONTRIBUTING.md](https://github.com/hesreallyhim/awesome-claude-code/blob/main/CONTRIBUTING.md), 2026-12-08):
 
-- [ ] **Personal use (required evidence):** You have personally used `openclaw-sub` and can describe the benefit from firsthand experience — prepare a concrete example or usage description you can paste into the web form.
-- [ ] **Repository eligibility:** Verify the [LICENSE file](https://github.com/ecimionatto/openclaw-sub/blob/main/LICENSE) (MIT), a [release tag](https://github.com/ecimionatto/openclaw-sub/releases), and a [recent commit](https://github.com/ecimionatto/openclaw-sub/commits/main) within the last 6 months — link these in your form submission as evidence.
+- [ ] **Personal use (required evidence):** You have personally used `openclaw-sub` and can describe the benefit from firsthand experience — prepare a **concrete example** or specific usage description you can paste into the web form (e.g. "I used it to run overnight agents without hitting API quotas").
+- [ ] **Repository eligibility:** Verify the [LICENSE file](https://github.com/ecimionatto/openclaw-sub/blob/main/LICENSE) (MIT) and confirm the repository meets upstream eligibility: either a first commit on the default branch **at least 14 days ago** with subsequent development activity, or **at least 100 GitHub stars**. Include a [release tag](https://github.com/ecimionatto/openclaw-sub/releases) and [recent commits](https://github.com/ecimionatto/openclaw-sub/commits/main) as supporting evidence.
 - [ ] The description above is accurate and matches the current feature set.
-- [ ] You are submitting via the list's official web form (see [CONTRIBUTING.md](https://github.com/anthropics/awesome-claude-code/blob/main/CONTRIBUTING.md)), not a PR or automated script.
+- [ ] You are submitting via the list's official web form (see [CONTRIBUTING.md](https://github.com/hesreallyhim/awesome-claude-code/blob/main/CONTRIBUTING.md)), not a PR or automated script.
 
 ---
 

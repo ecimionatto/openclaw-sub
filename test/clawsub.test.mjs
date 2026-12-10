@@ -2282,21 +2282,33 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
         "awesome-claude-code must NOT include a PR body template"
       );
       assert.ok(
-        slice.match(/\[CONTRIBUTING\.md\]\(https:\/\/[^\)]+\).*2026-12-0[0-9]|2026-12-0[0-9].*\[CONTRIBUTING\.md\]\(https:\/\/[^\)]+\)/s),
-        "awesome-claude-code must include a dated link to upstream CONTRIBUTING.md (not a bare date)"
+        slice.includes("https://github.com/hesreallyhim/awesome-claude-code/blob/main/CONTRIBUTING.md") &&
+        slice.match(/2026-12-0[0-9]/),
+        "awesome-claude-code source note must link to hesreallyhim/awesome-claude-code CONTRIBUTING.md with a date"
       );
       assert.ok(
-        slice.match(/explicitly forbid/i) && slice.match(/gh pr create|automated PR|PR.*automated/i),
-        "awesome-claude-code must explicitly prohibit both PR and automated submissions"
+        slice.match(/web[- ]form/i),
+        "awesome-claude-code must require human web-form submission"
       );
       assert.ok(
-        slice.match(/- \[ \].*firsthand|firsthand.*- \[ \]|- \[ \].*evidence|evidence.*- \[ \]/is) ||
-        slice.match(/- \[ \].*[Pp]ersonal use/),
-        "awesome-claude-code eligibility checklist must include substantive evidence items (e.g. firsthand use, links)"
+        slice.match(/not.*(a PR|gh pr create|pull request)/i) || slice.match(/forbid.*(PR|pull request)/i),
+        "awesome-claude-code must explicitly prohibit pull request submissions"
       );
       assert.ok(
-        slice.match(/- \[ \].*[Ll]icense|LICENSE.*- \[ \]|- \[ \].*[Rr]elease|- \[ \].*[Cc]ommit/),
-        "awesome-claude-code eligibility checklist must specify evidence for repository eligibility (license, release, commit)"
+        slice.match(/not.*automated|forbid.*automated/i),
+        "awesome-claude-code must explicitly prohibit automated submissions"
+      );
+      assert.ok(
+        slice.match(/- \[ \].*concrete example|concrete example.*- \[ \]|- \[ \].*firsthand/is),
+        "awesome-claude-code eligibility checklist must require a concrete firsthand example"
+      );
+      assert.ok(
+        slice.match(/- \[ \].*license/i),
+        "awesome-claude-code eligibility checklist must require LICENSE verification"
+      );
+      assert.ok(
+        slice.match(/- \[ \].*14 days|14 days.*- \[ \]|- \[ \].*100.*stars|100.*stars.*- \[ \]/is),
+        "awesome-claude-code eligibility checklist must require 14-day commit rule or 100-star threshold"
       );
       const readmePath = fileURLToPath(new URL("../README.md", import.meta.url));
       const readme = fs.readFileSync(readmePath, "utf8");
