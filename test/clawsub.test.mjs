@@ -32,6 +32,7 @@ import {
   saveState,
 } from "../src/index.mjs";
 import {
+  buildSessionHandoffHeader,
   loadBatonStore,
   recordCompletedTurn,
   recordMidTurnCreditExhaustion,
@@ -3861,4 +3862,81 @@ test("clawsub baton --compact rejects invalid --max-turns values", () => {
       `baton file bytes must be unchanged after invalid invocation: ${label}`
     );
   }
+});
+
+// ── CS-61: Bounded handoff coverage metadata and omitted history notice ───────
+
+function makeStore(turns, turnCounter) {
+  const session = {
+    sessionKey: "main",
+    turnCounter: turnCounter ?? turns.length,
+    lastProvider: turns.length > 0 ? turns[turns.length - 1].provider : null,
+    providerNativeSessions: {},
+    lastSeenTurnByProvider: {},
+    pendingMidTurnHandoff: null,
+    turns,
+  };
+  return { sessions: { main: session }, updatedAt: null };
+}
+
+function makeTurns(count, provider, startId = 1) {
+  return Array.from({ length: count }, (_, i) => ({
+    turnId: startId + i,
+    timestamp: new Date().toISOString(),
+    provider,
+    prompt: `prompt ${startId + i}`,
+    response: `response ${startId + i}`,
+  }));
+}
+
+test("baton handoff: ≤8 missed turns — no coverage note added", () => {
+  const store = makeStore(makeTurns(5, "claude"));
+  const header = buildSessionHandoffHeader(store, { targetProvider: "codex" });
+  assert.ok(header, "header should be non-null when turns are missed");
+  assert.ok(!header.includes("[Coverage:"), "no coverage note for ≤8 missed turns");
+  assert.match(header, /HANDOFF TO CODEX/);
+});
+
+test("baton handoff: 8 of 9 missed turns shown with coverage note", () => {
+  const store = makeStore(makeTurns(9, "claude"));
+  const header = buildSessionHandoffHeader(store, { targetProvider: "codex" });
+  assert.ok(header, "header must be non-null");
+  assert.match(header, /\[Coverage: showing last 8 of 9 missed turns — 1 omitted\]/);
+  const turnMatches = [...header.matchAll(/\[Turn #\d+ via claude\]/g)];
+  assert.equal(turnMatches.length, 8, "exactly 8 turns shown");
+});
+
+test("baton handoff: 30-turn eviction — coverage note includes evicted count", () => {
+  // 31 turns recorded; buffer holds only last 30 (turn 1 evicted)
+  const turns = makeTurns(30, "claude", 2); // turns 2..31 in buffer
+  const store = makeStore(turns, 31);
+  const header = buildSessionHandoffHeader(store, { targetProvider: "codex" });
+  assert.ok(header, "header must be non-null");
+  // shown=8, bufferedMissed=30, evictedMissed=1, totalMissed=31, totalOmitted=23
+  assert.match(header, /\[Coverage: showing last 8 of 31 missed turns — 23 omitted \(1 evicted from buffer\)\]/);
+});
+
+test("baton handoff: provider return after absence — coverage note shows buffer omissions only", () => {
+  // claude did turns 1-5; codex did turns 6-15; claude returns (lastSeen=5)
+  const claudeTurns = makeTurns(5, "claude", 1);
+  const codexTurns = makeTurns(10, "codex", 6);
+  const allTurns = [...claudeTurns, ...codexTurns];
+  const store = makeStore(allTurns, 15);
+  store.sessions.main.lastSeenTurnByProvider = { claude: 5 };
+  const header = buildSessionHandoffHeader(store, { targetProvider: "claude" });
+  assert.ok(header, "header must be non-null");
+  // shown=8, bufferedMissed=10, evictedMissed=0, totalOmitted=2
+  assert.match(header, /\[Coverage: showing last 8 of 10 missed turns — 2 omitted\]/);
+  assert.ok(!header.includes("evicted"), "no eviction note when no eviction occurred");
+});
+
+test("baton handoff: legacy store without turnCounter — coverage note flags unknown eviction history", () => {
+  // Simulate a legacy store: turns present but turnCounter absent (undefined)
+  const turns = makeTurns(9, "claude");
+  const store = makeStore(turns, undefined);
+  store.sessions.main.turnCounter = undefined; // remove it to simulate legacy
+  const header = buildSessionHandoffHeader(store, { targetProvider: "codex" });
+  assert.ok(header, "header must be non-null");
+  // 9 in buffer, 8 shown, 1 omitted — eviction unknown
+  assert.match(header, /\[Coverage: showing last 8 of ~9\+ missed turns — 1 omitted; prior eviction history unknown\]/);
 });

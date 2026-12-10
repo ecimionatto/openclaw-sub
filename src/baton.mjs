@@ -188,9 +188,9 @@ export function recordCompletedTurn(
 export function buildSessionHandoffHeader(store, { sessionKey = "main", targetProvider }) {
   const session = getSessionBaton(store, sessionKey);
   const lastSeen = session.lastSeenTurnByProvider[targetProvider] || 0;
-  const missedTurns = session.turns
-    .filter((t) => t.turnId > lastSeen && t.provider !== targetProvider)
-    .slice(-MAX_HANDOFF_TURNS);
+  const allMissedInBuffer = session.turns
+    .filter((t) => t.turnId > lastSeen && t.provider !== targetProvider);
+  const missedTurns = allMissedInBuffer.slice(-MAX_HANDOFF_TURNS);
 
   const midTurn = session.pendingMidTurnHandoff;
   const hasMidTurn = Boolean(midTurn && midTurn.failedProvider !== targetProvider);
@@ -199,13 +199,40 @@ export function buildSessionHandoffHeader(store, { sessionKey = "main", targetPr
     return null;
   }
 
+  const shownCount = missedTurns.length;
+  const bufferedMissedCount = allMissedInBuffer.length;
+  const omittedFromBuffer = bufferedMissedCount - shownCount;
+
+  // Evicted turns: how many turns older than the buffer were also missed by targetProvider.
+  // Only computable when turnCounter is a positive integer (new stores); legacy stores lack it.
+  const knownCounter = Number.isInteger(session.turnCounter) && session.turnCounter > 0;
+  const firstBufferedId = session.turns.length > 0 ? session.turns[0].turnId : null;
+  const evictedMissedCount =
+    knownCounter && firstBufferedId != null
+      ? Math.max(0, firstBufferedId - 1 - lastSeen)
+      : null;
+
   const lines = [
     `[CLAWSUB SHARED SESSION BATON — HANDOFF TO ${targetProvider.toUpperCase()}]`,
     "You are continuing an active session across multiple subscription CLI models.",
     "Maintain seamless continuity with the prior turns and decisions below — do not restart or re-ask answered questions.",
   ];
 
-  if (missedTurns.length > 0) {
+  if (shownCount > 0 && omittedFromBuffer > 0) {
+    const isLegacy = !knownCounter;
+    const totalEvicted = evictedMissedCount ?? 0;
+    const totalOmitted = omittedFromBuffer + totalEvicted;
+    if (isLegacy) {
+      lines.push(`[Coverage: showing last ${shownCount} of ~${bufferedMissedCount}+ missed turns — ${omittedFromBuffer} omitted; prior eviction history unknown]`);
+    } else if (evictedMissedCount > 0) {
+      const totalMissed = bufferedMissedCount + evictedMissedCount;
+      lines.push(`[Coverage: showing last ${shownCount} of ${totalMissed} missed turns — ${totalOmitted} omitted (${evictedMissedCount} evicted from buffer)]`);
+    } else {
+      lines.push(`[Coverage: showing last ${shownCount} of ${bufferedMissedCount} missed turns — ${omittedFromBuffer} omitted]`);
+    }
+  }
+
+  if (shownCount > 0) {
     lines.push("", "--- Prior Turns Completed on Other Models ---");
     for (const t of missedTurns) {
       lines.push(`[Turn #${t.turnId} via ${t.provider}]`);
