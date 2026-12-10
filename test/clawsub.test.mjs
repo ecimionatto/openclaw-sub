@@ -1045,6 +1045,7 @@ test("installSystemdService dry-run returns drop-in content and instructions wit
     dryRun: true,
     homeDir: tmpDir,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? undefined : process.env[k]),
   });
   assert.equal(result.ok, true);
   assert.equal(result.dryRun, true);
@@ -1145,6 +1146,7 @@ test("installSystemdService --migrate disables and stops legacy openclaw-sub.ser
     homeDir: tmpDir,
     runner: fakeRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? undefined : process.env[k]),
   });
 
   assert.equal(result.ok, true);
@@ -1209,6 +1211,7 @@ test("installSystemdService with enable=true and migrate=true stops legacy befor
     homeDir: tmpDir,
     runner: fakeRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? undefined : process.env[k]),
   });
 
   const disableIdx = callOrder.indexOf("systemctl --user disable openclaw-sub");
@@ -1255,7 +1258,7 @@ test("install-systemd --dry-run --migrate prints legacy service path and disable
   const result = spawnSync(
     process.execPath,
     [binPath, "install-systemd", "--dry-run", "--migrate"],
-    { env: { ...process.env, HOME: tmpDir }, encoding: "utf8" }
+    { env: { ...process.env, HOME: tmpDir, XDG_CONFIG_HOME: "" }, encoding: "utf8" }
   );
   assert.ok(result.stdout.includes("openclaw-sub.service"), "must mention legacy service path");
   assert.ok(result.stdout.includes("disable openclaw-sub"), "must show disable command");
