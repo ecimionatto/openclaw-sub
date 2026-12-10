@@ -40,7 +40,7 @@ import {
   compactBatonSession,
 } from "../src/baton.mjs";
 import { inspectOpenClawJson } from "../src/openclaw-config.mjs";
-import { generateSystemdService, installSystemdService, resolvePATHDirs } from "../src/ubuntu-systemd.mjs";
+import { generateSystemdService, installSystemdService, resolvePATHDirs, resolveConfigRoot } from "../src/ubuntu-systemd.mjs";
 import pluginEntry, { buildAgyCliBackend, parseAgyJsonlEvent, parseGeminiJsonlEvent, parseJSONL, resolveAgyCommand } from "../src/plugin.mjs";
 
 test("isQuotaError detects Claude 5-hour/weekly limits, Codex 429s, and Gemini ResourceExhausted", () => {
@@ -844,6 +844,240 @@ test("generateSystemdService detects legacy openclaw-sub.service", () => {
   assert.match(result.legacyServicePath, /openclaw-sub\.service$/);
 });
 
+test("resolveConfigRoot returns xdgConfigHome when absolute", () => {
+  assert.equal(resolveConfigRoot("/home/user", "/custom/xdg/config"), "/custom/xdg/config");
+});
+
+test("resolveConfigRoot falls back to ~/.config when xdgConfigHome is empty", () => {
+  assert.equal(resolveConfigRoot("/home/user", ""), "/home/user/.config");
+});
+
+test("resolveConfigRoot falls back to ~/.config when xdgConfigHome is undefined", () => {
+  assert.equal(resolveConfigRoot("/home/user", undefined), "/home/user/.config");
+});
+
+test("resolveConfigRoot falls back to ~/.config when xdgConfigHome is relative", () => {
+  assert.equal(resolveConfigRoot("/home/user", "relative/path"), "/home/user/.config");
+});
+
+test("generateSystemdService uses xdgConfigHome for all paths when set", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-cfg-"));
+  const xdgDir = path.join(tmpDir, "custom-config");
+  const result = generateSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    homeDir: tmpDir,
+    xdgConfigHome: xdgDir,
+    checkGateway: false,
+  });
+  assert.ok(result.suggestedPath.startsWith(xdgDir), "suggestedPath must be under xdgConfigHome");
+  assert.ok(result.gatewayServicePath.startsWith(xdgDir), "gatewayServicePath must be under xdgConfigHome");
+  assert.ok(result.legacyServicePath.startsWith(xdgDir), "legacyServicePath must be under xdgConfigHome");
+});
+
+test("generateSystemdService falls back to ~/.config when xdgConfigHome is relative", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-rel-"));
+  const result = generateSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    homeDir: tmpDir,
+    xdgConfigHome: "relative/path",
+    checkGateway: false,
+  });
+  assert.ok(result.suggestedPath.startsWith(path.join(tmpDir, ".config")), "must fall back to ~/.config for relative xdgConfigHome");
+});
+
+test("installSystemdService reads XDG_CONFIG_HOME via envGetter for path resolution", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-install-"));
+  const xdgDir = path.join(tmpDir, "xdg-config");
+  const getEnv = (k) => {
+    if (k === "XDG_CONFIG_HOME") return xdgDir;
+    if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+    return undefined;
+  };
+  const fakeRunner = (cmd) => {
+    if (/loginctl/.test(cmd)) return "Linger=yes";
+    throw new Error("not found");
+  };
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: getEnv,
+    runner: fakeRunner,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.servicePath.startsWith(xdgDir), "servicePath must be under XDG_CONFIG_HOME");
+  assert.equal(fs.existsSync(result.servicePath), false, "dry-run must not write the file");
+});
+
+test("installSystemdService with XDG_CONFIG_HOME writes to XDG dir when not dry-run", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-write-"));
+  const xdgDir = path.join(tmpDir, "xdg-config");
+  const getEnv = (k) => {
+    if (k === "XDG_CONFIG_HOME") return xdgDir;
+    if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+    return undefined;
+  };
+  const fakeRunner = (cmd) => {
+    if (/loginctl/.test(cmd)) return "Linger=yes";
+    throw new Error("not found");
+  };
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: false,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: getEnv,
+    runner: fakeRunner,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.servicePath.startsWith(xdgDir), "servicePath must be under XDG_CONFIG_HOME");
+  assert.equal(fs.existsSync(result.servicePath), true, "file must be written under XDG_CONFIG_HOME");
+});
+
+test("installSystemdService with legacy service detects it under XDG_CONFIG_HOME", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-legacy-"));
+  const xdgDir = path.join(tmpDir, "xdg-config");
+  const legacyDir = path.join(xdgDir, "systemd", "user");
+  fs.mkdirSync(legacyDir, { recursive: true });
+  fs.writeFileSync(path.join(legacyDir, "openclaw-sub.service"), "[Unit]\nDescription=old\n");
+  const getEnv = (k) => {
+    if (k === "XDG_CONFIG_HOME") return xdgDir;
+    if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+    return undefined;
+  };
+  const fakeRunner = (cmd) => {
+    if (/loginctl/.test(cmd)) return "Linger=yes";
+    throw new Error("not found");
+  };
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: getEnv,
+    runner: fakeRunner,
+  });
+  assert.equal(result.legacyServiceExists, true, "must detect legacy service under XDG_CONFIG_HOME");
+  assert.ok(result.legacyServicePath.startsWith(xdgDir));
+});
+
+test("generateSystemdService checkGateway:true finds gateway under XDG_CONFIG_HOME", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-gw-found-"));
+  const xdgDir = path.join(tmpDir, "custom-config");
+  const gatewayDir = path.join(xdgDir, "systemd", "user");
+  fs.mkdirSync(gatewayDir, { recursive: true });
+  fs.writeFileSync(path.join(gatewayDir, "openclaw-gateway.service"), "[Unit]\nDescription=gateway\n");
+  const result = generateSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    homeDir: tmpDir,
+    xdgConfigHome: xdgDir,
+    checkGateway: true,
+  });
+  assert.equal(result.gatewayServiceMissing, false, "gateway found under XDG_CONFIG_HOME must not be missing");
+});
+
+test("generateSystemdService checkGateway:true reports missing when gateway only under HOME/.config", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-gw-miss-"));
+  const xdgDir = path.join(tmpDir, "custom-config");
+  const homeConfigDir = path.join(tmpDir, ".config", "systemd", "user");
+  fs.mkdirSync(homeConfigDir, { recursive: true });
+  fs.writeFileSync(path.join(homeConfigDir, "openclaw-gateway.service"), "[Unit]\nDescription=gateway\n");
+  const result = generateSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    homeDir: tmpDir,
+    xdgConfigHome: xdgDir,
+    checkGateway: true,
+  });
+  assert.equal(result.gatewayServiceMissing, true, "gateway under HOME/.config must be missing when XDG_CONFIG_HOME overrides the search path");
+});
+
+test("installSystemdService falls back to HOME/.config when XDG_CONFIG_HOME is empty", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-empty-"));
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? "" : undefined),
+  });
+  assert.ok(result.servicePath.startsWith(path.join(tmpDir, ".config")), "must fall back to HOME/.config when XDG_CONFIG_HOME is empty");
+});
+
+test("installSystemdService falls back to HOME/.config when XDG_CONFIG_HOME is relative", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-rel2-"));
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? "relative/path" : undefined),
+  });
+  assert.ok(result.servicePath.startsWith(path.join(tmpDir, ".config")), "must fall back to HOME/.config when XDG_CONFIG_HOME is relative");
+});
+
+test("installSystemdService migrate and enable run under XDG_CONFIG_HOME", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-migrate-en-"));
+  const xdgDir = path.join(tmpDir, "xdg-config");
+  const legacyDir = path.join(xdgDir, "systemd", "user");
+  fs.mkdirSync(legacyDir, { recursive: true });
+  fs.writeFileSync(path.join(legacyDir, "openclaw-sub.service"), "[Unit]\nDescription=legacy\n");
+  const called = [];
+  const fakeRunner = (cmd) => { called.push(cmd); };
+  const getEnv = (k) => {
+    if (k === "XDG_CONFIG_HOME") return xdgDir;
+    if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+    return undefined;
+  };
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: false,
+    migrate: true,
+    enable: true,
+    homeDir: tmpDir,
+    runner: fakeRunner,
+    checkGateway: false,
+    envGetter: getEnv,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.servicePath.startsWith(xdgDir), "servicePath must be under XDG_CONFIG_HOME");
+  assert.ok(called.includes("systemctl --user disable openclaw-sub"), "must disable legacy service");
+  assert.ok(called.includes("systemctl --user stop openclaw-sub"), "must stop legacy service");
+  assert.ok(called.includes("systemctl --user daemon-reload"), "must call daemon-reload");
+  assert.ok(called.includes("systemctl --user restart openclaw-gateway"), "must call restart");
+  assert.equal(result.migrateResult.disabled, true);
+  assert.equal(result.migrateResult.stopped, true);
+  assert.equal(result.enableResult.reloaded, true);
+  assert.equal(result.enableResult.restarted, true);
+});
+
+test("installSystemdService does not write to HOME/.config when XDG_CONFIG_HOME is set", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-noleak-"));
+  const xdgDir = path.join(tmpDir, "xdg-config");
+  const getEnv = (k) => {
+    if (k === "XDG_CONFIG_HOME") return xdgDir;
+    if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+    return undefined;
+  };
+  const fakeRunner = (cmd) => {
+    if (/loginctl/.test(cmd)) return "Linger=yes";
+    throw new Error("not found");
+  };
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: false,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: getEnv,
+    runner: fakeRunner,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.servicePath.startsWith(xdgDir), "must write under XDG_CONFIG_HOME");
+  assert.equal(fs.existsSync(result.servicePath), true, "file must exist under XDG_CONFIG_HOME");
+  const homeConfigDropIn = path.join(tmpDir, ".config", "systemd", "user", "openclaw-gateway.service.d", "clawsub.conf");
+  assert.equal(fs.existsSync(homeConfigDropIn), false, "must NOT write to HOME/.config when XDG_CONFIG_HOME is set");
+});
+
 test("install-systemd --enable exits 1 when systemctl fails", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-exit1-"));
   const fakeSystemctl = path.join(tmpDir, "systemctl");
@@ -856,7 +1090,7 @@ test("install-systemd --enable exits 1 when systemctl fails", () => {
   const result = spawnSync(
     process.execPath,
     [binPath, "install-systemd", "--enable", `--workspace=${tmpDir}`],
-    { env: { ...process.env, HOME: tmpDir, PATH: `${tmpDir}:${process.env.PATH}` }, encoding: "utf8" }
+    { env: { ...process.env, HOME: tmpDir, XDG_CONFIG_HOME: path.join(tmpDir, ".config"), PATH: `${tmpDir}:${process.env.PATH}` }, encoding: "utf8" }
   );
 
   assert.equal(result.status, 1, "exit code must be 1 when daemon-reload or restart fails");
@@ -874,6 +1108,7 @@ test("installSystemdService with enable=true calls daemon-reload and restart ope
     homeDir: tmpDir,
     runner: fakeRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? path.join(tmpDir, ".config") : undefined),
   });
 
   assert.equal(result.ok, true);
@@ -891,6 +1126,7 @@ test("installSystemdService with enable=true calls daemon-reload and restart ope
     homeDir: tmpDir,
     runner: fakeRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? path.join(tmpDir, ".config") : undefined),
   });
   assert.equal(dryResult.dryRun, true);
   assert.ok(!called.includes("systemctl --user daemon-reload"), "dry-run must not call daemon-reload");
@@ -910,6 +1146,7 @@ test("installSystemdService with enable=true reports runner failures in enableRe
     homeDir: tmpDir,
     runner: failRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? path.join(tmpDir, ".config") : undefined),
   });
 
   assert.equal(result.ok, true, "file was written, so ok should be true");
@@ -927,6 +1164,7 @@ test("installSystemdService dry-run returns drop-in content and instructions wit
     dryRun: true,
     homeDir: tmpDir,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? undefined : process.env[k]),
   });
   assert.equal(result.ok, true);
   assert.equal(result.dryRun, true);
@@ -945,6 +1183,7 @@ test("installSystemdService writes drop-in to openclaw-gateway.service.d/clawsub
     dryRun: false,
     homeDir: tmpDir,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? path.join(tmpDir, ".config") : undefined),
   });
   assert.equal(result.ok, true);
   assert.equal(result.dryRun, false);
@@ -1027,6 +1266,7 @@ test("installSystemdService --migrate disables and stops legacy openclaw-sub.ser
     homeDir: tmpDir,
     runner: fakeRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? undefined : process.env[k]),
   });
 
   assert.equal(result.ok, true);
@@ -1091,6 +1331,7 @@ test("installSystemdService with enable=true and migrate=true stops legacy befor
     homeDir: tmpDir,
     runner: fakeRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? undefined : process.env[k]),
   });
 
   const disableIdx = callOrder.indexOf("systemctl --user disable openclaw-sub");
@@ -1121,7 +1362,7 @@ test("install-systemd --migrate exits 1 when disable/stop fails", () => {
   const result = spawnSync(
     process.execPath,
     [binPath, "install-systemd", "--migrate"],
-    { env: { ...process.env, HOME: tmpDir, PATH: `${tmpDir}:${process.env.PATH}` }, encoding: "utf8" }
+    { env: { ...process.env, HOME: tmpDir, XDG_CONFIG_HOME: path.join(tmpDir, ".config"), PATH: `${tmpDir}:${process.env.PATH}` }, encoding: "utf8" }
   );
   assert.equal(result.status, 1, "exit code must be 1 when disable or stop fails");
 });
@@ -1137,7 +1378,7 @@ test("install-systemd --dry-run --migrate prints legacy service path and disable
   const result = spawnSync(
     process.execPath,
     [binPath, "install-systemd", "--dry-run", "--migrate"],
-    { env: { ...process.env, HOME: tmpDir }, encoding: "utf8" }
+    { env: { ...process.env, HOME: tmpDir, XDG_CONFIG_HOME: "" }, encoding: "utf8" }
   );
   assert.ok(result.stdout.includes("openclaw-sub.service"), "must mention legacy service path");
   assert.ok(result.stdout.includes("disable openclaw-sub"), "must show disable command");
