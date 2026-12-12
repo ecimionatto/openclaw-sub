@@ -342,7 +342,7 @@ export function normalizeQuotaTelemetry(raw, now = new Date()) {
     now.getTime() - checkedAtMs > QUOTA_STALE_MS;
   const stale = freshnessBad;
   const rawRatio = hasData ? (allowanceUsed / allowanceTotal) * 100 : null;
-  const ratio = rawRatio !== null && !Number.isFinite(rawRatio) ? Number.MAX_SAFE_INTEGER : rawRatio;
+  const ratio = rawRatio !== null && !Number.isFinite(rawRatio) ? Number.MAX_VALUE : rawRatio;
   const pct = ratio !== null ? Math.round(ratio) : null;
   return {
     providerId: providerId ?? null,
@@ -426,15 +426,13 @@ export function assessQuotaHealth(telemetryList, config = {}, readinessMap = nul
     }
   }
 
-  // Degraded redundancy: fewer than 2 independent pools have fresh, known, healthy quota data
-  const hasReadiness = readinessMap != null && Object.keys(readinessMap).length > 0;
+  // Degraded redundancy: fewer than 2 independent pools have verified readiness or fresh healthy quota
+  const hasReadiness = readinessMap != null;
   let knownHealthyPools;
   if (hasReadiness) {
     knownHealthyPools = pools.filter((p) => {
-      const hasReadyEntry = p.entries.some((e) => readinessMap[e.providerId] === true);
-      if (!hasReadyEntry) return false;
-      if (p.stale) return false;
-      return p.unknown || (p.ratio !== null && p.ratio < warningPct);
+      if (p.accountId == null && p.source == null) return false;
+      return p.entries.some((e) => readinessMap[e.providerId] === true);
     });
   } else {
     knownHealthyPools = pools.filter((p) =>

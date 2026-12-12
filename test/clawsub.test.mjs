@@ -3403,3 +3403,103 @@ test("assessQuotaHealth: recovery when only readiness changes (not quota data)",
   const recovered = assessQuotaHealth([t1, t2], {}, { claude: true, codex: true });
   assert.equal(recovered.level, "ok");
 });
+
+// ── CS-53: overflow vs finite 1e17-scale ratio and threshold above MAX_SAFE_INTEGER ─
+
+test("assessQuotaHealth: overflow pool sorts above finite 1e17-scale ratio and triggers alert with threshold above MAX_SAFE_INTEGER", () => {
+  const now = new Date();
+  const overflow = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: Number.MAX_VALUE, allowanceTotal: Number.MIN_VALUE, checkedAt: now.toISOString() }, now);
+  const bigFinite = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 1e17, allowanceTotal: 100, checkedAt: now.toISOString() }, now);
+  assert.ok(Number.isFinite(bigFinite.ratio), "bigFinite ratio must be finite");
+  const result = assessQuotaHealth([overflow, bigFinite], { criticalPct: 1e16 });
+  assert.equal(result.level, "critical");
+  const serialized = JSON.parse(JSON.stringify(result));
+  const ovPool = serialized.pools.find((p) => p.source === "src-a");
+  const bigPool = serialized.pools.find((p) => p.source === "src-b");
+  assert.ok(ovPool.ratio > bigPool.ratio, "overflow ratio must exceed finite 1e17-scale ratio");
+  assert.ok(serialized.reason.includes("%"), "reason must include %");
+});
+
+// ── CS-53: readiness evidence independent of quota freshness (issue #411) ────────
+
+test("assessQuotaHealth: empty readiness map treats as zero verified routes — defers background", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2], {}, {});
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /0 verified independent routes remain/);
+  assert.equal(result.shouldDeferBackground, true);
+});
+
+test("assessQuotaHealth: zero verified routes with unavailable quota percentages", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", checkedAt: now.toISOString() }, now);
+  assert.equal(t1.unknown, true);
+  assert.equal(t2.unknown, true);
+  const result = assessQuotaHealth([t1, t2], {}, { claude: false, codex: false });
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /0 verified independent routes remain/);
+});
+
+test("assessQuotaHealth: one verified route with unavailable quota percentage", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", checkedAt: now.toISOString() }, now);
+  assert.equal(t1.unknown, true);
+  const result = assessQuotaHealth([t1, t2], {}, { claude: true, codex: false });
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /1 verified independent route remains/);
+});
+
+test("assessQuotaHealth: recovery when only readiness changes — unavailable quota percentages", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", checkedAt: now.toISOString() }, now);
+  assert.equal(t1.unknown, true);
+  const degraded = assessQuotaHealth([t1, t2], {}, { claude: false, codex: false });
+  assert.equal(degraded.level, "warning");
+  const recovered = assessQuotaHealth([t1, t2], {}, { claude: true, codex: true });
+  assert.equal(recovered.level, "ok");
+});
+
+// ── CS-53: noidentity pool excluded in readiness branch (issue #356) ──────────────
+
+test("assessQuotaHealth: noidentity pool does not count as verified even when marked ready", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2], {}, { claude: true, codex: true });
+  assert.equal(result.pools.length, 1);
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /degraded redundancy/);
+});
+
+test("assessQuotaHealth: distinct sources without accountId form independent pools with exact membership", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.pools.length, 2);
+  const sources = result.pools.map((p) => p.source).sort();
+  assert.deepEqual(sources, ["src-a", "src-b"]);
+  assert.ok(result.pools.every((p) => p.entries.length === 1), "each pool holds exactly its own entry");
+  assert.equal(result.level, "ok");
+});
+
+test("assessQuotaHealth: same source different accountId — exact pool membership per account", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude:sonnet", source: "anthropic", accountId: "acct-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "claude:opus", source: "anthropic", accountId: "acct-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.pools.length, 2);
+  const poolA = result.pools.find((p) => p.accountId === "acct-a");
+  const poolB = result.pools.find((p) => p.accountId === "acct-b");
+  assert.ok(poolA, "pool for acct-a must exist");
+  assert.ok(poolB, "pool for acct-b must exist");
+  assert.equal(poolA.entries.length, 1);
+  assert.equal(poolB.entries.length, 1);
+  assert.equal(poolA.entries[0].providerId, "claude:sonnet");
+  assert.equal(poolB.entries[0].providerId, "claude:opus");
+});
