@@ -1313,3 +1313,145 @@ test("CLI eval: two candidates on same provider each receive their model suffix"
   assert.ok(invocations.includes("sonnet"), `runner must pass 'sonnet' to claude binary, got: ${invocations}`);
   assert.ok(invocations.includes("opus"), `runner must pass 'opus' to claude binary, got: ${invocations}`);
 });
+
+test("validateModels: agy-cli prefix accepted (normalizes to agy)", () => {
+  assert.doesNotThrow(
+    () => validateModels([{ id: "agy-cli/gemini-4-argon-medium", provider: "agy" }]),
+    "agy-cli prefix must be accepted as a recognized OpenClaw provider variant"
+  );
+});
+
+test("validateModels: gemini-cli prefix accepted (normalizes to agy)", () => {
+  assert.doesNotThrow(
+    () => validateModels([{ id: "gemini-cli/gemini-2.0-flash", provider: "agy" }]),
+    "gemini-cli prefix must be accepted as a recognized OpenClaw provider variant"
+  );
+});
+
+test("validateModels: uppercase prefix rejected (case-sensitive)", () => {
+  assert.throws(
+    () => validateModels([{ id: "Claude/sonnet", provider: "claude" }]),
+    /unrecognized provider prefix/,
+    "uppercase 'Claude' prefix must be rejected (OpenClaw prefixes are lowercase)"
+  );
+});
+
+test("validateModels: claude// malformed suffix rejected", () => {
+  assert.throws(
+    () => validateModels([{ id: "claude//sonnet", provider: "claude" }]),
+    /empty.*segment|segment.*empty/i,
+    "id with empty segment in suffix must be rejected"
+  );
+});
+
+test("validateModels: provider field disagreeing with id prefix rejected", () => {
+  assert.throws(
+    () => validateModels([{ id: "claude/sonnet", provider: "agy" }]),
+    /disagrees/,
+    "provider field 'agy' must not be accepted for id prefix 'claude'"
+  );
+});
+
+test("scoreModels: ENOENT spawn error gives distinct reason (spawn_enoent)", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "hello", rubric: ["hi"] }];
+  const runner = () => ({ output: "", error: "spawn failed: ENOENT", exitCode: 127, timedOut: false, latencyMs: 10 });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, false);
+  assert.ok(scored[0].hardGateReason?.includes("spawn_enoent"), `expected spawn_enoent in reason, got: ${scored[0].hardGateReason}`);
+});
+
+test("scoreModels: ENOBUFS spawn error gives distinct reason (spawn_enobufs)", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "hello", rubric: ["hi"] }];
+  const runner = () => ({ output: "", error: "spawn failed: ENOBUFS", exitCode: 127, timedOut: false, latencyMs: 10 });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, false);
+  assert.ok(scored[0].hardGateReason?.includes("spawn_enobufs"), `expected spawn_enobufs in reason, got: ${scored[0].hardGateReason}`);
+});
+
+test("scoreModels: signal kill gives distinct sanitized reason", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "hello", rubric: ["hi"] }];
+  const runner = () => ({ output: "", error: "signal: SIGKILL", exitCode: -1, timedOut: false, latencyMs: 100 });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, false);
+  assert.ok(scored[0].hardGateReason?.includes("signal_sigkill"), `expected signal_sigkill in reason, got: ${scored[0].hardGateReason}`);
+});
+
+test("scoreModels: nested error record {\"error\":{\"code\":\"model_not_found\"}} hard-gates model", () => {
+  const models = [{ id: "agy/gemini-2.0-flash", provider: "agy" }];
+  const cases = [{ id: "c1", prompt: "hello", rubric: ["hi"] }];
+  const runner = () => ({
+    output: '{"error":{"code":"model_not_found","message":"The model does not exist"}}',
+    error: "",
+    exitCode: 0,
+    timedOut: false,
+    latencyMs: 50,
+  });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, false, "nested error record must hard-gate model");
+  assert.ok(scored[0].hardGateReason?.includes("model_not_found"), `expected model_not_found in reason, got: ${scored[0].hardGateReason}`);
+});
+
+test("scoreModels: {\"status\":\"unauthorized\"} as valid stdout answer not hard-gated", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "classify this", rubric: ["unauthorized"], assertion: "contains" }];
+  const runner = () => ({
+    output: '{"status":"unauthorized"}',
+    error: "",
+    exitCode: 0,
+    timedOut: false,
+    latencyMs: 50,
+  });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, true, 'valid JSON answer {"status":"unauthorized"} must not be hard-gated as a provider failure');
+  assert.equal(scored[0].rubricPassRate, 1, 'answer must pass rubric');
+});
+
+test("scoreModels: benign stderr containing 'unauthorized' on successful exit not hard-gated", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "retry advice", rubric: ["retry"], assertion: "contains" }];
+  const runner = () => ({
+    output: "Please retry the operation.",
+    error: "Debug: unauthorized request was retried with backup credentials successfully",
+    exitCode: 0,
+    timedOut: false,
+    latencyMs: 100,
+  });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, true, "benign stderr with 'unauthorized' as diagnostic must not hard-gate on successful exit");
+  assert.equal(scored[0].rubricPassRate, 1);
+});
+
+test("recommendChain: zero-cost model ranks below paid at both sides of $0.05 crossover", () => {
+  const scoredBelow = [
+    { id: "ollama/llama3", provider: "ollama", available: true, rubricPassRate: 1.0, latencyMs: 50, estimatedCostUsd: 0, score: computeScore(1.0, 0, 50) },
+    { id: "claude/sonnet", provider: "claude", available: true, rubricPassRate: 1.0, latencyMs: 50, estimatedCostUsd: 0.049, score: computeScore(1.0, 0.049, 50) },
+  ];
+  const recBelow = recommendChain(scoredBelow);
+  assert.equal(recBelow.primary?.id, "claude/sonnet", "paid model at $0.049 must rank above zero-cost at equal quality");
+
+  const scoredAbove = [
+    { id: "ollama/llama3", provider: "ollama", available: true, rubricPassRate: 1.0, latencyMs: 50, estimatedCostUsd: 0, score: computeScore(1.0, 0, 50) },
+    { id: "claude/sonnet", provider: "claude", available: true, rubricPassRate: 1.0, latencyMs: 50, estimatedCostUsd: 0.052, score: computeScore(1.0, 0.052, 50) },
+  ];
+  const recAbove = recommendChain(scoredAbove);
+  assert.equal(recAbove.primary?.id, "claude/sonnet", "paid model at $0.052 must rank above zero-cost at equal quality (no crossover above $0.05)");
+});
+
+test("recommendChain: unknown-cost model ranks below paid at both sides of $1e9 crossover", () => {
+  const scoredBelow = [
+    { id: "ollama/llama3", provider: "ollama", available: true, rubricPassRate: 1.0, latencyMs: 50, estimatedCostUsd: null, score: computeScore(1.0, null, 50) },
+    { id: "claude/sonnet", provider: "claude", available: true, rubricPassRate: 1.0, latencyMs: 50, estimatedCostUsd: 1.0, score: computeScore(1.0, 1.0, 50) },
+  ];
+  const recBelow = recommendChain(scoredBelow);
+  assert.equal(recBelow.primary?.id, "claude/sonnet", "paid model at $1.00 must rank above unknown-cost at equal quality");
+
+  const scoredAbove = [
+    { id: "ollama/llama3", provider: "ollama", available: true, rubricPassRate: 1.0, latencyMs: 50, estimatedCostUsd: null, score: computeScore(1.0, null, 50) },
+    { id: "claude/sonnet", provider: "claude", available: true, rubricPassRate: 1.0, latencyMs: 50, estimatedCostUsd: 1e9 + 1, score: computeScore(1.0, 1e9 + 1, 50) },
+  ];
+  const recAbove = recommendChain(scoredAbove);
+  assert.equal(recAbove.primary?.id, "claude/sonnet", "paid model at $1e9+1 must rank above unknown-cost (no crossover at high costs)");
+});

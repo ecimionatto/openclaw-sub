@@ -16,13 +16,12 @@ const HARD_GATE_PATTERNS = [
   /timed?\s*out/i,
 ];
 
-// Subset used to gate stderr on successful exits — excludes "timed out" which is benign in diagnostics
+// Subset used to gate stderr on successful exits — excludes "timed out" and bare "unauthorized" which are benign in diagnostics
 const HARD_GATE_STDERR_ON_SUCCESS = [
   /model[_\s-]?not[_\s-]?found/i,
   /auth[_\s-]?expired/i,
   /authentication[_\s-]?required/i,
   /invalid[_\s-]?api[_\s-]?key/i,
-  /unauthorized/i,
 ];
 
 // Baselines for cost-normalized scoring
@@ -39,8 +38,8 @@ export const QUOTA_POOL = {
   ollama: "local",
 };
 
-// Exact raw prefixes accepted in model IDs — must match one of these literally (not partial aliases)
-const VALID_RAW_PREFIXES = new Set(["claude", "codex", "openai", "agy", "gemini", "ollama"]);
+// Exact raw prefixes accepted in model IDs — must match one of these literally (case-sensitive, exact)
+const VALID_RAW_PREFIXES = new Set(["claude", "codex", "openai", "agy", "agy-cli", "gemini", "gemini-cli", "ollama"]);
 
 // Normalize a raw provider prefix (e.g. "agy-cli", "gemini-cli") to a known QUOTA_POOL key
 export function normalizeProvider(prefix) {
@@ -75,13 +74,15 @@ export function validateModels(models) {
   for (const m of models) {
     if (!m.id || typeof m.id !== "string") throw new Error("each model entry must have a string id");
     if (!m.id.includes("/")) throw new Error(`model ${m.id}: id must be in provider/model format (e.g. claude/sonnet), not a bare id`);
-    const rawPrefix = m.id.split("/")[0].toLowerCase();
-    const modelSuffix = m.id.split("/").slice(1).join("/");
-    if (!modelSuffix) throw new Error(`model ${m.id}: model suffix after '/' cannot be empty`);
+    const rawPrefix = m.id.split("/")[0]; // exact case — no toLowerCase
+    const suffixParts = m.id.split("/").slice(1);
+    if (suffixParts.length === 0 || suffixParts.some((s) => s === "")) throw new Error(`model ${m.id}: model suffix after '/' cannot be empty or contain empty segments`);
     if (!VALID_RAW_PREFIXES.has(rawPrefix)) throw new Error(`model ${m.id}: unrecognized provider prefix "${rawPrefix}" — use one of: ${[...VALID_RAW_PREFIXES].join(", ")}`);
     if (!m.provider || typeof m.provider !== "string") throw new Error(`model ${m.id}: missing provider`);
     const normalizedProv = normalizeProvider(m.provider);
     if (!(normalizedProv in QUOTA_POOL)) throw new Error(`model ${m.id}: unrecognized provider "${m.provider}"`);
+    const normalizedPrefix = normalizeProvider(rawPrefix);
+    if (normalizedProv !== normalizedPrefix) throw new Error(`model ${m.id}: provider field "${m.provider}" disagrees with id prefix "${rawPrefix}"`);
   }
 }
 
@@ -136,10 +137,20 @@ function isStructuredProviderFailure(text) {
   try {
     const parsed = JSON.parse(t);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-    for (const field of ["error", "failure", "message", "code", "status"]) {
-      const val = parsed[field];
-      if (val && typeof val === "string" && HARD_GATE_PATTERNS.some((re) => re.test(val))) return true;
+    // Check "error" field: string or nested object with code/message
+    if (Object.hasOwn(parsed, "error")) {
+      const e = parsed.error;
+      if (typeof e === "string" && HARD_GATE_PATTERNS.some((re) => re.test(e))) return true;
+      if (e && typeof e === "object" && !Array.isArray(e)) {
+        const code = typeof e.code === "string" ? e.code : "";
+        const msg = typeof e.message === "string" ? e.message : "";
+        if (HARD_GATE_PATTERNS.some((re) => re.test(code) || re.test(msg))) return true;
+      }
     }
+    const failure = parsed.failure;
+    if (typeof failure === "string" && HARD_GATE_PATTERNS.some((re) => re.test(failure))) return true;
+    const code = parsed.code;
+    if (typeof code === "string" && HARD_GATE_PATTERNS.some((re) => re.test(code))) return true;
     return false;
   } catch {
     return false;
@@ -152,6 +163,10 @@ function classifyFailure(text) {
   if (/model[_\s-]?not[_\s-]?found/i.test(t)) return "model_not_found";
   if (/auth[_\s-]?expired|authentication[_\s-]?required|invalid[_\s-]?api[_\s-]?key|unauthorized/i.test(t)) return "auth_failed";
   if (/timed?\s*out/i.test(t)) return "timeout";
+  const spawnMatch = t.match(/^spawn failed: ([A-Z0-9]+)/);
+  if (spawnMatch) return `spawn_${spawnMatch[1].toLowerCase()}`;
+  const signalMatch = t.match(/^signal: ([A-Z0-9]+)/i);
+  if (signalMatch) return `signal_${signalMatch[1].toLowerCase()}`;
   return "provider_error";
 }
 
@@ -203,7 +218,7 @@ export function scoreModels(models, cases, { runner } = {}) {
         break;
       }
       // On successful exits, check stderr for definitive auth/model errors but not "timed out" (benign diagnostic)
-      if (HARD_GATE_STDERR_ON_SUCCESS.some((re) => re.test(String(error || "")))) {
+      if (HARD_GATE_STDERR_ON_SUCCESS.some((re) => re.test(String(error || ""))) || isStructuredProviderFailure(error)) {
         available = false;
         hardGateReason = classifyFailure(error);
         break;
@@ -242,6 +257,12 @@ export function scoreModels(models, cases, { runner } = {}) {
   });
 }
 
+function costTierOrder(estimatedCostUsd) {
+  if (estimatedCostUsd !== null && estimatedCostUsd > 0) return 0;
+  if (estimatedCostUsd === 0) return 1;
+  return 2;
+}
+
 export function recommendChain(scored) {
   const available = scored.filter((m) => m.available);
   if (available.length === 0) return { primary: null, fallbacks: [], qualityFloorMet: false };
@@ -250,6 +271,8 @@ export function recommendChain(scored) {
   const pool = qualityFloorMet ? eligible : available;
 
   const ranked = [...pool].sort((a, b) => {
+    const tierDiff = costTierOrder(a.estimatedCostUsd) - costTierOrder(b.estimatedCostUsd);
+    if (tierDiff !== 0) return tierDiff;
     if (b.score !== a.score) return b.score - a.score;
     // latency tiebreaker: lower is better (null sorts last)
     const la = a.latencyMs ?? Infinity;
