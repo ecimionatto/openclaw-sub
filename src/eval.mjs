@@ -16,7 +16,7 @@ const HARD_GATE_PATTERNS = [
   /timed?\s*out/i,
 ];
 
-// Same quota pool = same subscription, so we want cross-pool diversity in the fallback chain.
+// Same quota pool = same subscription; cross-pool diversity in fallback chain
 export const QUOTA_POOL = {
   claude: "anthropic",
   codex: "openai",
@@ -25,21 +25,63 @@ export const QUOTA_POOL = {
   ollama: "local",
 };
 
-export const DEFAULT_MODELS = [
-  { id: "claude", provider: "claude" },
-  { id: "codex", provider: "codex" },
-  { id: "agy", provider: "agy" },
-  { id: "ollama", provider: "ollama" },
-];
+// Normalize a raw provider prefix (e.g. "agy-cli", "gemini-cli") to a known QUOTA_POOL key
+export function normalizeProvider(prefix) {
+  if (!prefix) return prefix;
+  const p = String(prefix).toLowerCase();
+  if (p.startsWith("claude")) return "claude";
+  if (p.startsWith("codex") || p.startsWith("openai")) return "codex";
+  if (p.startsWith("agy") || p.startsWith("gemini")) return "agy";
+  if (p.startsWith("ollama")) return "ollama";
+  return p;
+}
 
 export function loadCases(casesFile) {
   return JSON.parse(fs.readFileSync(casesFile || DEFAULT_CASES_FILE, "utf8"));
 }
 
-export function checkRubric(response, rubric) {
-  if (!Array.isArray(rubric) || rubric.length === 0) return 1;
-  const lower = String(response).toLowerCase();
-  return rubric.filter((k) => lower.includes(String(k).toLowerCase())).length / rubric.length;
+export function validateCases(cases) {
+  if (!Array.isArray(cases) || cases.length === 0) {
+    throw new Error("eval suite must be a non-empty array of cases");
+  }
+  for (const c of cases) {
+    if (!c.id || typeof c.id !== "string") throw new Error("each case must have a string id");
+    if (!c.prompt || typeof c.prompt !== "string") throw new Error(`case ${c.id}: missing prompt`);
+    if (!Array.isArray(c.rubric) || c.rubric.length === 0) throw new Error(`case ${c.id}: rubric must be a non-empty array`);
+  }
+}
+
+export function validateModels(models) {
+  if (!Array.isArray(models) || models.length === 0) {
+    throw new Error("models must be a non-empty array");
+  }
+  for (const m of models) {
+    if (!m.id || typeof m.id !== "string") throw new Error("each model entry must have a string id");
+    if (!m.provider || typeof m.provider !== "string") throw new Error(`model ${m.id}: missing provider`);
+  }
+}
+
+// Deterministic per-case assertion: each case passes (true) or fails (false).
+// assertion "exact" — response must equal one rubric word (case-insensitive).
+// assertion "json"  — response must be valid JSON whose top-level keys include all rubric entries.
+// assertion "contains" (default) — all rubric terms must appear as substrings (AND, not OR).
+export function checkCase(response, { rubric, assertion = "contains" } = {}) {
+  if (!Array.isArray(rubric) || rubric.length === 0) return true;
+  const text = String(response).trim();
+  if (assertion === "exact") {
+    return rubric.some((k) => text.toLowerCase() === String(k).toLowerCase());
+  }
+  if (assertion === "json") {
+    try {
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+      return rubric.every((k) => String(k) in parsed);
+    } catch {
+      return false;
+    }
+  }
+  const lower = text.toLowerCase();
+  return rubric.every((k) => lower.includes(String(k).toLowerCase()));
 }
 
 export function isHardGated(text) {
@@ -48,18 +90,33 @@ export function isHardGated(text) {
 
 function estimateCostUsd(provider, promptChars, responseChars) {
   const pricing = PROVIDER_PRICING[provider];
-  if (!pricing) return null;
+  if (!pricing) return null; // unknown pricing — not the same as zero-cost
   const CHARS_PER_TOKEN = 4;
   const inp = promptChars / CHARS_PER_TOKEN / 1_000_000;
   const out = responseChars / CHARS_PER_TOKEN / 1_000_000;
   return inp * pricing.inputPerM + out * pricing.outputPerM;
 }
 
+// Composite ranking score:
+// - null cost (unknown pricing): mid-tier — cannot win solely on unknown cost
+// - zero cost (local/ollama): high reward, latency still matters
+// - paid: quality / cost with latency tiebreaker
+export function computeScore(rubricPassRate, estimatedCostUsd, latencyMs) {
+  const latencyFactor = latencyMs > 0 ? 1 / (1 + latencyMs / 60_000) : 1;
+  if (estimatedCostUsd === null) {
+    return rubricPassRate * 10_000 * latencyFactor;
+  }
+  if (estimatedCostUsd === 0) {
+    return rubricPassRate * 1_000_000 * latencyFactor;
+  }
+  return (rubricPassRate / estimatedCostUsd) * latencyFactor;
+}
+
 export function scoreModels(models, cases, { runner } = {}) {
   if (!runner) throw new Error("runner is required");
   return models.map((model) => {
-    let rubricNumerator = 0;
-    let rubricDenominator = 0;
+    let passedCases = 0;
+    let totalCases = 0;
     let totalLatencyMs = 0;
     let totalPromptChars = 0;
     let totalResponseChars = 0;
@@ -67,17 +124,28 @@ export function scoreModels(models, cases, { runner } = {}) {
     let hardGateReason = null;
 
     for (const c of cases) {
-      const { output = "", error = "", latencyMs = 0 } = runner(model, c.prompt);
+      const { output = "", error = "", latencyMs = 0, exitCode = 0, timedOut = false } = runner(model, c.prompt);
 
+      if (timedOut) {
+        available = false;
+        hardGateReason = `timeout after ${latencyMs}ms`;
+        break;
+      }
+      if (exitCode !== 0) {
+        available = false;
+        const firstLine = String(error || output).split("\n")[0];
+        hardGateReason = `exit ${exitCode}${firstLine ? ": " + firstLine : ""}`;
+        break;
+      }
       if (isHardGated(error) || isHardGated(output)) {
         available = false;
-        hardGateReason = error || output;
+        hardGateReason = (error || output).split("\n")[0];
         break;
       }
 
-      const rubricLen = Array.isArray(c.rubric) ? c.rubric.length : 0;
-      rubricNumerator += checkRubric(output, c.rubric) * rubricLen;
-      rubricDenominator += rubricLen;
+      const passed = checkCase(output, c);
+      totalCases++;
+      passedCases += passed ? 1 : 0;
       totalLatencyMs += latencyMs;
       totalPromptChars += String(c.prompt || "").length;
       totalResponseChars += String(output).length;
@@ -87,13 +155,10 @@ export function scoreModels(models, cases, { runner } = {}) {
       return { ...model, available: false, hardGateReason, rubricPassRate: 0, latencyMs: null, estimatedCostUsd: null, score: 0 };
     }
 
-    const rubricPassRate = rubricDenominator > 0 ? rubricNumerator / rubricDenominator : 0;
-    const latencyMs = cases.length > 0 ? Math.round(totalLatencyMs / cases.length) : 0;
+    const rubricPassRate = totalCases > 0 ? passedCases / totalCases : 0;
+    const latencyMs = totalCases > 0 ? Math.round(totalLatencyMs / totalCases) : 0;
     const estimatedCostUsd = estimateCostUsd(model.provider, totalPromptChars, totalResponseChars);
-
-    // Quality-per-cost: $0 providers (ollama) get max benefit from their quality
-    const costForScore = !estimatedCostUsd || estimatedCostUsd === 0 ? 1e-9 : estimatedCostUsd;
-    const score = rubricPassRate / costForScore;
+    const score = computeScore(rubricPassRate, estimatedCostUsd, latencyMs);
 
     return { ...model, available: true, rubricPassRate, latencyMs, estimatedCostUsd, score };
   });
@@ -103,10 +168,16 @@ export function recommendChain(scored) {
   const available = scored.filter((m) => m.available);
   if (available.length === 0) return { primary: null, fallbacks: [] };
 
-  const ranked = [...available].sort((a, b) => b.score - a.score);
+  const ranked = [...available].sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    // latency tiebreaker: lower is better (null sorts last)
+    const la = a.latencyMs ?? Infinity;
+    const lb = b.latencyMs ?? Infinity;
+    return la - lb;
+  });
+
   const primary = ranked[0];
   const primaryPool = QUOTA_POOL[primary.provider] || primary.provider;
-
   const usedPools = new Set([primaryPool]);
   const fallbacks = [];
   for (const m of ranked.slice(1)) {
@@ -126,18 +197,22 @@ export function applyChain({ primary, fallbacks, homeDir } = {}) {
   const ocDir = path.join(dir, ".openclaw");
   const jsonPath = path.join(ocDir, "openclaw.json");
 
+  // Capture exact source snapshot before any writes (atomic guard)
+  let sourceSnapshot = null;
   let existing = {};
   try {
-    existing = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+    sourceSnapshot = fs.readFileSync(jsonPath, "utf8");
+    existing = JSON.parse(sourceSnapshot);
   } catch (err) {
     if (err.code !== "ENOENT") throw err;
   }
 
   let backupPath = null;
-  if (fs.existsSync(jsonPath)) {
+  if (sourceSnapshot !== null) {
     const ts = new Date().toISOString().replace(/[:.]/g, "-");
     backupPath = path.join(ocDir, `openclaw.json.clawsub-eval-bak.${ts}`);
-    fs.copyFileSync(jsonPath, backupPath);
+    // Write backup from the snapshot — not a re-read — so backup and update are always consistent
+    fs.writeFileSync(backupPath, sourceSnapshot);
   }
 
   const agents = existing.agents && typeof existing.agents === "object" ? existing.agents : {};
@@ -159,9 +234,18 @@ export function applyChain({ primary, fallbacks, homeDir } = {}) {
   };
 
   fs.mkdirSync(ocDir, { recursive: true });
-  fs.writeFileSync(jsonPath, JSON.stringify(updated, null, 2) + "\n");
+  // Atomic replacement: write to temp file then rename to avoid partial writes
+  const tmpPath = jsonPath + ".clawsub-eval.tmp." + process.pid;
+  fs.writeFileSync(tmpPath, JSON.stringify(updated, null, 2) + "\n");
+  if (sourceSnapshot !== null) {
+    try {
+      const stat = fs.statSync(jsonPath);
+      fs.chmodSync(tmpPath, stat.mode);
+    } catch {}
+  }
+  fs.renameSync(tmpPath, jsonPath);
 
-  return { jsonPath, backupPath, updated };
+  return { jsonPath, backupPath, updated, previous: existing };
 }
 
 function parseModels(spec) {
@@ -170,29 +254,60 @@ function parseModels(spec) {
     .split(",")
     .map((s) => {
       const id = s.trim();
-      const provider = id.split("/")[0];
+      const prefix = id.split("/")[0];
+      const provider = normalizeProvider(prefix);
       return { id, provider };
     });
 }
 
+export function getDefaultModels(homeDir) {
+  const BASE = [
+    { id: "claude", provider: "claude" },
+    { id: "codex", provider: "codex" },
+    { id: "agy", provider: "agy" },
+    { id: "ollama", provider: "ollama" },
+  ];
+  try {
+    const jsonPath = path.join(homeDir || os.homedir(), ".openclaw", "openclaw.json");
+    const cfg = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+    const cfgModel = cfg?.agents?.defaults?.model || {};
+    const configuredIds = [cfgModel.primary, ...(cfgModel.fallbacks || [])].filter(Boolean);
+    if (configuredIds.length === 0) return BASE;
+    const configuredModels = configuredIds.map((id) => ({ id, provider: normalizeProvider(id.split("/")[0]) }));
+    const seen = new Set(configuredIds);
+    const extra = BASE.filter((m) => !seen.has(m.id));
+    return [...configuredModels, ...extra];
+  } catch {
+    return BASE;
+  }
+}
+
 export function runEval({ casesFile, models: modelSpec, dryRun = true, apply = false, homeDir, runner } = {}) {
   const cases = loadCases(casesFile);
-  const models = modelSpec ? parseModels(modelSpec) : DEFAULT_MODELS;
+  validateCases(cases);
+
+  const models = modelSpec ? parseModels(modelSpec) : getDefaultModels(homeDir);
+  validateModels(models);
 
   if (dryRun) {
     return {
       dryRun: true,
       models: models.map((m) => m.id),
       cases: cases.map((c) => c.id),
-      note: "Re-run without --dry-run (or with --apply) to score models and get recommendations.",
+      note: "Pass --apply to score models and apply the recommendation, or omit --dry-run.",
     };
   }
+
+  if (!runner) throw new Error("runner is required for live scoring");
 
   const scored = scoreModels(models, cases, { runner });
   const recommendation = recommendChain(scored);
 
   let applied = null;
-  if (apply && recommendation.primary) {
+  if (apply) {
+    if (!recommendation.primary) {
+      return { dryRun: false, scored, recommendation, applied: null, error: "no eligible primary model found — cannot apply" };
+    }
     applied = applyChain({ ...recommendation, homeDir });
   }
 

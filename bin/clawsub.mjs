@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import {
   compactBatonSession,
   getSessionBaton,
@@ -671,6 +672,33 @@ function cmdSavings(flags) {
   }
 }
 
+// Production runner for clawsub eval: invokes each provider binary with the prompt and measures latency
+function makeCliRunner({ timeoutMs = 30_000 } = {}) {
+  return function runModel(model, prompt) {
+    const providerDef = PROVIDERS[model.provider];
+    if (!providerDef || !providerDef.buildCommand) {
+      return { output: "", error: `no provider definition for ${model.provider}`, exitCode: 127, timedOut: false, latencyMs: 0 };
+    }
+    const { command, args, input } = providerDef.buildCommand(prompt);
+    const start = Date.now();
+    const res = spawnSync(command, args, {
+      input: input !== undefined ? input : undefined,
+      timeout: timeoutMs,
+      encoding: "utf8",
+      maxBuffer: 1024 * 1024,
+    });
+    const latencyMs = Date.now() - start;
+    const timedOut = res.signal === "SIGTERM" || res.status === null || (res.error?.code === "ETIMEDOUT");
+    return {
+      output: res.stdout || "",
+      error: res.stderr || (res.error ? res.error.message : ""),
+      exitCode: res.status ?? -1,
+      timedOut,
+      latencyMs,
+    };
+  };
+}
+
 function cmdLoopInit(flags) {
   const stateDir = getDefaultStateDir();
   const config = loadConfig(stateDir);
@@ -855,6 +883,7 @@ function main() {
 
   if (subcmd === "eval") {
     const evalSubcmd = positional[1];
+
     if (evalSubcmd === "metrics") {
       if (!flags.log) {
         console.error("Usage: clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]");
@@ -876,17 +905,57 @@ function main() {
       return;
     }
     if (!evalSubcmd) {
-      const dryRun = flags["dry-run"] || !flags.apply;
+      // --dry-run always suppresses writes, even when combined with --apply
+      const forceDryRun = !!flags["dry-run"];
+      const dryRun = forceDryRun || !flags.apply;
+      const doApply = Boolean(flags.apply) && !forceDryRun;
+
       const result = runEval({
         casesFile: flags.cases,
         models: flags.models ? String(flags.models) : undefined,
         dryRun,
-        apply: Boolean(flags.apply),
+        apply: doApply,
         homeDir: undefined,
-        runner: undefined,
+        runner: dryRun ? undefined : makeCliRunner(),
       });
+
+      if (result.error) {
+        console.error(`error: ${result.error}`);
+        process.exit(1);
+      }
+
       if (flags.json) {
-        console.log(JSON.stringify(result, null, 2));
+        // Emit only primary/fallback fields to avoid exposing credentials in full config
+        if (result.dryRun) {
+          console.log(JSON.stringify({ dryRun: true, models: result.models, cases: result.cases, note: result.note }, null, 2));
+        } else {
+          const rec = result.recommendation;
+          const prevModel = result.applied?.previous?.agents?.defaults?.model || {};
+          const newModel = result.applied?.updated?.agents?.defaults?.model || {};
+          console.log(JSON.stringify({
+            dryRun: false,
+            scored: result.scored.map((m) => ({
+              id: m.id,
+              available: m.available,
+              rubricPassRate: m.rubricPassRate,
+              latencyMs: m.latencyMs,
+              estimatedCostUsd: m.estimatedCostUsd,
+              score: m.score,
+              hardGateReason: m.hardGateReason,
+            })),
+            recommendation: { primary: rec.primary?.id ?? null, fallbacks: rec.fallbacks.map((f) => f.id) },
+            applied: result.applied
+              ? {
+                  jsonPath: result.applied.jsonPath,
+                  backupPath: result.applied.backupPath,
+                  diff: {
+                    before: { primary: prevModel.primary ?? null, fallbacks: prevModel.fallbacks ?? [] },
+                    after: { primary: newModel.primary ?? null, fallbacks: newModel.fallbacks ?? [] },
+                  },
+                }
+              : null,
+          }, null, 2));
+        }
       } else {
         if (result.dryRun) {
           console.log(`\u{1F9EA} clawsub eval (dry-run)\n`);
@@ -898,7 +967,15 @@ function main() {
           for (const m of result.scored) {
             const gate = m.available ? "" : ` [REJECTED: ${m.hardGateReason}]`;
             const rate = m.available ? ` rubric=${Math.round(m.rubricPassRate * 100)}%` : "";
-            console.log(`  ${m.available ? "✓" : "✗"} ${m.id}${rate}${gate}`);
+            const lat = m.available && m.latencyMs != null ? ` latency=${m.latencyMs}ms` : "";
+            const cost =
+              m.available && m.estimatedCostUsd != null
+                ? ` est_cost=$${m.estimatedCostUsd.toFixed(6)}`
+                : m.available
+                  ? " est_cost=unknown"
+                  : "";
+            const qpc = m.available && m.score > 0 ? ` score=${m.score.toFixed(2)}` : "";
+            console.log(`  ${m.available ? "✓" : "✗"} ${m.id}${rate}${lat}${cost}${qpc}${gate}`);
           }
           if (result.recommendation.primary) {
             console.log(`\nRecommendation:`);
@@ -906,8 +983,15 @@ function main() {
             console.log(`  fallbacks: ${result.recommendation.fallbacks.map((f) => f.id).join(", ") || "(none)"}`);
           }
           if (result.applied) {
-            console.log(`\nApplied to: ${result.applied.jsonPath}`);
-            if (result.applied.backupPath) console.log(`Backup:     ${result.applied.backupPath}`);
+            const prevModel = result.applied.previous?.agents?.defaults?.model || {};
+            const newModel = result.applied.updated?.agents?.defaults?.model || {};
+            console.log(`\nApplied changes:`);
+            console.log(`  primary:   ${prevModel.primary || "(none)"} → ${newModel.primary}`);
+            const prevFb = (prevModel.fallbacks || []).join(", ") || "(none)";
+            const newFb = (newModel.fallbacks || []).join(", ") || "(none)";
+            console.log(`  fallbacks: ${prevFb} → ${newFb}`);
+            console.log(`\nConfig:  ${result.applied.jsonPath}`);
+            if (result.applied.backupPath) console.log(`Backup:  ${result.applied.backupPath}`);
           }
         }
       }

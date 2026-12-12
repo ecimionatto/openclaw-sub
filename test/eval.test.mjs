@@ -8,7 +8,20 @@ import { fileURLToPath } from "node:url";
 
 import { computeMetrics, parseBoard, parseLog } from "../src/eval/metrics.mjs";
 import { listTasks, loadTask, replayDryRun } from "../src/eval/replay.mjs";
-import { applyChain, checkRubric, isHardGated, QUOTA_POOL, recommendChain, runEval, scoreModels } from "../src/eval.mjs";
+import {
+  applyChain,
+  checkCase,
+  computeScore,
+  getDefaultModels,
+  isHardGated,
+  normalizeProvider,
+  QUOTA_POOL,
+  recommendChain,
+  runEval,
+  scoreModels,
+  validateCases,
+  validateModels,
+} from "../src/eval.mjs";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "clawsub.mjs");
 
@@ -494,20 +507,70 @@ test("isHardGated detects auth_expired", () => {
   assert.ok(!isHardGated("authenticated successfully"));
 });
 
-test("checkRubric returns 1 for empty rubric", () => {
-  assert.equal(checkRubric("anything", []), 1);
+test("checkCase: empty rubric always passes", () => {
+  assert.equal(checkCase("anything", { rubric: [] }), true);
+  assert.equal(checkCase("anything", {}), true);
 });
 
-test("checkRubric case-insensitive keyword match", () => {
-  assert.equal(checkRubric("AttributeError NoneType", ["nonetype", "attribute"]), 1);
-  assert.equal(checkRubric("only nonetype here", ["nonetype", "attribute"]), 0.5);
-  assert.equal(checkRubric("unrelated", ["nonetype", "attribute"]), 0);
+test("checkCase: contains assertion requires all rubric terms (AND)", () => {
+  assert.equal(checkCase("AttributeError NoneType", { rubric: ["nonetype", "attribute"], assertion: "contains" }), true);
+  assert.equal(checkCase("only nonetype here", { rubric: ["nonetype", "attribute"], assertion: "contains" }), false);
+  assert.equal(checkCase("unrelated", { rubric: ["nonetype", "attribute"], assertion: "contains" }), false);
+});
+
+test("checkCase: exact assertion — 'no error' does not pass rubric [\"error\"]", () => {
+  assert.equal(checkCase("no error", { rubric: ["error"], assertion: "exact" }), false);
+  assert.equal(checkCase("ERROR", { rubric: ["error"], assertion: "exact" }), true);
+  assert.equal(checkCase("error", { rubric: ["error"], assertion: "exact" }), true);
+});
+
+test("checkCase: json assertion — 'auth is running' does not pass JSON rubric", () => {
+  assert.equal(checkCase("auth is running", { rubric: ["name", "status"], assertion: "json" }), false);
+  assert.equal(checkCase('{"name":"auth","status":"running"}', { rubric: ["name", "status"], assertion: "json" }), true);
+  assert.equal(checkCase("not json at all", { rubric: ["name"], assertion: "json" }), false);
+});
+
+test("normalizeProvider: maps provider prefixes to known quota pool keys", () => {
+  assert.equal(normalizeProvider("agy-cli"), "agy");
+  assert.equal(normalizeProvider("gemini-cli"), "agy");
+  assert.equal(normalizeProvider("claude-code"), "claude");
+  assert.equal(normalizeProvider("openai-codex"), "codex");
+  assert.equal(normalizeProvider("ollama"), "ollama");
+  assert.equal(normalizeProvider("unknown-llm"), "unknown-llm");
+});
+
+test("validateCases: throws on empty suite", () => {
+  assert.throws(() => validateCases([]), /non-empty/);
+  assert.throws(() => validateCases("not an array"), /non-empty/);
+});
+
+test("validateCases: throws on case with missing rubric", () => {
+  assert.throws(() => validateCases([{ id: "c1", prompt: "test", rubric: [] }]), /rubric/);
+  assert.throws(() => validateCases([{ id: "c1", prompt: "test" }]), /rubric/);
+});
+
+test("validateModels: throws on empty or missing id/provider", () => {
+  assert.throws(() => validateModels([]), /non-empty/);
+  assert.throws(() => validateModels([{ provider: "claude" }]), /string id/);
+  assert.throws(() => validateModels([{ id: "m" }]), /provider/);
+});
+
+test("computeScore: null cost ranks below zero cost at same quality", () => {
+  const scoreNull = computeScore(1, null, 0);
+  const scoreZero = computeScore(1, 0, 0);
+  assert.ok(scoreZero > scoreNull, "zero-cost (local) should outscore unknown-pricing at same quality");
+});
+
+test("computeScore: latency degrades score", () => {
+  const fast = computeScore(1, null, 0);
+  const slow = computeScore(1, null, 120_000);
+  assert.ok(fast > slow, "higher latency should produce a lower score");
 });
 
 test("scoreModels: model_not_found output marks model unavailable", () => {
   const models = [{ id: "test-model", provider: "claude" }];
   const cases = [{ id: "c1", prompt: "test", rubric: ["result"] }];
-  const runner = () => ({ output: "Error: model_not_found: test-model", error: "", latencyMs: 10 });
+  const runner = () => ({ output: "Error: model_not_found: test-model", error: "", exitCode: 0, timedOut: false, latencyMs: 10 });
   const scored = scoreModels(models, cases, { runner });
   assert.equal(scored[0].available, false);
   assert.match(scored[0].hardGateReason, /model_not_found/);
@@ -517,10 +580,28 @@ test("scoreModels: model_not_found output marks model unavailable", () => {
 test("scoreModels: auth_expired in error field marks model unavailable", () => {
   const models = [{ id: "test-model", provider: "agy" }];
   const cases = [{ id: "c1", prompt: "test", rubric: ["result"] }];
-  const runner = () => ({ output: "", error: "auth_expired: session ended", latencyMs: 5 });
+  const runner = () => ({ output: "", error: "auth_expired: session ended", exitCode: 0, timedOut: false, latencyMs: 5 });
   const scored = scoreModels(models, cases, { runner });
   assert.equal(scored[0].available, false);
   assert.match(scored[0].hardGateReason, /auth_expired/);
+});
+
+test("scoreModels: non-zero exit code marks model unavailable", () => {
+  const models = [{ id: "broken", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "test", rubric: ["ok"] }];
+  const runner = () => ({ output: "some output", error: "command not found", exitCode: 127, timedOut: false, latencyMs: 10 });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, false);
+  assert.match(scored[0].hardGateReason, /exit 127/);
+});
+
+test("scoreModels: timeout marks model unavailable", () => {
+  const models = [{ id: "slow", provider: "agy" }];
+  const cases = [{ id: "c1", prompt: "test", rubric: ["ok"] }];
+  const runner = () => ({ output: "", error: "", exitCode: -1, timedOut: true, latencyMs: 30_000 });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, false);
+  assert.match(scored[0].hardGateReason, /timeout/i);
 });
 
 test("scoreModels: cost/quality ranking — cheaper provider scores higher at equal quality", () => {
@@ -529,19 +610,23 @@ test("scoreModels: cost/quality ranking — cheaper provider scores higher at eq
     { id: "claude", provider: "claude" },
   ];
   const cases = [{ id: "c1", prompt: "x".repeat(400), rubric: ["result"] }];
-  const runner = () => ({ output: "result found here", error: "", latencyMs: 100 });
+  const runner = () => ({ output: "result found here", error: "", exitCode: 0, timedOut: false, latencyMs: 100 });
   const scored = scoreModels(models, cases, { runner });
   const agyScore = scored.find((m) => m.id === "agy").score;
   const claudeScore = scored.find((m) => m.id === "claude").score;
   assert.ok(agyScore > claudeScore, `agy score ${agyScore} should exceed claude score ${claudeScore} at equal quality`);
 });
 
-test("scoreModels: rubric pass rate is proportional to matched keywords", () => {
+test("scoreModels: rubric pass rate is fraction of cases that pass (binary per-case)", () => {
   const models = [{ id: "m", provider: "agy" }];
-  const cases = [{ id: "c1", prompt: "classify", rubric: ["error", "warn", "ok"] }];
-  const runner = () => ({ output: "the answer is ERROR and also WARN", error: "", latencyMs: 0 });
+  const cases = [
+    { id: "c1", prompt: "classify", rubric: ["error"] },
+    { id: "c2", prompt: "classify", rubric: ["warn"] },
+    { id: "c3", prompt: "classify", rubric: ["ok"] },
+  ];
+  const runner = () => ({ output: "the answer is ERROR and also WARN", error: "", exitCode: 0, timedOut: false, latencyMs: 0 });
   const scored = scoreModels(models, cases, { runner });
-  assert.ok(Math.abs(scored[0].rubricPassRate - 2 / 3) < 0.01);
+  assert.ok(Math.abs(scored[0].rubricPassRate - 2 / 3) < 0.01, `expected ~0.667, got ${scored[0].rubricPassRate}`);
 });
 
 test("recommendChain: selects highest-scoring available model as primary", () => {
@@ -641,4 +726,105 @@ test("eval combo CLI --dry-run human output exits 0", () => {
   const r = spawnSync("node", [BIN, "eval", "--dry-run"], { encoding: "utf8" });
   assert.equal(r.status, 0, `stderr: ${r.stderr}`);
   assert.ok(r.stdout.includes("dry-run"));
+});
+
+test("recommendChain: agy and gemini share google quota pool — only agy becomes fallback", () => {
+  const scored = [
+    { id: "claude", provider: "claude", available: true, score: 300, latencyMs: 100 },
+    { id: "agy", provider: "agy", available: true, score: 200, latencyMs: 100 },
+    { id: "gemini", provider: "gemini", available: true, score: 100, latencyMs: 100 },
+  ];
+  const rec = recommendChain(scored);
+  assert.equal(rec.primary.id, "claude");
+  const fbIds = rec.fallbacks.map((f) => f.id);
+  assert.ok(fbIds.includes("agy"), "agy should be in fallbacks");
+  assert.ok(!fbIds.includes("gemini"), "gemini shares google quota pool with agy — must be excluded");
+});
+
+test("scoreModels + recommendChain + applyChain pipeline: stub provider, backup, config, and diff", (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-eval-cliapply-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true }));
+
+  const ocDir = path.join(tmpDir, ".openclaw");
+  fs.mkdirSync(ocDir);
+  const jsonPath = path.join(ocDir, "openclaw.json");
+  const original = { agents: { defaults: { model: { primary: "codex", fallbacks: [] } } } };
+  const originalContents = JSON.stringify(original, null, 2) + "\n";
+  fs.writeFileSync(jsonPath, originalContents);
+
+  const cases = [
+    { id: "c1", prompt: "say yes", rubric: ["yes"], assertion: "contains" },
+    { id: "c2", prompt: "say ok", rubric: ["ok"], assertion: "contains" },
+  ];
+
+  // agy passes both cases; claude fails both; codex times out
+  const stubRunner = (model, _prompt) => {
+    if (model.id === "agy") return { output: "yes ok done", error: "", exitCode: 0, timedOut: false, latencyMs: 50 };
+    if (model.id === "claude") return { output: "nope", error: "", exitCode: 0, timedOut: false, latencyMs: 80 };
+    return { output: "", error: "", exitCode: -1, timedOut: true, latencyMs: 30_000 };
+  };
+
+  const models = [
+    { id: "agy", provider: "agy" },
+    { id: "claude", provider: "claude" },
+    { id: "codex", provider: "codex" },
+  ];
+
+  const scored = scoreModels(models, cases, { runner: stubRunner });
+  const recommendation = recommendChain(scored);
+
+  // agy passes all cases — must be primary
+  assert.equal(recommendation.primary.id, "agy");
+
+  // codex timed out — must be unavailable
+  const codexResult = scored.find((m) => m.id === "codex");
+  assert.equal(codexResult.available, false);
+  assert.match(codexResult.hardGateReason, /timeout/i);
+
+  // claude fails rubric — available but low pass rate
+  const claudeResult = scored.find((m) => m.id === "claude");
+  assert.equal(claudeResult.available, true);
+  assert.equal(claudeResult.rubricPassRate, 0);
+
+  const applied = applyChain({ primary: recommendation.primary, fallbacks: recommendation.fallbacks, homeDir: tmpDir });
+
+  // Backup must contain exact original snapshot
+  assert.ok(applied.backupPath, "backup path must be set");
+  assert.equal(fs.readFileSync(applied.backupPath, "utf8"), originalContents, "backup = exact original snapshot");
+
+  // Updated config must have agy as primary
+  const updated = JSON.parse(fs.readFileSync(applied.jsonPath, "utf8"));
+  assert.equal(updated.agents.defaults.model.primary, "agy");
+
+  // previous field carries original model config for diff output
+  assert.equal(applied.previous?.agents?.defaults?.model?.primary, "codex");
+});
+
+test("recommendChain returns null primary → applyChain throws, not silently applied", () => {
+  const models = [{ id: "broken", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "test", rubric: ["ok"] }];
+  const runner = () => ({ output: "", error: "", exitCode: 1, timedOut: false, latencyMs: 10 });
+  const scored = scoreModels(models, cases, { runner });
+  const rec = recommendChain(scored);
+  assert.equal(rec.primary, null, "failed model yields no primary");
+  assert.throws(() => applyChain({ primary: null, fallbacks: [] }), /No primary/);
+});
+
+test("applyChain: backup contains exact snapshot; config uses atomic rename", (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-apply-atomic-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true }));
+  const ocDir = path.join(tmpDir, ".openclaw");
+  fs.mkdirSync(ocDir);
+  const jsonPath = path.join(ocDir, "openclaw.json");
+  const original = { credentials: "secret", agents: { defaults: { model: { primary: "claude" } } } };
+  const originalStr = JSON.stringify(original, null, 2) + "\n";
+  fs.writeFileSync(jsonPath, originalStr);
+
+  const result = applyChain({ primary: { id: "agy", provider: "agy" }, fallbacks: [], homeDir: tmpDir });
+
+  assert.equal(fs.readFileSync(result.backupPath, "utf8"), originalStr, "backup = exact snapshot");
+  const updated = JSON.parse(fs.readFileSync(result.jsonPath, "utf8"));
+  assert.equal(updated.agents.defaults.model.primary, "agy");
+  assert.equal(updated.credentials, "secret", "unrelated fields preserved");
+  assert.equal(result.previous.credentials, "secret", "previous carries pre-existing keys");
 });
