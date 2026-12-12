@@ -690,11 +690,13 @@ function makeCliRunner({ timeoutMs = 30_000 } = {}) {
       maxBuffer: 1024 * 1024,
     });
     const latencyMs = Date.now() - start;
-    const timedOut = res.signal === "SIGTERM" || res.status === null || (res.error?.code === "ETIMEDOUT");
+    const isSpawnError = !!(res.error && !res.signal && res.status === null);
+    const timedOut = !isSpawnError && (res.signal === "SIGTERM" || res.error?.code === "ETIMEDOUT");
+    const spawnErrMsg = isSpawnError ? `spawn failed: ${res.error.code}` : "";
     return {
       output: res.stdout || "",
-      error: res.stderr || (res.error ? res.error.message : ""),
-      exitCode: res.status ?? -1,
+      error: spawnErrMsg || res.stderr || (res.error ? res.error.message : ""),
+      exitCode: isSpawnError ? 127 : (res.status ?? -1),
       timedOut,
       latencyMs,
     };
@@ -937,7 +939,7 @@ function main() {
           const prevModel = result.applied?.previous?.agents?.defaults?.model || {};
           const newModel = result.applied?.updated?.agents?.defaults?.model || {};
           console.log(JSON.stringify({
-            dryRun: false,
+            dryRun: result.applied === null,
             scored: result.scored.map((m) => ({
               id: m.id,
               available: m.available,
@@ -980,7 +982,13 @@ function main() {
                 : m.available
                   ? " est_cost=unknown"
                   : "";
-            const qpc = m.available && m.qualityPerCost != null ? ` quality_per_cost=${m.qualityPerCost.toFixed(2)}` : "";
+            const qpc = m.available
+              ? m.qualityPerCost != null
+                ? ` quality_per_cost=${m.qualityPerCost.toFixed(2)}`
+                : m.estimatedCostUsd === 0
+                  ? ` quality_per_cost=local(est)`
+                  : ` quality_per_cost=unknown`
+              : "";
             const composite = m.available && m.score > 0 ? ` composite=${m.score.toFixed(2)}` : "";
             console.log(`  ${m.available ? "✓" : "✗"} ${m.id}${rate}${lat}${cost}${qpc}${composite}${gate}`);
           }

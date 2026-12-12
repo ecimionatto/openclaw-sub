@@ -17,8 +17,9 @@ const HARD_GATE_PATTERNS = [
 ];
 
 // Baselines for cost-normalized scoring
-const ZERO_COST_BASELINE_USD = 0.01;   // local ≈ $0.01/run paid equivalent
-const UNKNOWN_COST_BASELINE_USD = 1.0; // unknown pricing → quality-only tier
+const ZERO_COST_BASELINE_USD = 0.05;   // local ≈ $0.05/run paid equivalent (ensures 1/5 local never beats 5/5 paid at ≤$0.051)
+const UNKNOWN_COST_BASELINE_USD = 1e9; // unknown pricing → quality-only tier, always ranks below any known-cost model
+export const MIN_QUALITY_GATE = 0.5;   // minimum rubricPassRate for primary recommendation eligibility
 
 // Same quota pool = same subscription; cross-pool diversity in fallback chain
 export const QUOTA_POOL = {
@@ -61,7 +62,10 @@ export function validateModels(models) {
   }
   for (const m of models) {
     if (!m.id || typeof m.id !== "string") throw new Error("each model entry must have a string id");
+    if (!m.id.includes("/")) throw new Error(`model ${m.id}: id must be in provider/model format (e.g. claude/sonnet), not a bare id`);
     if (!m.provider || typeof m.provider !== "string") throw new Error(`model ${m.id}: missing provider`);
+    const normalizedProv = normalizeProvider(m.provider);
+    if (!(normalizedProv in QUOTA_POOL)) throw new Error(`model ${m.id}: unrecognized provider "${m.provider}"`);
   }
 }
 
@@ -80,12 +84,21 @@ export function checkCase(response, { rubric, assertion = "contains" } = {}) {
     try {
       const parsed = JSON.parse(text);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+      const rubricKeys = rubric.map((k) => {
+        const s = String(k);
+        const eqIdx = s.indexOf("=");
+        return eqIdx < 0 ? s : s.slice(0, eqIdx);
+      });
+      const parsedKeys = Object.keys(parsed);
+      if (parsedKeys.length !== rubricKeys.length) return false;
+      if (!rubricKeys.every((k) => k in parsed)) return false;
       return rubric.every((k) => {
-        const eqIdx = String(k).indexOf("=");
-        if (eqIdx < 0) return String(k) in parsed;
-        const key = String(k).slice(0, eqIdx);
-        const val = String(k).slice(eqIdx + 1);
-        return key in parsed && String(parsed[key]) === val;
+        const s = String(k);
+        const eqIdx = s.indexOf("=");
+        if (eqIdx < 0) return s in parsed;
+        const key = s.slice(0, eqIdx);
+        const val = s.slice(eqIdx + 1);
+        return key in parsed && typeof parsed[key] === "string" && parsed[key] === val;
       });
     } catch {
       return false;
@@ -179,7 +192,11 @@ export function scoreModels(models, cases, { runner } = {}) {
     const estimatedCostUsd = estimateCostUsd(model.provider, totalPromptChars, totalResponseChars);
     const score = computeScore(rubricPassRate, estimatedCostUsd, latencyMs);
     const qualityPerCost =
-      estimatedCostUsd !== null && estimatedCostUsd > 0 ? rubricPassRate / estimatedCostUsd : null;
+      estimatedCostUsd !== null && estimatedCostUsd > 0
+        ? rubricPassRate / estimatedCostUsd
+        : estimatedCostUsd === 0
+          ? rubricPassRate / ZERO_COST_BASELINE_USD
+          : null;
 
     return { ...model, available: true, rubricPassRate, latencyMs, estimatedCostUsd, qualityPerCost, score };
   });
@@ -188,8 +205,10 @@ export function scoreModels(models, cases, { runner } = {}) {
 export function recommendChain(scored) {
   const available = scored.filter((m) => m.available);
   if (available.length === 0) return { primary: null, fallbacks: [] };
+  const eligible = available.filter((m) => m.rubricPassRate >= MIN_QUALITY_GATE);
+  const pool = eligible.length > 0 ? eligible : available;
 
-  const ranked = [...available].sort((a, b) => {
+  const ranked = [...pool].sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     // latency tiebreaker: lower is better (null sorts last)
     const la = a.latencyMs ?? Infinity;
@@ -234,7 +253,7 @@ export function applyChain({ primary, fallbacks, homeDir } = {}) {
     const nonce = Math.random().toString(36).slice(2, 8);
     backupPath = path.join(ocDir, `openclaw.json.clawsub-eval-bak.${ts}.${nonce}`);
     // Write backup with restrictive permissions regardless of umask
-    fs.writeFileSync(backupPath, sourceSnapshot, { mode: 0o600 });
+    fs.writeFileSync(backupPath, sourceSnapshot, { flag: "wx", mode: 0o600 });
   }
 
   const agents = existing.agents && typeof existing.agents === "object" ? existing.agents : {};
@@ -257,8 +276,9 @@ export function applyChain({ primary, fallbacks, homeDir } = {}) {
 
   fs.mkdirSync(ocDir, { recursive: true });
   // Atomic replacement with restrictive permissions from the start
-  const tmpPath = jsonPath + ".clawsub-eval.tmp." + process.pid;
-  fs.writeFileSync(tmpPath, JSON.stringify(updated, null, 2) + "\n", { mode: 0o600 });
+  const tmpNonce = Math.random().toString(36).slice(2, 8);
+  const tmpPath = jsonPath + ".clawsub-eval.tmp." + process.pid + "." + tmpNonce;
+  fs.writeFileSync(tmpPath, JSON.stringify(updated, null, 2) + "\n", { flag: "wx", mode: 0o600 });
   fs.renameSync(tmpPath, jsonPath);
 
   return { jsonPath, backupPath, updated, previous: existing };

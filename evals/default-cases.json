@@ -9,16 +9,16 @@
   {
     "id": "standup-synthesis",
     "title": "Standup synthesis",
-    "prompt": "Summarize in one sentence what the team accomplished: Alice deployed auth service fix. Bob is blocked on the database migration. Carol completed the UI refactor.",
-    "assertion": "contains",
-    "rubric": ["deployed", "blocked"]
+    "prompt": "Output only valid JSON with keys deployed (service name as a string) and blocker (person first name as a string), nothing else. Alice deployed auth service fix. Bob is blocked on the database migration. Carol completed the UI refactor.",
+    "assertion": "json",
+    "rubric": ["deployed=auth", "blocker=Bob"]
   },
   {
     "id": "incident-log-diagnosis",
     "title": "Incident log diagnosis",
-    "prompt": "Identify the root cause type in one phrase: AttributeError: NoneType object has no attribute user_id at handler.py line 87.",
-    "assertion": "contains",
-    "rubric": ["nonetype", "attribute"]
+    "prompt": "Output only valid JSON with key rootCause whose value is exactly one of: null-reference, type-error, syntax-error, runtime-error. AttributeError: NoneType object has no attribute user_id at handler.py line 87.",
+    "assertion": "json",
+    "rubric": ["rootCause=null-reference"]
   },
   {
     "id": "diff-review",
