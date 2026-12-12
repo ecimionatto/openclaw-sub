@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import {
   compactBatonSession,
   getSessionBaton,
@@ -30,6 +31,7 @@ import {
 import { installSystemdService } from "../src/ubuntu-systemd.mjs";
 import { evalMetrics } from "../src/eval/metrics.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
+import { runEval } from "../src/eval.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
 
@@ -48,6 +50,7 @@ Usage:
   clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
   clawsub doctor [--json]
   clawsub savings [--json]
+  clawsub eval [--cases <file>] [--models <list>] [--apply] [--dry-run] [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
   clawsub eval replay --task <id> [--tasks-dir <dir>] [--json] --dry-run
   clawsub run [--session <key>] <prompt>
@@ -669,6 +672,39 @@ function cmdSavings(flags) {
   }
 }
 
+// Production runner for clawsub eval: invokes each provider binary with the prompt and measures latency
+function makeCliRunner({ timeoutMs = 30_000 } = {}) {
+  return function runModel(model, prompt) {
+    const providerDef = PROVIDERS[model.provider];
+    if (!providerDef || !providerDef.buildCommand) {
+      return { output: "", error: `no provider definition for ${model.provider}`, exitCode: 127, timedOut: false, latencyMs: 0 };
+    }
+    const parts = model.id.split("/");
+    const opts = parts.length > 1 ? { model: parts.slice(1).join("/") } : {};
+    const { command, args, input } = providerDef.buildCommand(prompt, opts);
+    const start = Date.now();
+    const res = spawnSync(command, args, {
+      input: input !== undefined ? input : undefined,
+      timeout: timeoutMs,
+      encoding: "utf8",
+      maxBuffer: 1024 * 1024,
+    });
+    const latencyMs = Date.now() - start;
+    const timedOut = res.error?.code === "ETIMEDOUT";
+    const isSpawnError = !!(res.error && !timedOut && res.status === null);
+    const signalKill = !isSpawnError && !timedOut && res.signal != null;
+    const spawnErrMsg = isSpawnError ? `spawn failed: ${res.error.code}` : "";
+    const signalMsg = signalKill ? `signal: ${res.signal}` : "";
+    return {
+      output: res.stdout || "",
+      error: spawnErrMsg || signalMsg || res.stderr || (res.error ? res.error.message : ""),
+      exitCode: isSpawnError ? 127 : (res.status ?? -1),
+      timedOut,
+      latencyMs,
+    };
+  };
+}
+
 function cmdLoopInit(flags) {
   const stateDir = getDefaultStateDir();
   const config = loadConfig(stateDir);
@@ -853,6 +889,7 @@ function main() {
 
   if (subcmd === "eval") {
     const evalSubcmd = positional[1];
+
     if (evalSubcmd === "metrics") {
       if (!flags.log) {
         console.error("Usage: clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]");
@@ -873,8 +910,112 @@ function main() {
       evalReplay({ taskId: flags.task, tasksDir: flags["tasks-dir"], json: flags.json });
       return;
     }
+    if (!evalSubcmd) {
+      const forceDryRun = !!flags["dry-run"];
+      const doApply = Boolean(flags.apply) && !forceDryRun;
+      // benchmark runs for: (a) default invocation, (b) --apply, (c) --dry-run --apply
+      const shouldBenchmark = !forceDryRun || Boolean(flags.apply);
+      // plan-only (no runner) only for bare --dry-run with no --apply
+      const dryRunPlanOnly = forceDryRun && !flags.apply;
+
+      const result = runEval({
+        casesFile: flags.cases,
+        models: flags.models ? String(flags.models) : undefined,
+        dryRun: dryRunPlanOnly ? true : forceDryRun,
+        apply: doApply,
+        homeDir: undefined,
+        runner: shouldBenchmark ? makeCliRunner() : undefined,
+      });
+
+      if (result.error) {
+        console.error(`error: ${result.error}`);
+        process.exit(1);
+      }
+
+      if (flags.json) {
+        // Emit only primary/fallback fields to avoid exposing credentials in full config
+        if (result.dryRun && !result.scored) {
+          console.log(JSON.stringify({ dryRun: true, models: result.models, cases: result.cases, note: result.note }, null, 2));
+        } else {
+          const rec = result.recommendation;
+          const prevModel = result.applied?.previous?.agents?.defaults?.model || {};
+          const newModel = result.applied?.updated?.agents?.defaults?.model || {};
+          console.log(JSON.stringify({
+            dryRun: result.applied === null,
+            scored: result.scored.map((m) => ({
+              id: m.id,
+              available: m.available,
+              rubricPassRate: m.rubricPassRate,
+              latencyMs: m.latencyMs,
+              estimatedCostUsd: m.estimatedCostUsd,
+              qualityPerCost: m.qualityPerCost ?? null,
+              score: m.score,
+              hardGateReason: m.hardGateReason,
+            })),
+            recommendation: { primary: rec.primary?.id ?? null, fallbacks: rec.fallbacks.map((f) => f.id) },
+            applied: result.applied
+              ? {
+                  jsonPath: result.applied.jsonPath,
+                  backupPath: result.applied.backupPath,
+                  diff: {
+                    before: { primary: prevModel.primary ?? null, fallbacks: prevModel.fallbacks ?? [] },
+                    after: { primary: newModel.primary ?? null, fallbacks: newModel.fallbacks ?? [] },
+                  },
+                }
+              : null,
+          }, null, 2));
+        }
+      } else {
+        if (result.dryRun && !result.scored) {
+          console.log(`\u{1F9EA} clawsub eval (dry-run)\n`);
+          console.log(`Models:  ${result.models.join(", ")}`);
+          console.log(`Cases:   ${result.cases.join(", ")}`);
+          console.log(`\nNote: ${result.note}`);
+        } else {
+          const label = result.dryRun ? `\u{1F9EA} clawsub eval (dry-run — no writes)\n` : `\u{1F9EA} clawsub eval\n`;
+          console.log(label);
+          for (const m of result.scored) {
+            const gate = m.available ? "" : ` [REJECTED: ${m.hardGateReason}]`;
+            const rate = m.available ? ` rubric=${Math.round(m.rubricPassRate * 100)}%` : "";
+            const lat = m.available && m.latencyMs != null ? ` latency=${m.latencyMs}ms` : "";
+            const cost =
+              m.available && m.estimatedCostUsd != null
+                ? ` est_cost=$${m.estimatedCostUsd.toFixed(6)}`
+                : m.available
+                  ? " est_cost=unknown"
+                  : "";
+            const qpc = m.available
+              ? m.qualityPerCost != null
+                ? ` quality_per_cost=${m.qualityPerCost.toFixed(2)}`
+                : m.estimatedCostUsd === 0
+                  ? ` quality_per_cost=local(est)`
+                  : ` quality_per_cost=unknown`
+              : "";
+            const composite = m.available && m.score > 0 ? ` composite=${m.score.toFixed(2)}` : "";
+            console.log(`  ${m.available ? "✓" : "✗"} ${m.id}${rate}${lat}${cost}${qpc}${composite}${gate}`);
+          }
+          if (result.recommendation.primary) {
+            console.log(`\nRecommendation:`);
+            console.log(`  primary:   ${result.recommendation.primary.id}`);
+            console.log(`  fallbacks: ${result.recommendation.fallbacks.map((f) => f.id).join(", ") || "(none)"}`);
+          }
+          if (result.applied) {
+            const prevModel = result.applied.previous?.agents?.defaults?.model || {};
+            const newModel = result.applied.updated?.agents?.defaults?.model || {};
+            console.log(`\nApplied changes:`);
+            console.log(`  primary:   ${prevModel.primary || "(none)"} → ${newModel.primary}`);
+            const prevFb = (prevModel.fallbacks || []).join(", ") || "(none)";
+            const newFb = (newModel.fallbacks || []).join(", ") || "(none)";
+            console.log(`  fallbacks: ${prevFb} → ${newFb}`);
+            console.log(`\nConfig:  ${result.applied.jsonPath}`);
+            if (result.applied.backupPath) console.log(`Backup:  ${result.applied.backupPath}`);
+          }
+        }
+      }
+      return;
+    }
     console.error(`Unknown eval subcommand: ${evalSubcmd}`);
-    console.error("Available: metrics, replay");
+    console.error("Available: (no subcommand), metrics, replay");
     process.exit(1);
   }
 
