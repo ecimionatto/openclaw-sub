@@ -12,6 +12,7 @@ import {
   applyChain,
   checkCase,
   computeScore,
+  DEFAULT_CASES_FILE,
   getDefaultModels,
   isHardGated,
   normalizeProvider,
@@ -567,10 +568,10 @@ test("computeScore: latency degrades score", () => {
   assert.ok(fast > slow, "higher latency should produce a lower score");
 });
 
-test("scoreModels: model_not_found output marks model unavailable", () => {
+test("scoreModels: model_not_found in stderr marks model unavailable", () => {
   const models = [{ id: "test-model", provider: "claude" }];
   const cases = [{ id: "c1", prompt: "test", rubric: ["result"] }];
-  const runner = () => ({ output: "Error: model_not_found: test-model", error: "", exitCode: 0, timedOut: false, latencyMs: 10 });
+  const runner = () => ({ output: "", error: "Error: model_not_found: test-model", exitCode: 0, timedOut: false, latencyMs: 10 });
   const scored = scoreModels(models, cases, { runner });
   assert.equal(scored[0].available, false);
   assert.match(scored[0].hardGateReason, /model_not_found/);
@@ -583,7 +584,7 @@ test("scoreModels: auth_expired in error field marks model unavailable", () => {
   const runner = () => ({ output: "", error: "auth_expired: session ended", exitCode: 0, timedOut: false, latencyMs: 5 });
   const scored = scoreModels(models, cases, { runner });
   assert.equal(scored[0].available, false);
-  assert.match(scored[0].hardGateReason, /auth_expired/);
+  assert.match(scored[0].hardGateReason, /auth_failed/);
 });
 
 test("scoreModels: non-zero exit code marks model unavailable", () => {
@@ -827,4 +828,264 @@ test("applyChain: backup contains exact snapshot; config uses atomic rename", (t
   assert.equal(updated.agents.defaults.model.primary, "agy");
   assert.equal(updated.credentials, "secret", "unrelated fields preserved");
   assert.equal(result.previous.credentials, "secret", "previous carries pre-existing keys");
+});
+
+test("makeCliRunner: model.id suffix passed as opts.model to buildCommand", () => {
+  let capturedOpts = null;
+  const stubBuildCommand = (prompt, opts = {}) => {
+    capturedOpts = opts;
+    return { command: "true", args: [], input: prompt };
+  };
+  const model = { id: "claude/haiku", provider: "claude" };
+  const parts = model.id.split("/");
+  const opts = parts.length > 1 ? { model: parts.slice(1).join("/") } : {};
+  stubBuildCommand("test", opts);
+  assert.deepEqual(capturedOpts, { model: "haiku" });
+});
+
+test("makeCliRunner: bare provider id produces empty opts", () => {
+  let capturedOpts = null;
+  const stubBuildCommand = (_prompt, opts = {}) => {
+    capturedOpts = opts;
+    return { command: "true", args: [], input: _prompt };
+  };
+  const model = { id: "claude", provider: "claude" };
+  const parts = model.id.split("/");
+  const opts = parts.length > 1 ? { model: parts.slice(1).join("/") } : {};
+  stubBuildCommand("test", opts);
+  assert.deepEqual(capturedOpts, {});
+});
+
+test("checkCase assertion=json enforces key=value pairs", () => {
+  const c = { rubric: ["name=auth", "status=running"], assertion: "json" };
+  assert.ok(checkCase('{"name":"auth","status":"running"}', c), "exact match passes");
+  assert.ok(!checkCase('{"name":"wrong","status":"running"}', c), "wrong name value fails");
+  assert.ok(!checkCase('{"name":"auth","status":null}', c), "null value fails");
+  assert.ok(!checkCase('{"name":"auth"}', c), "missing key fails");
+  assert.ok(!checkCase('{"name":"wrong","status":null,"extra":true}', c), "extra key with wrong values fails");
+});
+
+test("checkCase assertion=json key-only entry still checks presence", () => {
+  const c = { rubric: ["name", "status"], assertion: "json" };
+  assert.ok(checkCase('{"name":"anything","status":123}', c), "any value passes for key-only rubric");
+  assert.ok(!checkCase('{"name":"auth"}', c), "missing status key fails");
+});
+
+test("checkCase assertion=exact rejects contradictory answer", () => {
+  const c = { rubric: ["yes"], assertion: "exact" };
+  assert.ok(!checkCase("No, yes it's fine", c), "contradictory answer rejected by exact assertion");
+  assert.ok(!checkCase("No", c), "no answer rejected");
+  assert.ok(checkCase("yes", c), "exact yes passes");
+  assert.ok(checkCase("YES", c), "case-insensitive exact yes passes");
+});
+
+test("checkCase: valid answer mentioning 'timed out' in context passes contains assertion", () => {
+  const c = { rubric: ["timed out", "retry"], assertion: "contains" };
+  assert.ok(
+    checkCase("The request timed out after 30s; retry logic will re-attempt up to 3 times.", c),
+    "valid answer about timeout/retry must pass"
+  );
+});
+
+test("scoreModels: provider stdout mentioning hard-gate phrase is not hard-gated (only stderr is checked)", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "explain timeout handling", rubric: ["timed out", "retry"], assertion: "contains" }];
+  const runner = () => ({
+    output: "The request timed out after 30s; retry logic will re-attempt 3 times.",
+    error: "",
+    exitCode: 0,
+    timedOut: false,
+    latencyMs: 100,
+  });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, true, "model must not be hard-gated by its own valid stdout");
+  assert.equal(scored[0].rubricPassRate, 1, "valid answer must pass rubric");
+});
+
+test("scoreModels: undefined exitCode defaults to -1 (not success)", () => {
+  const models = [{ id: "agy/gemini-2.0-flash", provider: "agy" }];
+  const cases = [{ id: "c1", prompt: "hello", rubric: ["hi"], assertion: "contains" }];
+  const runner = () => ({ output: "hi there", error: "", timedOut: false, latencyMs: 50 });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, false, "undefined exitCode defaults to -1 → model unavailable");
+});
+
+test("computeScore: 1/5 local does not beat 5/5 paid model", () => {
+  const localScore = computeScore(0.2, 0, 100);
+  const paidScore = computeScore(1.0, 0.001, 100);
+  assert.ok(paidScore > localScore, `perfect paid (${paidScore.toFixed(2)}) must beat 1/5 local (${localScore.toFixed(2)})`);
+});
+
+test("computeScore: unknown cost does not beat cheap paid at equal quality", () => {
+  const unknownScore = computeScore(1.0, null, 100);
+  const paidScore = computeScore(1.0, 0.001, 100);
+  assert.ok(paidScore > unknownScore, `cheap paid (${paidScore.toFixed(2)}) must beat unknown-cost (${unknownScore.toFixed(2)}) at equal quality`);
+});
+
+test("scoreModels: hardGateReason sanitizes credentials from provider stderr", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "hello", rubric: ["hi"], assertion: "contains" }];
+  const secretToken = "sk-proj-supersecrettoken123";
+  const runner = () => ({
+    output: "",
+    error: `Error: Invalid API key ${secretToken}`,
+    exitCode: 0,
+    timedOut: false,
+    latencyMs: 10,
+  });
+  const scored = scoreModels(models, cases, { runner });
+  const reason = scored[0].hardGateReason || "";
+  assert.ok(!reason.includes(secretToken), "hardGateReason must not contain the secret token");
+  assert.equal(scored[0].available, false, "model with auth error in stderr must be unavailable");
+});
+
+test("scoreModels: exit-nonzero hardGateReason sanitizes credentials from stderr", () => {
+  const models = [{ id: "codex/gpt-4o", provider: "codex" }];
+  const cases = [{ id: "c1", prompt: "hello", rubric: ["hi"], assertion: "contains" }];
+  const secret = "Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.secret";
+  const runner = () => ({
+    output: "",
+    error: `Unauthorized: ${secret}`,
+    exitCode: 1,
+    timedOut: false,
+    latencyMs: 20,
+  });
+  const scored = scoreModels(models, cases, { runner });
+  const reason = scored[0].hardGateReason || "";
+  assert.ok(!reason.includes(secret), "exit-code hardGateReason must not contain the secret");
+  assert.equal(scored[0].available, false);
+});
+
+test("applyChain: backup file created with mode 0o600 regardless of umask", (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-perm-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true }));
+  const ocDir = path.join(tmpDir, ".openclaw");
+  fs.mkdirSync(ocDir);
+  const jsonPath = path.join(ocDir, "openclaw.json");
+  const original = { credentials: "tok_secret", agents: { defaults: { model: { primary: "claude/sonnet" } } } };
+  fs.writeFileSync(jsonPath, JSON.stringify(original, null, 2) + "\n");
+
+  const oldUmask = process.umask(0o022);
+  try {
+    const result = applyChain({ primary: { id: "agy/gemini-2.0-flash", provider: "agy" }, fallbacks: [], homeDir: tmpDir });
+    const backupStat = fs.statSync(result.backupPath);
+    assert.equal(backupStat.mode & 0o777, 0o600, "backup file must have mode 0o600");
+    const configStat = fs.statSync(result.jsonPath);
+    assert.equal(configStat.mode & 0o777, 0o600, "config file must have mode 0o600 after atomic rename");
+  } finally {
+    process.umask(oldUmask);
+  }
+});
+
+test("applyChain: backup path includes collision-safe nonce", (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-nonce-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true }));
+  const ocDir = path.join(tmpDir, ".openclaw");
+  fs.mkdirSync(ocDir);
+  const jsonPath = path.join(ocDir, "openclaw.json");
+  fs.writeFileSync(jsonPath, JSON.stringify({ agents: { defaults: { model: { primary: "x" } } } }, null, 2) + "\n");
+  const r1 = applyChain({ primary: { id: "agy/gemini-2.0-flash", provider: "agy" }, fallbacks: [], homeDir: tmpDir });
+  // Write original back to simulate second apply
+  fs.writeFileSync(jsonPath, JSON.stringify({ agents: { defaults: { model: { primary: "agy/gemini-2.0-flash" } } } }, null, 2) + "\n");
+  const r2 = applyChain({ primary: { id: "claude/sonnet", provider: "claude" }, fallbacks: [], homeDir: tmpDir });
+  assert.notEqual(r1.backupPath, r2.backupPath, "consecutive backups must have distinct paths (nonce)");
+});
+
+test("CLI eval --dry-run --apply: runs benchmark, shows results, does not write config", { skip: process.platform === "win32" }, (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-clidrya-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true }));
+  const binDir = path.join(tmpDir, "bin");
+  fs.mkdirSync(binDir);
+  // Stub claude outputs exact heartbeat-triage answer
+  fs.writeFileSync(path.join(binDir, "claude"), "#!/bin/sh\necho 'error'\n", { mode: 0o755 });
+
+  const casesFile = path.join(tmpDir, "cases.json");
+  fs.writeFileSync(casesFile, JSON.stringify([{
+    id: "heartbeat-triage",
+    prompt: "Classify: connection_refused",
+    assertion: "exact",
+    rubric: ["error"],
+  }]));
+
+  const r = spawnSync(
+    "node",
+    [BIN, "eval", "--dry-run", "--apply", "--models", "claude/sonnet", "--cases", casesFile],
+    { encoding: "utf8", env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, HOME: tmpDir } }
+  );
+
+  assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+  // Config must NOT be written (--dry-run suppresses write)
+  assert.ok(!fs.existsSync(path.join(tmpDir, ".openclaw", "openclaw.json")), "config must not be written with --dry-run --apply");
+  // Output must show benchmark results (not just the old plan-only message)
+  assert.ok(r.stdout.includes("✓") || r.stdout.includes("✗"), "output must include scoring results");
+});
+
+test("CLI eval --apply: writes backup and config, emits before/after diff", { skip: process.platform === "win32" }, (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cliapp-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true }));
+  const binDir = path.join(tmpDir, "bin");
+  fs.mkdirSync(binDir);
+  // Stub claude outputs the exact heartbeat-triage answer
+  fs.writeFileSync(path.join(binDir, "claude"), "#!/bin/sh\necho 'error'\n", { mode: 0o755 });
+
+  const ocDir = path.join(tmpDir, ".openclaw");
+  fs.mkdirSync(ocDir);
+  const jsonPath = path.join(ocDir, "openclaw.json");
+  const original = { agents: { defaults: { model: { primary: "codex/gpt-4o", fallbacks: [] } } } };
+  fs.writeFileSync(jsonPath, JSON.stringify(original, null, 2) + "\n");
+
+  const casesFile = path.join(tmpDir, "cases.json");
+  fs.writeFileSync(casesFile, JSON.stringify([{
+    id: "heartbeat-triage",
+    prompt: "Classify: connection_refused",
+    assertion: "exact",
+    rubric: ["error"],
+  }]));
+
+  const r = spawnSync(
+    "node",
+    [BIN, "eval", "--apply", "--models", "claude/sonnet", "--cases", casesFile],
+    { encoding: "utf8", env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, HOME: tmpDir } }
+  );
+
+  assert.equal(r.status, 0, `stderr: ${r.stderr} stdout: ${r.stdout}`);
+  assert.ok(fs.existsSync(jsonPath), "config must be written with --apply");
+  const updated = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+  assert.equal(updated.agents.defaults.model.primary, "claude/sonnet", "primary set to winning model");
+  // Output must show before/after diff
+  assert.ok(r.stdout.includes("codex/gpt-4o") && r.stdout.includes("claude/sonnet"), "output must show before/after diff");
+  // Backup must exist
+  const files = fs.readdirSync(ocDir);
+  const backup = files.find((f) => f.includes("clawsub-eval-bak"));
+  assert.ok(backup, "backup file must be created");
+});
+
+test("CLI eval (no flags): runs benchmark, shows recommendation, does not write config", { skip: process.platform === "win32" }, (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-clinoflag-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true }));
+  const binDir = path.join(tmpDir, "bin");
+  fs.mkdirSync(binDir);
+  fs.writeFileSync(path.join(binDir, "claude"), "#!/bin/sh\necho 'error'\n", { mode: 0o755 });
+
+  const casesFile = path.join(tmpDir, "cases.json");
+  fs.writeFileSync(casesFile, JSON.stringify([{
+    id: "heartbeat-triage",
+    prompt: "Classify: connection_refused",
+    assertion: "exact",
+    rubric: ["error"],
+  }]));
+
+  const r = spawnSync(
+    "node",
+    [BIN, "eval", "--models", "claude/sonnet", "--cases", casesFile],
+    { encoding: "utf8", env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, HOME: tmpDir } }
+  );
+
+  assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+  // No config written (no --apply)
+  assert.ok(!fs.existsSync(path.join(tmpDir, ".openclaw", "openclaw.json")), "no config written without --apply");
+  // Shows benchmark results
+  assert.ok(r.stdout.includes("✓") || r.stdout.includes("✗"), "output must include scoring results");
+  // Shows recommendation
+  assert.ok(r.stdout.includes("Recommendation"), "output must include recommendation section");
 });

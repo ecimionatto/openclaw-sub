@@ -16,6 +16,10 @@ const HARD_GATE_PATTERNS = [
   /timed?\s*out/i,
 ];
 
+// Baselines for cost-normalized scoring
+const ZERO_COST_BASELINE_USD = 0.01;   // local ≈ $0.01/run paid equivalent
+const UNKNOWN_COST_BASELINE_USD = 1.0; // unknown pricing → quality-only tier
+
 // Same quota pool = same subscription; cross-pool diversity in fallback chain
 export const QUOTA_POOL = {
   claude: "anthropic",
@@ -63,7 +67,8 @@ export function validateModels(models) {
 
 // Deterministic per-case assertion: each case passes (true) or fails (false).
 // assertion "exact" — response must equal one rubric word (case-insensitive).
-// assertion "json"  — response must be valid JSON whose top-level keys include all rubric entries.
+// assertion "json"  — response must be valid JSON; rubric entries of "key" check presence,
+//                     "key=value" check presence and string value equality.
 // assertion "contains" (default) — all rubric terms must appear as substrings (AND, not OR).
 export function checkCase(response, { rubric, assertion = "contains" } = {}) {
   if (!Array.isArray(rubric) || rubric.length === 0) return true;
@@ -75,7 +80,13 @@ export function checkCase(response, { rubric, assertion = "contains" } = {}) {
     try {
       const parsed = JSON.parse(text);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-      return rubric.every((k) => String(k) in parsed);
+      return rubric.every((k) => {
+        const eqIdx = String(k).indexOf("=");
+        if (eqIdx < 0) return String(k) in parsed;
+        const key = String(k).slice(0, eqIdx);
+        const val = String(k).slice(eqIdx + 1);
+        return key in parsed && String(parsed[key]) === val;
+      });
     } catch {
       return false;
     }
@@ -88,6 +99,15 @@ export function isHardGated(text) {
   return HARD_GATE_PATTERNS.some((re) => re.test(String(text || "")));
 }
 
+// Classify provider failure without exposing raw credentials or response content
+function classifyFailure(text) {
+  const t = String(text || "");
+  if (/model[_\s-]?not[_\s-]?found/i.test(t)) return "model_not_found";
+  if (/auth[_\s-]?expired|authentication[_\s-]?required|invalid[_\s-]?api[_\s-]?key|unauthorized/i.test(t)) return "auth_failed";
+  if (/timed?\s*out/i.test(t)) return "timeout";
+  return "provider_error";
+}
+
 function estimateCostUsd(provider, promptChars, responseChars) {
   const pricing = PROVIDER_PRICING[provider];
   if (!pricing) return null; // unknown pricing — not the same as zero-cost
@@ -97,19 +117,18 @@ function estimateCostUsd(provider, promptChars, responseChars) {
   return inp * pricing.inputPerM + out * pricing.outputPerM;
 }
 
-// Composite ranking score:
-// - null cost (unknown pricing): mid-tier — cannot win solely on unknown cost
-// - zero cost (local/ollama): high reward, latency still matters
-// - paid: quality / cost with latency tiebreaker
+// Composite ranking score: cost-normalized quality with latency tiebreaker.
+// All cost tiers use the same quality/cost formula with defined baselines:
+//   zero cost (local): ZERO_COST_BASELINE_USD — rewards local over expensive paid, not over cheap paid
+//   unknown pricing:   UNKNOWN_COST_BASELINE_USD — quality-only tier, lowest priority
+//   paid:              actual estimated cost
 export function computeScore(rubricPassRate, estimatedCostUsd, latencyMs) {
   const latencyFactor = latencyMs > 0 ? 1 / (1 + latencyMs / 60_000) : 1;
-  if (estimatedCostUsd === null) {
-    return rubricPassRate * 10_000 * latencyFactor;
-  }
-  if (estimatedCostUsd === 0) {
-    return rubricPassRate * 1_000_000 * latencyFactor;
-  }
-  return (rubricPassRate / estimatedCostUsd) * latencyFactor;
+  const cost =
+    estimatedCostUsd === null ? UNKNOWN_COST_BASELINE_USD
+    : estimatedCostUsd === 0 ? ZERO_COST_BASELINE_USD
+    : estimatedCostUsd;
+  return (rubricPassRate / cost) * latencyFactor;
 }
 
 export function scoreModels(models, cases, { runner } = {}) {
@@ -124,7 +143,7 @@ export function scoreModels(models, cases, { runner } = {}) {
     let hardGateReason = null;
 
     for (const c of cases) {
-      const { output = "", error = "", latencyMs = 0, exitCode = 0, timedOut = false } = runner(model, c.prompt);
+      const { output = "", error = "", latencyMs = 0, exitCode = -1, timedOut = false } = runner(model, c.prompt);
 
       if (timedOut) {
         available = false;
@@ -133,13 +152,13 @@ export function scoreModels(models, cases, { runner } = {}) {
       }
       if (exitCode !== 0) {
         available = false;
-        const firstLine = String(error || output).split("\n")[0];
-        hardGateReason = `exit ${exitCode}${firstLine ? ": " + firstLine : ""}`;
+        hardGateReason = `exit ${exitCode}: ${classifyFailure(error || output)}`;
         break;
       }
-      if (isHardGated(error) || isHardGated(output)) {
+      // Only check hard-gate patterns on stderr to avoid false positives from valid stdout
+      if (isHardGated(error)) {
         available = false;
-        hardGateReason = (error || output).split("\n")[0];
+        hardGateReason = classifyFailure(error);
         break;
       }
 
@@ -152,15 +171,17 @@ export function scoreModels(models, cases, { runner } = {}) {
     }
 
     if (!available) {
-      return { ...model, available: false, hardGateReason, rubricPassRate: 0, latencyMs: null, estimatedCostUsd: null, score: 0 };
+      return { ...model, available: false, hardGateReason, rubricPassRate: 0, latencyMs: null, estimatedCostUsd: null, qualityPerCost: null, score: 0 };
     }
 
     const rubricPassRate = totalCases > 0 ? passedCases / totalCases : 0;
     const latencyMs = totalCases > 0 ? Math.round(totalLatencyMs / totalCases) : 0;
     const estimatedCostUsd = estimateCostUsd(model.provider, totalPromptChars, totalResponseChars);
     const score = computeScore(rubricPassRate, estimatedCostUsd, latencyMs);
+    const qualityPerCost =
+      estimatedCostUsd !== null && estimatedCostUsd > 0 ? rubricPassRate / estimatedCostUsd : null;
 
-    return { ...model, available: true, rubricPassRate, latencyMs, estimatedCostUsd, score };
+    return { ...model, available: true, rubricPassRate, latencyMs, estimatedCostUsd, qualityPerCost, score };
   });
 }
 
@@ -210,9 +231,10 @@ export function applyChain({ primary, fallbacks, homeDir } = {}) {
   let backupPath = null;
   if (sourceSnapshot !== null) {
     const ts = new Date().toISOString().replace(/[:.]/g, "-");
-    backupPath = path.join(ocDir, `openclaw.json.clawsub-eval-bak.${ts}`);
-    // Write backup from the snapshot — not a re-read — so backup and update are always consistent
-    fs.writeFileSync(backupPath, sourceSnapshot);
+    const nonce = Math.random().toString(36).slice(2, 8);
+    backupPath = path.join(ocDir, `openclaw.json.clawsub-eval-bak.${ts}.${nonce}`);
+    // Write backup with restrictive permissions regardless of umask
+    fs.writeFileSync(backupPath, sourceSnapshot, { mode: 0o600 });
   }
 
   const agents = existing.agents && typeof existing.agents === "object" ? existing.agents : {};
@@ -234,15 +256,9 @@ export function applyChain({ primary, fallbacks, homeDir } = {}) {
   };
 
   fs.mkdirSync(ocDir, { recursive: true });
-  // Atomic replacement: write to temp file then rename to avoid partial writes
+  // Atomic replacement with restrictive permissions from the start
   const tmpPath = jsonPath + ".clawsub-eval.tmp." + process.pid;
-  fs.writeFileSync(tmpPath, JSON.stringify(updated, null, 2) + "\n");
-  if (sourceSnapshot !== null) {
-    try {
-      const stat = fs.statSync(jsonPath);
-      fs.chmodSync(tmpPath, stat.mode);
-    } catch {}
-  }
+  fs.writeFileSync(tmpPath, JSON.stringify(updated, null, 2) + "\n", { mode: 0o600 });
   fs.renameSync(tmpPath, jsonPath);
 
   return { jsonPath, backupPath, updated, previous: existing };
@@ -262,10 +278,10 @@ function parseModels(spec) {
 
 export function getDefaultModels(homeDir) {
   const BASE = [
-    { id: "claude", provider: "claude" },
-    { id: "codex", provider: "codex" },
-    { id: "agy", provider: "agy" },
-    { id: "ollama", provider: "ollama" },
+    { id: "claude/sonnet", provider: "claude" },
+    { id: "codex/gpt-4o", provider: "codex" },
+    { id: "agy/gemini-2.0-flash", provider: "agy" },
+    { id: "ollama/llama3", provider: "ollama" },
   ];
   try {
     const jsonPath = path.join(homeDir || os.homedir(), ".openclaw", "openclaw.json");
@@ -282,14 +298,15 @@ export function getDefaultModels(homeDir) {
   }
 }
 
-export function runEval({ casesFile, models: modelSpec, dryRun = true, apply = false, homeDir, runner } = {}) {
+export function runEval({ casesFile, models: modelSpec, dryRun = false, apply = false, homeDir, runner } = {}) {
   const cases = loadCases(casesFile);
   validateCases(cases);
 
   const models = modelSpec ? parseModels(modelSpec) : getDefaultModels(homeDir);
   validateModels(models);
 
-  if (dryRun) {
+  if (!runner) {
+    // No runner → list plan only
     return {
       dryRun: true,
       models: models.map((m) => m.id),
@@ -298,18 +315,16 @@ export function runEval({ casesFile, models: modelSpec, dryRun = true, apply = f
     };
   }
 
-  if (!runner) throw new Error("runner is required for live scoring");
-
   const scored = scoreModels(models, cases, { runner });
   const recommendation = recommendChain(scored);
 
   let applied = null;
-  if (apply) {
+  if (apply && !dryRun) {
     if (!recommendation.primary) {
-      return { dryRun: false, scored, recommendation, applied: null, error: "no eligible primary model found — cannot apply" };
+      return { dryRun, scored, recommendation, applied: null, error: "no eligible primary model found — cannot apply" };
     }
     applied = applyChain({ ...recommendation, homeDir });
   }
 
-  return { dryRun: false, scored, recommendation, applied };
+  return { dryRun, scored, recommendation, applied };
 }

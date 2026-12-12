@@ -679,7 +679,9 @@ function makeCliRunner({ timeoutMs = 30_000 } = {}) {
     if (!providerDef || !providerDef.buildCommand) {
       return { output: "", error: `no provider definition for ${model.provider}`, exitCode: 127, timedOut: false, latencyMs: 0 };
     }
-    const { command, args, input } = providerDef.buildCommand(prompt);
+    const parts = model.id.split("/");
+    const opts = parts.length > 1 ? { model: parts.slice(1).join("/") } : {};
+    const { command, args, input } = providerDef.buildCommand(prompt, opts);
     const start = Date.now();
     const res = spawnSync(command, args, {
       input: input !== undefined ? input : undefined,
@@ -905,18 +907,20 @@ function main() {
       return;
     }
     if (!evalSubcmd) {
-      // --dry-run always suppresses writes, even when combined with --apply
       const forceDryRun = !!flags["dry-run"];
-      const dryRun = forceDryRun || !flags.apply;
       const doApply = Boolean(flags.apply) && !forceDryRun;
+      // benchmark runs for: (a) default invocation, (b) --apply, (c) --dry-run --apply
+      const shouldBenchmark = !forceDryRun || Boolean(flags.apply);
+      // plan-only (no runner) only for bare --dry-run with no --apply
+      const dryRunPlanOnly = forceDryRun && !flags.apply;
 
       const result = runEval({
         casesFile: flags.cases,
         models: flags.models ? String(flags.models) : undefined,
-        dryRun,
+        dryRun: dryRunPlanOnly ? true : forceDryRun,
         apply: doApply,
         homeDir: undefined,
-        runner: dryRun ? undefined : makeCliRunner(),
+        runner: shouldBenchmark ? makeCliRunner() : undefined,
       });
 
       if (result.error) {
@@ -926,7 +930,7 @@ function main() {
 
       if (flags.json) {
         // Emit only primary/fallback fields to avoid exposing credentials in full config
-        if (result.dryRun) {
+        if (result.dryRun && !result.scored) {
           console.log(JSON.stringify({ dryRun: true, models: result.models, cases: result.cases, note: result.note }, null, 2));
         } else {
           const rec = result.recommendation;
@@ -940,6 +944,7 @@ function main() {
               rubricPassRate: m.rubricPassRate,
               latencyMs: m.latencyMs,
               estimatedCostUsd: m.estimatedCostUsd,
+              qualityPerCost: m.qualityPerCost ?? null,
               score: m.score,
               hardGateReason: m.hardGateReason,
             })),
@@ -957,13 +962,14 @@ function main() {
           }, null, 2));
         }
       } else {
-        if (result.dryRun) {
+        if (result.dryRun && !result.scored) {
           console.log(`\u{1F9EA} clawsub eval (dry-run)\n`);
           console.log(`Models:  ${result.models.join(", ")}`);
           console.log(`Cases:   ${result.cases.join(", ")}`);
           console.log(`\nNote: ${result.note}`);
         } else {
-          console.log(`\u{1F9EA} clawsub eval\n`);
+          const label = result.dryRun ? `\u{1F9EA} clawsub eval (dry-run — no writes)\n` : `\u{1F9EA} clawsub eval\n`;
+          console.log(label);
           for (const m of result.scored) {
             const gate = m.available ? "" : ` [REJECTED: ${m.hardGateReason}]`;
             const rate = m.available ? ` rubric=${Math.round(m.rubricPassRate * 100)}%` : "";
@@ -974,8 +980,9 @@ function main() {
                 : m.available
                   ? " est_cost=unknown"
                   : "";
-            const qpc = m.available && m.score > 0 ? ` score=${m.score.toFixed(2)}` : "";
-            console.log(`  ${m.available ? "✓" : "✗"} ${m.id}${rate}${lat}${cost}${qpc}${gate}`);
+            const qpc = m.available && m.qualityPerCost != null ? ` quality_per_cost=${m.qualityPerCost.toFixed(2)}` : "";
+            const composite = m.available && m.score > 0 ? ` composite=${m.score.toFixed(2)}` : "";
+            console.log(`  ${m.available ? "✓" : "✗"} ${m.id}${rate}${lat}${cost}${qpc}${composite}${gate}`);
           }
           if (result.recommendation.primary) {
             console.log(`\nRecommendation:`);
