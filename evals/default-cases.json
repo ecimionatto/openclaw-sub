@@ -1,0 +1,32 @@
+[
+  {
+    "id": "heartbeat-triage",
+    "title": "Heartbeat triage",
+    "prompt": "Classify this service event as OK, WARN, or ERROR. Reply with the single word only: connection_refused on port 5432 after 3 retries.",
+    "rubric": ["error"]
+  },
+  {
+    "id": "standup-synthesis",
+    "title": "Standup synthesis",
+    "prompt": "Summarize in one sentence what the team accomplished: Alice deployed auth service fix. Bob is blocked on the database migration. Carol completed the UI refactor.",
+    "rubric": ["deployed", "blocked"]
+  },
+  {
+    "id": "incident-log-diagnosis",
+    "title": "Incident log diagnosis",
+    "prompt": "Identify the root cause type in one phrase: AttributeError: NoneType object has no attribute user_id at handler.py line 87.",
+    "rubric": ["nonetype", "attribute"]
+  },
+  {
+    "id": "diff-review",
+    "title": "Short diff review",
+    "prompt": "Does this change introduce a bug? Answer yes or no with a one-sentence explanation: -  return count + 1\n+  return count",
+    "rubric": ["yes"]
+  },
+  {
+    "id": "structured-json-output",
+    "title": "Structured CLI/JSON output",
+    "prompt": "Output only valid JSON with keys name and status, nothing else: name is auth, status is running.",
+    "rubric": ["auth", "running"]
+  }
+]

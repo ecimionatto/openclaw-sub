@@ -30,6 +30,7 @@ import {
 import { installSystemdService } from "../src/ubuntu-systemd.mjs";
 import { evalMetrics } from "../src/eval/metrics.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
+import { runEval } from "../src/eval.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
 
@@ -48,6 +49,7 @@ Usage:
   clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
   clawsub doctor [--json]
   clawsub savings [--json]
+  clawsub eval [--cases <file>] [--models <list>] [--apply] [--dry-run] [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
   clawsub eval replay --task <id> [--tasks-dir <dir>] [--json] --dry-run
   clawsub run [--session <key>] <prompt>
@@ -873,8 +875,46 @@ function main() {
       evalReplay({ taskId: flags.task, tasksDir: flags["tasks-dir"], json: flags.json });
       return;
     }
+    if (!evalSubcmd) {
+      const dryRun = flags["dry-run"] || !flags.apply;
+      const result = runEval({
+        casesFile: flags.cases,
+        models: flags.models ? String(flags.models) : undefined,
+        dryRun,
+        apply: Boolean(flags.apply),
+        homeDir: undefined,
+        runner: undefined,
+      });
+      if (flags.json) {
+        console.log(JSON.stringify(result, null, 2));
+      } else {
+        if (result.dryRun) {
+          console.log(`\u{1F9EA} clawsub eval (dry-run)\n`);
+          console.log(`Models:  ${result.models.join(", ")}`);
+          console.log(`Cases:   ${result.cases.join(", ")}`);
+          console.log(`\nNote: ${result.note}`);
+        } else {
+          console.log(`\u{1F9EA} clawsub eval\n`);
+          for (const m of result.scored) {
+            const gate = m.available ? "" : ` [REJECTED: ${m.hardGateReason}]`;
+            const rate = m.available ? ` rubric=${Math.round(m.rubricPassRate * 100)}%` : "";
+            console.log(`  ${m.available ? "✓" : "✗"} ${m.id}${rate}${gate}`);
+          }
+          if (result.recommendation.primary) {
+            console.log(`\nRecommendation:`);
+            console.log(`  primary:   ${result.recommendation.primary.id}`);
+            console.log(`  fallbacks: ${result.recommendation.fallbacks.map((f) => f.id).join(", ") || "(none)"}`);
+          }
+          if (result.applied) {
+            console.log(`\nApplied to: ${result.applied.jsonPath}`);
+            if (result.applied.backupPath) console.log(`Backup:     ${result.applied.backupPath}`);
+          }
+        }
+      }
+      return;
+    }
     console.error(`Unknown eval subcommand: ${evalSubcmd}`);
-    console.error("Available: metrics, replay");
+    console.error("Available: (no subcommand), metrics, replay");
     process.exit(1);
   }
 

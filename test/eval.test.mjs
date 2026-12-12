@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { computeMetrics, parseBoard, parseLog } from "../src/eval/metrics.mjs";
 import { listTasks, loadTask, replayDryRun } from "../src/eval/replay.mjs";
+import { applyChain, checkRubric, isHardGated, QUOTA_POOL, recommendChain, runEval, scoreModels } from "../src/eval.mjs";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "clawsub.mjs");
 
@@ -477,4 +478,167 @@ test("computeMetrics: same taskId in two different repos yields separate per-rep
   assert.equal(metrics["org/beta"].taskCount, 1);
   assert.equal(metrics["org/alpha"].firstPassApproveRate, 100);
   assert.equal(metrics["org/beta"].firstPassApproveRate, 0);
+});
+
+// ── src/eval.mjs: combo model eval ──────────────────────────────────────────
+
+test("isHardGated detects model_not_found", () => {
+  assert.ok(isHardGated("Error: model_not_found: xyz-model-7b"));
+  assert.ok(isHardGated("model not found"));
+  assert.ok(!isHardGated("response looks good"));
+});
+
+test("isHardGated detects auth_expired", () => {
+  assert.ok(isHardGated("auth_expired: session token is no longer valid"));
+  assert.ok(isHardGated("auth expired please re-login"));
+  assert.ok(!isHardGated("authenticated successfully"));
+});
+
+test("checkRubric returns 1 for empty rubric", () => {
+  assert.equal(checkRubric("anything", []), 1);
+});
+
+test("checkRubric case-insensitive keyword match", () => {
+  assert.equal(checkRubric("AttributeError NoneType", ["nonetype", "attribute"]), 1);
+  assert.equal(checkRubric("only nonetype here", ["nonetype", "attribute"]), 0.5);
+  assert.equal(checkRubric("unrelated", ["nonetype", "attribute"]), 0);
+});
+
+test("scoreModels: model_not_found output marks model unavailable", () => {
+  const models = [{ id: "test-model", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "test", rubric: ["result"] }];
+  const runner = () => ({ output: "Error: model_not_found: test-model", error: "", latencyMs: 10 });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, false);
+  assert.match(scored[0].hardGateReason, /model_not_found/);
+  assert.equal(scored[0].score, 0);
+});
+
+test("scoreModels: auth_expired in error field marks model unavailable", () => {
+  const models = [{ id: "test-model", provider: "agy" }];
+  const cases = [{ id: "c1", prompt: "test", rubric: ["result"] }];
+  const runner = () => ({ output: "", error: "auth_expired: session ended", latencyMs: 5 });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, false);
+  assert.match(scored[0].hardGateReason, /auth_expired/);
+});
+
+test("scoreModels: cost/quality ranking — cheaper provider scores higher at equal quality", () => {
+  const models = [
+    { id: "agy", provider: "agy" },
+    { id: "claude", provider: "claude" },
+  ];
+  const cases = [{ id: "c1", prompt: "x".repeat(400), rubric: ["result"] }];
+  const runner = () => ({ output: "result found here", error: "", latencyMs: 100 });
+  const scored = scoreModels(models, cases, { runner });
+  const agyScore = scored.find((m) => m.id === "agy").score;
+  const claudeScore = scored.find((m) => m.id === "claude").score;
+  assert.ok(agyScore > claudeScore, `agy score ${agyScore} should exceed claude score ${claudeScore} at equal quality`);
+});
+
+test("scoreModels: rubric pass rate is proportional to matched keywords", () => {
+  const models = [{ id: "m", provider: "agy" }];
+  const cases = [{ id: "c1", prompt: "classify", rubric: ["error", "warn", "ok"] }];
+  const runner = () => ({ output: "the answer is ERROR and also WARN", error: "", latencyMs: 0 });
+  const scored = scoreModels(models, cases, { runner });
+  assert.ok(Math.abs(scored[0].rubricPassRate - 2 / 3) < 0.01);
+});
+
+test("recommendChain: selects highest-scoring available model as primary", () => {
+  const scored = [
+    { id: "agy", provider: "agy", available: true, score: 500 },
+    { id: "claude", provider: "claude", available: true, score: 200 },
+    { id: "codex", provider: "codex", available: true, score: 100 },
+  ];
+  const rec = recommendChain(scored);
+  assert.equal(rec.primary.id, "agy");
+});
+
+test("recommendChain: cross-provider diversity — no duplicate quota pool in top 2", () => {
+  const scored = [
+    { id: "claude", provider: "claude", available: true, score: 300 },
+    { id: "codex", provider: "codex", available: true, score: 200 },
+    { id: "agy", provider: "agy", available: true, score: 100 },
+  ];
+  const rec = recommendChain(scored);
+  assert.equal(rec.primary.id, "claude");
+  assert.ok(rec.fallbacks.length >= 1, "should have at least one fallback");
+  const primaryPool = QUOTA_POOL[rec.primary.provider];
+  for (const fb of rec.fallbacks) {
+    assert.notEqual(QUOTA_POOL[fb.provider], primaryPool, `fallback ${fb.id} shares quota pool with primary`);
+  }
+});
+
+test("recommendChain: same-quota-pool runner-up is skipped for fallback", () => {
+  const scored = [
+    { id: "claude", provider: "claude", available: true, score: 300 },
+    { id: "claude2", provider: "claude", available: true, score: 250 },
+    { id: "agy", provider: "agy", available: true, score: 100 },
+  ];
+  const rec = recommendChain(scored);
+  assert.equal(rec.primary.id, "claude");
+  assert.equal(rec.fallbacks.length, 1, "second claude (same pool) must be skipped");
+  assert.equal(rec.fallbacks[0].id, "agy");
+});
+
+test("recommendChain: returns null primary when all unavailable", () => {
+  const scored = [
+    { id: "a", provider: "claude", available: false, score: 0 },
+    { id: "b", provider: "agy", available: false, score: 0 },
+  ];
+  const rec = recommendChain(scored);
+  assert.equal(rec.primary, null);
+  assert.deepEqual(rec.fallbacks, []);
+});
+
+test("applyChain: writes backup and updates agents.defaults.model in openclaw.json", (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-eval-apply-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true }));
+  const ocDir = path.join(tmpDir, ".openclaw");
+  fs.mkdirSync(ocDir);
+  const jsonPath = path.join(ocDir, "openclaw.json");
+  fs.writeFileSync(jsonPath, JSON.stringify({ some: "value" }, null, 2) + "\n");
+
+  const primary = { id: "agy", provider: "agy" };
+  const fallbacks = [{ id: "claude", provider: "claude" }];
+  const result = applyChain({ primary, fallbacks, homeDir: tmpDir });
+
+  assert.ok(fs.existsSync(result.backupPath), "backup file must exist");
+  const updated = JSON.parse(fs.readFileSync(result.jsonPath, "utf8"));
+  assert.equal(updated.agents.defaults.model.primary, "agy");
+  assert.deepEqual(updated.agents.defaults.model.fallbacks, ["claude"]);
+  assert.equal(updated.some, "value", "pre-existing keys must be preserved");
+});
+
+test("applyChain: no backup created when openclaw.json does not exist", (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-eval-nofile-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true }));
+  const primary = { id: "codex", provider: "codex" };
+  const result = applyChain({ primary, fallbacks: [], homeDir: tmpDir });
+  assert.equal(result.backupPath, null);
+  assert.ok(fs.existsSync(result.jsonPath));
+});
+
+test("runEval dry-run returns plan without scoring models", () => {
+  const result = runEval({ dryRun: true });
+  assert.equal(result.dryRun, true);
+  assert.ok(Array.isArray(result.models));
+  assert.ok(Array.isArray(result.cases));
+  assert.ok(result.cases.length >= 5, "should load at least 5 default cases");
+  assert.ok(!result.scored, "dry-run must not include scored data");
+});
+
+test("eval combo CLI --dry-run --json outputs valid JSON plan", () => {
+  const r = spawnSync("node", [BIN, "eval", "--dry-run", "--json"], { encoding: "utf8" });
+  assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.dryRun, true);
+  assert.ok(Array.isArray(out.models));
+  assert.ok(Array.isArray(out.cases));
+});
+
+test("eval combo CLI --dry-run human output exits 0", () => {
+  const r = spawnSync("node", [BIN, "eval", "--dry-run"], { encoding: "utf8" });
+  assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+  assert.ok(r.stdout.includes("dry-run"));
 });
