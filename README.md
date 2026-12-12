@@ -19,6 +19,12 @@ Before switching CLIs, `clawsub` packages the conversation context — decisions
 edited, what to do next — into a structured handoff document. The incoming CLI picks it up and
 continues from where the last one stopped. **Context survives the switch.**
 
+> **What the baton provides:** a bounded text recap of the most recent turns across providers,
+> injected as a system prompt. It does **not** restore native tool state (open files, shell
+> history, IDE context); that depends on the receiving provider's own session mechanism. Use
+> `clawsub` worktree snapshots and mid-turn handoffs (`--capture-worktree`) to preserve
+> file-level state across switches.
+
 It also fixes three other 24/7 failure modes:
 
 - **0ms quota failover** — reads the CLI's exact reset timestamp and skips it instantly; no
@@ -113,7 +119,11 @@ OPENCLAW_VERSION=2026.11.0 CLAWSUB_CHAIN=claude,codex,agy \
 
 After `openclaw gateway install` creates `~/.config/systemd/user/openclaw-gateway.service`,
 install the clawsub PATH drop-in so the failover chain resolves `claude`, `codex`, `agy`,
-`gemini` correctly under systemd (which does not inherit your login shell's PATH):
+`gemini` correctly under systemd (which does not inherit your login shell's PATH).
+
+> **XDG_CONFIG_HOME:** If `XDG_CONFIG_HOME` is set to an absolute path, `clawsub` resolves all
+> systemd paths under that directory instead of `~/.config`. If `XDG_CONFIG_HOME` is unset,
+> empty, or a relative path, it falls back to `~/.config`.
 
 ```bash
 # Dry-run to preview the drop-in and PATH
@@ -128,7 +138,8 @@ npx github:ecimionatto/openclaw-sub install-systemd --enable
 ```
 
 The drop-in is written to `~/.config/systemd/user/openclaw-gateway.service.d/clawsub.conf`
-and contains only:
+(or `$XDG_CONFIG_HOME/systemd/user/openclaw-gateway.service.d/clawsub.conf` when
+`XDG_CONFIG_HOME` is set to an absolute path) and contains only:
 
 ```ini
 [Service]
@@ -236,6 +247,21 @@ clawsub install-skill --workspace ~/clawbot/workspace
 - **`quotaReservationWindows`** — reserves allowance ahead of your morning standup and evening reports
 - **Smart reset parsing** — parses `usage_limit_reached: resets 6:50pm` to an exact timestamp
   and skips that CLI in 0ms until it resets
+
+### Chain timeout budget
+
+| Setting | Default | Description |
+| :--- | :--- | :--- |
+| `perAttemptTimeoutMs` | `900000` (15 min) | Maximum ms to wait for a single provider attempt. If the CLI hangs, it is killed and the next provider is tried. |
+| `chainDeadlineMs` | *(none)* | Optional wall-clock budget for the entire fallback chain. Once elapsed, remaining providers are skipped. The per-attempt timeout is capped to the remaining budget. |
+
+Example `.clawsubrc`:
+```json
+{
+  "perAttemptTimeoutMs": 30000,
+  "chainDeadlineMs": 90000
+}
+```
 
 ---
 

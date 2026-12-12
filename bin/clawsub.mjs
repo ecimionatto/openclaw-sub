@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import {
+  compactBatonSession,
   getSessionBaton,
   loadBatonStore,
   saveBatonStore,
@@ -44,7 +45,7 @@ Usage:
   clawsub install-skill [--workspace <path>] [--global]
   clawsub version [--json]
   clawsub status [--short] [--json]
-  clawsub baton [--session <key>] [--clear] [--json]
+  clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
   clawsub doctor [--json]
   clawsub savings [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
@@ -642,14 +643,28 @@ function cmdSavings(flags) {
   }
   console.log(`Total Turns Routed:  ${result.turnsTracked}`);
   console.log(`Days Tracked:        ${result.daysTracked}`);
-  console.log(`Total API Cost Saved: $${result.totalSavedUsd.toFixed(4)}`);
-  console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
-  console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
+  const pricedCount = result.byProvider.filter((p) => p.pricingKnown).length;
+  const unpricedCount = result.byProvider.filter((p) => !p.pricingKnown).length;
+  if (pricedCount === 0) {
+    console.log(`Est. API-Equiv. Cost: unavailable (no pricing data for tracked providers)`);
+  } else if (unpricedCount > 0) {
+    console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (priced providers only; subscription fees & cache overhead excluded)`);
+  } else {
+    console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (subscription fees & cache overhead excluded)`);
+  }
+  if (pricedCount === 0) {
+    console.log(`Daily Average:        unavailable`);
+    console.log(`Monthly Projection:   unavailable\n`);
+  } else {
+    console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
+    console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
+  }
   console.log("By Provider:");
   for (const p of result.byProvider) {
+    const savedStr = p.savedUsd !== null ? `$${p.savedUsd.toFixed(4)} est. API-equiv.` : "pricing unknown";
     console.log(
       `  • ${p.provider.padEnd(8)} (${p.label}): ${p.turnCount} turns, ` +
-        `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens → $${p.savedUsd.toFixed(4)} saved`
+        `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens → ${savedStr}`
     );
   }
 }
@@ -699,6 +714,31 @@ function cmdBaton(flags) {
     delete store.sessions[sessionKey];
     saveBatonStore(store, stateDir);
     console.log(`✓ Cleared shared session baton for session '${sessionKey}'`);
+    return;
+  }
+
+  if (flags.compact) {
+    let maxTurns = 2;
+    if (flags["max-turns"] !== undefined) {
+      const raw = String(flags["max-turns"]);
+      if (!/^\d+$/.test(raw)) {
+        console.error(`Error: --max-turns must be a positive integer, got: '${raw}'`);
+        process.exit(1);
+      }
+      maxTurns = Number(raw);
+      if (maxTurns < 1) {
+        console.error(`Error: --max-turns must be >= 1, got: ${maxTurns}`);
+        process.exit(1);
+      }
+    }
+    const result = compactBatonSession(sessionKey, { maxTurns, stateDir });
+    if (flags.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(
+        `✓ Compacted session '${sessionKey}': ${result.compacted} turns condensed, ${result.kept} turns kept`
+      );
+    }
     return;
   }
 

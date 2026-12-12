@@ -61,6 +61,23 @@ function truncateText(text, maxChars = MAX_TEXT_CHARS) {
   return cleaned.slice(0, maxChars) + "... [truncated]";
 }
 
+const SECRET_PATTERNS = [
+  /sk-[A-Za-z0-9_-]{20,}/g,
+  /ghp_[A-Za-z0-9]{36}/g,
+  /github_pat_[A-Za-z0-9_]{82}/g,
+  /AKIA[A-Z0-9]{16}/g,
+  /Bearer\s+[A-Za-z0-9\-._~+/]+=*/g,
+];
+
+export function redactSecrets(text) {
+  if (!text || typeof text !== "string") return text;
+  let result = text;
+  for (const pattern of SECRET_PATTERNS) {
+    result = result.replace(pattern, "[REDACTED]");
+  }
+  return result;
+}
+
 /**
  * Captures git workspace/worktree state (modified/untracked files + diff stat)
  * when a model runs out of credits mid-task so the fallback model knows what was already changed.
@@ -111,8 +128,8 @@ export function recordMidTurnCreditExhaustion(
   session.pendingMidTurnHandoff = {
     failedProvider,
     failedAt: now.toISOString(),
-    prompt: truncateText(prompt, 800),
-    partialOutput: truncateText(partialOutput, 800),
+    prompt: truncateText(redactSecrets(prompt), 800),
+    partialOutput: truncateText(redactSecrets(partialOutput), 800),
     worktree,
   };
   return session.pendingMidTurnHandoff;
@@ -144,8 +161,8 @@ export function recordCompletedTurn(
     turnId,
     timestamp: now.toISOString(),
     provider,
-    prompt: truncateText(prompt),
-    response: truncateText(response),
+    prompt: truncateText(redactSecrets(prompt)),
+    response: truncateText(redactSecrets(response)),
   });
 
   if (session.turns.length > MAX_TURNS_STORED) {
@@ -158,37 +175,66 @@ export function recordCompletedTurn(
   return turnId;
 }
 
-/**
- * Builds the cross-model Session Pass-Down header for `targetProvider`.
- *
- * Includes:
- *  1. Delta turns that occurred on OTHER models since `targetProvider` was last active
- *     (solves both A -> B failover AND B -> A recovery when primary credits reset!).
- *  2. Mid-turn partial progress + modified files if the previous model ran out of credit mid-execution.
- *
- * Returns `null` if `targetProvider` is already caught up and there is no mid-turn handoff.
- */
-export function buildSessionHandoffHeader(store, { sessionKey = "main", targetProvider }) {
+function _buildHandoffResult(store, { sessionKey = "main", targetProvider }) {
   const session = getSessionBaton(store, sessionKey);
   const lastSeen = session.lastSeenTurnByProvider[targetProvider] || 0;
-  const missedTurns = session.turns
-    .filter((t) => t.turnId > lastSeen && t.provider !== targetProvider)
-    .slice(-MAX_HANDOFF_TURNS);
+  const allMissedInBuffer = session.turns
+    .filter((t) => t.turnId > lastSeen && t.provider !== targetProvider);
+  const missedTurns = allMissedInBuffer.slice(-MAX_HANDOFF_TURNS);
 
   const midTurn = session.pendingMidTurnHandoff;
   const hasMidTurn = Boolean(midTurn && midTurn.failedProvider !== targetProvider);
 
-  if (missedTurns.length === 0 && !hasMidTurn) {
+  const shownCount = missedTurns.length;
+  const bufferedMissedCount = allMissedInBuffer.length;
+  const omittedFromBuffer = bufferedMissedCount - shownCount;
+
+  // knownCounter: true for new stores where turnCounter is a non-negative integer; false for legacy stores.
+  const knownCounter = Number.isInteger(session.turnCounter) && session.turnCounter >= 0;
+  const firstBufferedId = session.turns.length > 0 ? session.turns[0].turnId : null;
+  const evictedMissedCount = knownCounter
+    ? firstBufferedId != null
+      ? Math.max(0, firstBufferedId - 1 - lastSeen)
+      : Math.max(0, session.turnCounter - lastSeen)
+    : null;
+
+  const isLegacy = !knownCounter;
+  const hasKnownEviction = evictedMissedCount != null && evictedMissedCount > 0;
+  const hasKnownOmission = omittedFromBuffer > 0 || hasKnownEviction;
+
+  const coverage = {
+    shown: shownCount,
+    bufferedMissed: bufferedMissedCount,
+    omittedFromBuffer,
+    evictedMissed: evictedMissedCount,
+    isLegacy,
+  };
+
+  if (missedTurns.length === 0 && !hasMidTurn && !hasKnownOmission) {
     return null;
   }
 
   const lines = [
     `[CLAWSUB SHARED SESSION BATON — HANDOFF TO ${targetProvider.toUpperCase()}]`,
     "You are continuing an active session across multiple subscription CLI models.",
+    "This baton supplies a bounded recap of recent turns; native tool-state resume depends on the receiving provider's own session mechanism.",
     "Maintain seamless continuity with the prior turns and decisions below — do not restart or re-ask answered questions.",
   ];
 
-  if (missedTurns.length > 0) {
+  if (hasKnownOmission) {
+    const totalEvicted = evictedMissedCount ?? 0;
+    const totalOmitted = omittedFromBuffer + totalEvicted;
+    if (isLegacy) {
+      lines.push(`[Coverage: showing last ${shownCount} of ~${bufferedMissedCount}+ missed turns — ${omittedFromBuffer} omitted; prior eviction history unknown]`);
+    } else if (hasKnownEviction) {
+      const totalMissed = bufferedMissedCount + evictedMissedCount;
+      lines.push(`[Coverage: showing last ${shownCount} of ${totalMissed} missed turns — ${totalOmitted} omitted (${evictedMissedCount} evicted from buffer)]`);
+    } else {
+      lines.push(`[Coverage: showing last ${shownCount} of ${bufferedMissedCount} missed turns — ${omittedFromBuffer} omitted]`);
+    }
+  }
+
+  if (shownCount > 0) {
     lines.push("", "--- Prior Turns Completed on Other Models ---");
     for (const t of missedTurns) {
       lines.push(`[Turn #${t.turnId} via ${t.provider}]`);
@@ -218,7 +264,83 @@ export function buildSessionHandoffHeader(store, { sessionKey = "main", targetPr
   }
 
   lines.push("[END CLAWSUB SESSION BATON]", "");
-  return lines.join("\n");
+  return { text: lines.join("\n"), coverage };
+}
+
+/**
+ * Builds the cross-model Session Pass-Down header for `targetProvider`.
+ *
+ * Returns the header string, or `null` if `targetProvider` is already caught up and there is no
+ * mid-turn handoff. For structured coverage metadata, use `injectSessionBaton`.
+ */
+export function buildSessionHandoffHeader(store, { sessionKey = "main", targetProvider }) {
+  const result = _buildHandoffResult(store, { sessionKey, targetProvider });
+  return result ? result.text : null;
+}
+
+/**
+ * Compacts a session's turn history in-place, condensing all turns older than the most recent
+ * `maxTurns` into a single summary entry. Writes the updated store back to disk.
+ *
+ * Returns `{ compacted, kept }` counts.
+ */
+export function compactBatonSession(sessionKey = "main", { maxTurns = 2, maxCharsPerTurn, stateDir } = {}) {
+  if (!Number.isInteger(maxTurns) || maxTurns < 1) {
+    throw new RangeError(`maxTurns must be a positive integer, got: ${maxTurns}`);
+  }
+
+  const dir = stateDir || getDefaultStateDir();
+  const store = loadBatonStore(dir);
+  const session = getSessionBaton(store, sessionKey);
+  const turns = session.turns;
+
+  const redactAndMaybeTruncate = (t) => ({
+    ...t,
+    prompt: maxCharsPerTurn
+      ? truncateText(redactSecrets(t.prompt), maxCharsPerTurn)
+      : redactSecrets(t.prompt),
+    response: maxCharsPerTurn
+      ? truncateText(redactSecrets(t.response), maxCharsPerTurn)
+      : redactSecrets(t.response),
+  });
+
+  // If the first turn is already a compacted summary, extract how many real turns it represents.
+  const existingSummaryCount =
+    turns.length > 0 && turns[0].provider === "[compacted]"
+      ? (turns[0]._summarizedCount ?? 1)
+      : 0;
+  const nonSummaryTurns = existingSummaryCount > 0 ? turns.slice(1) : turns;
+
+  if (nonSummaryTurns.length <= maxTurns) {
+    // Nothing new to compact, but still apply redaction to kept turns.
+    const keptTurns = nonSummaryTurns.map(redactAndMaybeTruncate);
+    if (existingSummaryCount > 0) {
+      session.turns = [turns[0], ...keptTurns];
+    } else {
+      session.turns = keptTurns;
+    }
+    saveBatonStore(store, dir);
+    return { compacted: 0, kept: keptTurns.length };
+  }
+
+  const toCompact = nonSummaryTurns.slice(0, nonSummaryTurns.length - maxTurns);
+  const toKeep = nonSummaryTurns.slice(nonSummaryTurns.length - maxTurns);
+
+  const keptTurns = toKeep.map(redactAndMaybeTruncate);
+  const newlySummarizedCount = existingSummaryCount + toCompact.length;
+
+  const summaryEntry = {
+    turnId: toCompact[0].turnId,
+    timestamp: toCompact[0].timestamp,
+    provider: "[compacted]",
+    prompt: `[Compacted History: ${newlySummarizedCount} earlier turns]`,
+    response: "",
+    _summarizedCount: newlySummarizedCount,
+  };
+
+  session.turns = [summaryEntry, ...keptTurns];
+  saveBatonStore(store, dir);
+  return { compacted: toCompact.length, kept: keptTurns.length };
 }
 
 /**
@@ -226,11 +348,12 @@ export function buildSessionHandoffHeader(store, { sessionKey = "main", targetPr
  * or is taking over from a mid-turn credit exhaustion.
  */
 export function injectSessionBaton(store, { sessionKey = "main", targetProvider, prompt }) {
-  const header = buildSessionHandoffHeader(store, { sessionKey, targetProvider });
-  if (!header) return { prompt, handoffInjected: false, header: null };
+  const result = _buildHandoffResult(store, { sessionKey, targetProvider });
+  if (!result) return { prompt, handoffInjected: false, header: null, coverage: null };
   return {
-    prompt: `${header}\n${prompt}`,
+    prompt: `${result.text}\n${prompt}`,
     handoffInjected: true,
-    header,
+    header: result.text,
+    coverage: result.coverage,
   };
 }

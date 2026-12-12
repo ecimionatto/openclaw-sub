@@ -20,6 +20,7 @@ import {
   isAuthError,
   isHeartbeatPrompt,
   isQuotaError,
+  parseRetryAfterValue,
   loadState,
   loopInit,
   parseResetTime,
@@ -37,8 +38,18 @@ import {
   getUnreadQuotaNotices,
   markQuotaNoticesRead,
 } from "../src/index.mjs";
+import {
+  buildSessionHandoffHeader,
+  injectSessionBaton,
+  loadBatonStore,
+  recordCompletedTurn,
+  recordMidTurnCreditExhaustion,
+  redactSecrets,
+  saveBatonStore,
+  compactBatonSession,
+} from "../src/baton.mjs";
 import { inspectOpenClawJson } from "../src/openclaw-config.mjs";
-import { generateSystemdService, installSystemdService, resolvePATHDirs } from "../src/ubuntu-systemd.mjs";
+import { generateSystemdService, installSystemdService, resolvePATHDirs, resolveConfigRoot } from "../src/ubuntu-systemd.mjs";
 import pluginEntry, { buildAgyCliBackend, parseAgyJsonlEvent, parseGeminiJsonlEvent, parseJSONL, resolveAgyCommand } from "../src/plugin.mjs";
 
 test("isQuotaError detects Claude 5-hour/weekly limits, Codex 429s, and Gemini ResourceExhausted", () => {
@@ -92,6 +103,174 @@ test("computeCooldownUntil adds safety buffer to parsed reset time or falls back
     defaultMinutes: 60,
   });
   assert.equal(fallback.getTime() - now.getTime(), 60 * 60_000);
+});
+
+test("parseRetryAfterValue: seconds format", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const result = parseRetryAfterValue("120", now);
+  assert.ok(result instanceof Date, "should return a Date");
+  assert.equal(result.getTime() - now.getTime(), 120_000, "should be 120 seconds later");
+});
+
+test("parseRetryAfterValue: zero or negative seconds returns null", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  assert.equal(parseRetryAfterValue("0", now), null, "0 seconds should be null");
+  assert.equal(parseRetryAfterValue("-1", now), null, "negative should be null");
+});
+
+test("parseRetryAfterValue: HTTP-date format future", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const future = new Date("2026-12-07T12:00:00.000Z");
+  const result = parseRetryAfterValue(future.toUTCString(), now);
+  assert.ok(result instanceof Date, "should return a Date");
+  assert.equal(result.getTime(), future.getTime());
+});
+
+test("parseRetryAfterValue: HTTP-date in the past returns null", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const past = new Date("2026-12-06T10:00:00.000Z");
+  assert.equal(parseRetryAfterValue(past.toUTCString(), now), null);
+});
+
+test("parseRetryAfterValue: malformed value returns null", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  assert.equal(parseRetryAfterValue("not-a-date", now), null);
+  assert.equal(parseRetryAfterValue("", now), null);
+  assert.equal(parseRetryAfterValue(null, now), null);
+  assert.equal(parseRetryAfterValue("1.5", now), null, "decimal seconds rejected");
+  assert.equal(parseRetryAfterValue("2030-01-01", now), null, "ISO date rejected");
+  assert.equal(parseRetryAfterValue("2030-01-01T10:00:00Z", now), null, "ISO timestamp rejected");
+});
+
+test("parseRetryAfterValue: asctime HTTP-date parsed as GMT regardless of host timezone", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const result = parseRetryAfterValue("Mon Dec  7 12:00:00 2026", now);
+  assert.ok(result instanceof Date, "asctime should parse to a Date");
+  assert.equal(result.getTime(), new Date("2026-12-07T12:00:00Z").getTime(), "asctime parsed in UTC/GMT");
+});
+
+test("computeCooldownUntil: Retry-After seconds in quota output returns hint provenance", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 Too Many Requests\nRetry-After: 120\nPlease wait.";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.ok(result instanceof Date, "should return a Date");
+  assert.equal(result.provenance, "hint");
+  const expectedMs = now.getTime() + (120 + 5 * 60) * 1_000;
+  assert.equal(result.getTime(), expectedMs, "should be 120s + 5min buffer");
+});
+
+test("computeCooldownUntil: absent Retry-After falls back to default provenance", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 rate_limit_error";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default");
+  assert.equal(result.getTime() - now.getTime(), 60 * 60_000);
+});
+
+test("computeCooldownUntil: invalid Retry-After falls back to default", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 Too Many Requests\nRetry-After: garbage-value";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default");
+});
+
+test("computeCooldownUntil: Retry-After HTTP-date in quota output returns hint provenance", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const future = new Date("2026-12-07T12:00:00.000Z");
+  const output = `HTTP 429 Too Many Requests\nRetry-After: ${future.toUTCString()}`;
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "hint");
+  assert.equal(result.getTime(), future.getTime() + 5 * 60_000);
+});
+
+test("computeCooldownUntil: past Retry-After HTTP-date falls back to default", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const past = new Date("2026-12-06T10:00:00.000Z");
+  const output = `HTTP 429 Too Many Requests\nRetry-After: ${past.toUTCString()}`;
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default");
+});
+
+test("computeCooldownUntil: parsed reset time has provenance 'parsed'", () => {
+  const now = new Date(2026, 10, 25, 16, 0);
+  const result = computeCooldownUntil("resets 6:50pm", { now, bufferMinutes: 5 });
+  assert.equal(result.provenance, "parsed");
+});
+
+test("computeCooldownUntil: Retry-After in auth failure output is ignored (isQuotaError gate)", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "authentication failed: invalid credentials\nRetry-After: 120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "auth failure should not use hint provenance");
+  assert.equal(result.getTime(), now.getTime() + 60 * 60_000);
+});
+
+test("computeCooldownUntil: Retry-After in generic error output is ignored (isQuotaError gate)", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "Error: command exited with code 1\nRetry-After: 120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "generic error should not use hint provenance");
+});
+
+test("computeCooldownUntil: empty Retry-After line does not cross into next line's value", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 rate_limit_error\nRetry-After:\n120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "empty header value must not use next line as value");
+});
+
+test("computeCooldownUntil: prefixed X-Foo-Retry-After header is not matched", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 rate_limit_error\nX-Foo-Retry-After: 120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "prefixed header must not match Retry-After");
+});
+
+test("routePrompt: quota_exhausted without Retry-After has provenance 'default'", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const state = { providers: {} };
+  const config = { chain: ["claude"], workspace: "/tmp", quietWindows: [] };
+  let ran = false;
+  const result = routePrompt("hello", {
+    now,
+    state,
+    config,
+    runner: () => {
+      ran = true;
+      return { stdout: "HTTP 429 rate_limit_error", stderr: "", exitCode: 1, latencyMs: 10 };
+    },
+    detectBinary: () => ({ installed: true }),
+  });
+  assert.ok(ran, "runner should have been called");
+  const attempt = result.attempts.find(a => a.status === "quota_exhausted");
+  assert.ok(attempt, "should have a quota_exhausted attempt");
+  assert.equal(attempt.cooldownProvenance, "default",
+    `header-less quota output should use default provenance, got: ${attempt.cooldownProvenance}`);
+});
+
+test("routePrompt: quota_exhausted with Retry-After: 120 has provenance 'hint' and exact cooldownUntil", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const state = { providers: {} };
+  const config = { chain: ["claude"], workspace: "/tmp", quietWindows: [] };
+  const result = routePrompt("hello", {
+    now,
+    state,
+    config,
+    runner: () => ({
+      stdout: "HTTP 429 rate_limit_error\nRetry-After: 120",
+      stderr: "",
+      exitCode: 1,
+      latencyMs: 10,
+    }),
+    detectBinary: () => ({ installed: true }),
+  });
+  const attempt = result.attempts.find(a => a.status === "quota_exhausted");
+  assert.ok(attempt, "should have a quota_exhausted attempt");
+  assert.equal(attempt.cooldownProvenance, "hint",
+    `Retry-After: 120 quota output should use hint provenance, got: ${attempt.cooldownProvenance}`);
+  const expectedMs = now.getTime() + (120 + 5 * 60) * 1_000;
+  assert.equal(new Date(attempt.cooldownUntil).getTime(), expectedMs,
+    "cooldownUntil should be now + 120s + 5min buffer");
 });
 
 test("isQuotaError table: session/model/weekly limits, curly apostrophe, Request rejected (429)", () => {
@@ -674,6 +853,240 @@ test("generateSystemdService detects legacy openclaw-sub.service", () => {
   assert.match(result.legacyServicePath, /openclaw-sub\.service$/);
 });
 
+test("resolveConfigRoot returns xdgConfigHome when absolute", () => {
+  assert.equal(resolveConfigRoot("/home/user", "/custom/xdg/config"), "/custom/xdg/config");
+});
+
+test("resolveConfigRoot falls back to ~/.config when xdgConfigHome is empty", () => {
+  assert.equal(resolveConfigRoot("/home/user", ""), "/home/user/.config");
+});
+
+test("resolveConfigRoot falls back to ~/.config when xdgConfigHome is undefined", () => {
+  assert.equal(resolveConfigRoot("/home/user", undefined), "/home/user/.config");
+});
+
+test("resolveConfigRoot falls back to ~/.config when xdgConfigHome is relative", () => {
+  assert.equal(resolveConfigRoot("/home/user", "relative/path"), "/home/user/.config");
+});
+
+test("generateSystemdService uses xdgConfigHome for all paths when set", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-cfg-"));
+  const xdgDir = path.join(tmpDir, "custom-config");
+  const result = generateSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    homeDir: tmpDir,
+    xdgConfigHome: xdgDir,
+    checkGateway: false,
+  });
+  assert.ok(result.suggestedPath.startsWith(xdgDir), "suggestedPath must be under xdgConfigHome");
+  assert.ok(result.gatewayServicePath.startsWith(xdgDir), "gatewayServicePath must be under xdgConfigHome");
+  assert.ok(result.legacyServicePath.startsWith(xdgDir), "legacyServicePath must be under xdgConfigHome");
+});
+
+test("generateSystemdService falls back to ~/.config when xdgConfigHome is relative", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-rel-"));
+  const result = generateSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    homeDir: tmpDir,
+    xdgConfigHome: "relative/path",
+    checkGateway: false,
+  });
+  assert.ok(result.suggestedPath.startsWith(path.join(tmpDir, ".config")), "must fall back to ~/.config for relative xdgConfigHome");
+});
+
+test("installSystemdService reads XDG_CONFIG_HOME via envGetter for path resolution", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-install-"));
+  const xdgDir = path.join(tmpDir, "xdg-config");
+  const getEnv = (k) => {
+    if (k === "XDG_CONFIG_HOME") return xdgDir;
+    if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+    return undefined;
+  };
+  const fakeRunner = (cmd) => {
+    if (/loginctl/.test(cmd)) return "Linger=yes";
+    throw new Error("not found");
+  };
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: getEnv,
+    runner: fakeRunner,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.servicePath.startsWith(xdgDir), "servicePath must be under XDG_CONFIG_HOME");
+  assert.equal(fs.existsSync(result.servicePath), false, "dry-run must not write the file");
+});
+
+test("installSystemdService with XDG_CONFIG_HOME writes to XDG dir when not dry-run", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-write-"));
+  const xdgDir = path.join(tmpDir, "xdg-config");
+  const getEnv = (k) => {
+    if (k === "XDG_CONFIG_HOME") return xdgDir;
+    if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+    return undefined;
+  };
+  const fakeRunner = (cmd) => {
+    if (/loginctl/.test(cmd)) return "Linger=yes";
+    throw new Error("not found");
+  };
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: false,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: getEnv,
+    runner: fakeRunner,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.servicePath.startsWith(xdgDir), "servicePath must be under XDG_CONFIG_HOME");
+  assert.equal(fs.existsSync(result.servicePath), true, "file must be written under XDG_CONFIG_HOME");
+});
+
+test("installSystemdService with legacy service detects it under XDG_CONFIG_HOME", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-legacy-"));
+  const xdgDir = path.join(tmpDir, "xdg-config");
+  const legacyDir = path.join(xdgDir, "systemd", "user");
+  fs.mkdirSync(legacyDir, { recursive: true });
+  fs.writeFileSync(path.join(legacyDir, "openclaw-sub.service"), "[Unit]\nDescription=old\n");
+  const getEnv = (k) => {
+    if (k === "XDG_CONFIG_HOME") return xdgDir;
+    if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+    return undefined;
+  };
+  const fakeRunner = (cmd) => {
+    if (/loginctl/.test(cmd)) return "Linger=yes";
+    throw new Error("not found");
+  };
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: getEnv,
+    runner: fakeRunner,
+  });
+  assert.equal(result.legacyServiceExists, true, "must detect legacy service under XDG_CONFIG_HOME");
+  assert.ok(result.legacyServicePath.startsWith(xdgDir));
+});
+
+test("generateSystemdService checkGateway:true finds gateway under XDG_CONFIG_HOME", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-gw-found-"));
+  const xdgDir = path.join(tmpDir, "custom-config");
+  const gatewayDir = path.join(xdgDir, "systemd", "user");
+  fs.mkdirSync(gatewayDir, { recursive: true });
+  fs.writeFileSync(path.join(gatewayDir, "openclaw-gateway.service"), "[Unit]\nDescription=gateway\n");
+  const result = generateSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    homeDir: tmpDir,
+    xdgConfigHome: xdgDir,
+    checkGateway: true,
+  });
+  assert.equal(result.gatewayServiceMissing, false, "gateway found under XDG_CONFIG_HOME must not be missing");
+});
+
+test("generateSystemdService checkGateway:true reports missing when gateway only under HOME/.config", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-gw-miss-"));
+  const xdgDir = path.join(tmpDir, "custom-config");
+  const homeConfigDir = path.join(tmpDir, ".config", "systemd", "user");
+  fs.mkdirSync(homeConfigDir, { recursive: true });
+  fs.writeFileSync(path.join(homeConfigDir, "openclaw-gateway.service"), "[Unit]\nDescription=gateway\n");
+  const result = generateSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    homeDir: tmpDir,
+    xdgConfigHome: xdgDir,
+    checkGateway: true,
+  });
+  assert.equal(result.gatewayServiceMissing, true, "gateway under HOME/.config must be missing when XDG_CONFIG_HOME overrides the search path");
+});
+
+test("installSystemdService falls back to HOME/.config when XDG_CONFIG_HOME is empty", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-empty-"));
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? "" : undefined),
+  });
+  assert.ok(result.servicePath.startsWith(path.join(tmpDir, ".config")), "must fall back to HOME/.config when XDG_CONFIG_HOME is empty");
+});
+
+test("installSystemdService falls back to HOME/.config when XDG_CONFIG_HOME is relative", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-rel2-"));
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? "relative/path" : undefined),
+  });
+  assert.ok(result.servicePath.startsWith(path.join(tmpDir, ".config")), "must fall back to HOME/.config when XDG_CONFIG_HOME is relative");
+});
+
+test("installSystemdService migrate and enable run under XDG_CONFIG_HOME", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-migrate-en-"));
+  const xdgDir = path.join(tmpDir, "xdg-config");
+  const legacyDir = path.join(xdgDir, "systemd", "user");
+  fs.mkdirSync(legacyDir, { recursive: true });
+  fs.writeFileSync(path.join(legacyDir, "openclaw-sub.service"), "[Unit]\nDescription=legacy\n");
+  const called = [];
+  const fakeRunner = (cmd) => { called.push(cmd); };
+  const getEnv = (k) => {
+    if (k === "XDG_CONFIG_HOME") return xdgDir;
+    if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+    return undefined;
+  };
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: false,
+    migrate: true,
+    enable: true,
+    homeDir: tmpDir,
+    runner: fakeRunner,
+    checkGateway: false,
+    envGetter: getEnv,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.servicePath.startsWith(xdgDir), "servicePath must be under XDG_CONFIG_HOME");
+  assert.ok(called.includes("systemctl --user disable openclaw-sub"), "must disable legacy service");
+  assert.ok(called.includes("systemctl --user stop openclaw-sub"), "must stop legacy service");
+  assert.ok(called.includes("systemctl --user daemon-reload"), "must call daemon-reload");
+  assert.ok(called.includes("systemctl --user restart openclaw-gateway"), "must call restart");
+  assert.equal(result.migrateResult.disabled, true);
+  assert.equal(result.migrateResult.stopped, true);
+  assert.equal(result.enableResult.reloaded, true);
+  assert.equal(result.enableResult.restarted, true);
+});
+
+test("installSystemdService does not write to HOME/.config when XDG_CONFIG_HOME is set", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-noleak-"));
+  const xdgDir = path.join(tmpDir, "xdg-config");
+  const getEnv = (k) => {
+    if (k === "XDG_CONFIG_HOME") return xdgDir;
+    if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+    return undefined;
+  };
+  const fakeRunner = (cmd) => {
+    if (/loginctl/.test(cmd)) return "Linger=yes";
+    throw new Error("not found");
+  };
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: false,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: getEnv,
+    runner: fakeRunner,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.servicePath.startsWith(xdgDir), "must write under XDG_CONFIG_HOME");
+  assert.equal(fs.existsSync(result.servicePath), true, "file must exist under XDG_CONFIG_HOME");
+  const homeConfigDropIn = path.join(tmpDir, ".config", "systemd", "user", "openclaw-gateway.service.d", "clawsub.conf");
+  assert.equal(fs.existsSync(homeConfigDropIn), false, "must NOT write to HOME/.config when XDG_CONFIG_HOME is set");
+});
+
 test("install-systemd --enable exits 1 when systemctl fails", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-exit1-"));
   const fakeSystemctl = path.join(tmpDir, "systemctl");
@@ -686,7 +1099,7 @@ test("install-systemd --enable exits 1 when systemctl fails", () => {
   const result = spawnSync(
     process.execPath,
     [binPath, "install-systemd", "--enable", `--workspace=${tmpDir}`],
-    { env: { ...process.env, HOME: tmpDir, PATH: `${tmpDir}:${process.env.PATH}` }, encoding: "utf8" }
+    { env: { ...process.env, HOME: tmpDir, XDG_CONFIG_HOME: path.join(tmpDir, ".config"), PATH: `${tmpDir}:${process.env.PATH}` }, encoding: "utf8" }
   );
 
   assert.equal(result.status, 1, "exit code must be 1 when daemon-reload or restart fails");
@@ -704,6 +1117,7 @@ test("installSystemdService with enable=true calls daemon-reload and restart ope
     homeDir: tmpDir,
     runner: fakeRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? path.join(tmpDir, ".config") : undefined),
   });
 
   assert.equal(result.ok, true);
@@ -721,6 +1135,7 @@ test("installSystemdService with enable=true calls daemon-reload and restart ope
     homeDir: tmpDir,
     runner: fakeRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? path.join(tmpDir, ".config") : undefined),
   });
   assert.equal(dryResult.dryRun, true);
   assert.ok(!called.includes("systemctl --user daemon-reload"), "dry-run must not call daemon-reload");
@@ -740,6 +1155,7 @@ test("installSystemdService with enable=true reports runner failures in enableRe
     homeDir: tmpDir,
     runner: failRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? path.join(tmpDir, ".config") : undefined),
   });
 
   assert.equal(result.ok, true, "file was written, so ok should be true");
@@ -757,6 +1173,7 @@ test("installSystemdService dry-run returns drop-in content and instructions wit
     dryRun: true,
     homeDir: tmpDir,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? undefined : process.env[k]),
   });
   assert.equal(result.ok, true);
   assert.equal(result.dryRun, true);
@@ -775,6 +1192,7 @@ test("installSystemdService writes drop-in to openclaw-gateway.service.d/clawsub
     dryRun: false,
     homeDir: tmpDir,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? path.join(tmpDir, ".config") : undefined),
   });
   assert.equal(result.ok, true);
   assert.equal(result.dryRun, false);
@@ -857,6 +1275,7 @@ test("installSystemdService --migrate disables and stops legacy openclaw-sub.ser
     homeDir: tmpDir,
     runner: fakeRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? undefined : process.env[k]),
   });
 
   assert.equal(result.ok, true);
@@ -921,6 +1340,7 @@ test("installSystemdService with enable=true and migrate=true stops legacy befor
     homeDir: tmpDir,
     runner: fakeRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? undefined : process.env[k]),
   });
 
   const disableIdx = callOrder.indexOf("systemctl --user disable openclaw-sub");
@@ -951,7 +1371,7 @@ test("install-systemd --migrate exits 1 when disable/stop fails", () => {
   const result = spawnSync(
     process.execPath,
     [binPath, "install-systemd", "--migrate"],
-    { env: { ...process.env, HOME: tmpDir, PATH: `${tmpDir}:${process.env.PATH}` }, encoding: "utf8" }
+    { env: { ...process.env, HOME: tmpDir, XDG_CONFIG_HOME: path.join(tmpDir, ".config"), PATH: `${tmpDir}:${process.env.PATH}` }, encoding: "utf8" }
   );
   assert.equal(result.status, 1, "exit code must be 1 when disable or stop fails");
 });
@@ -967,7 +1387,7 @@ test("install-systemd --dry-run --migrate prints legacy service path and disable
   const result = spawnSync(
     process.execPath,
     [binPath, "install-systemd", "--dry-run", "--migrate"],
-    { env: { ...process.env, HOME: tmpDir }, encoding: "utf8" }
+    { env: { ...process.env, HOME: tmpDir, XDG_CONFIG_HOME: "" }, encoding: "utf8" }
   );
   assert.ok(result.stdout.includes("openclaw-sub.service"), "must mention legacy service path");
   assert.ok(result.stdout.includes("disable openclaw-sub"), "must show disable command");
@@ -1218,6 +1638,96 @@ test("recordTurnSavings initializes savings on state without it", () => {
   assert.equal(state.savings.providers.agy.turnCount, 1);
 });
 
+test("computeSavings: provenance metadata is present in all results", () => {
+  const result = computeSavings({ providers: {}, firstRecordedAt: null, lastRecordedAt: null });
+  assert.ok(result.provenance, "provenance field must be present");
+  assert.equal(result.provenance.charsPerToken, 4, "charsPerToken heuristic must be 4");
+  assert.equal(result.provenance.tokenHeuristic, "chars/4");
+  assert.ok(typeof result.provenance.disclaimer === "string", "disclaimer must be a string");
+  assert.ok(
+    result.provenance.disclaimer.includes("estimated API-equivalent cost"),
+    "disclaimer must label output as estimated API-equivalent cost"
+  );
+  assert.ok(
+    result.provenance.disclaimer.includes("subscription fees"),
+    "disclaimer must disclose subscription fees excluded"
+  );
+  assert.ok(result.provenance.pricingRates, "pricingRates must be present in provenance");
+  assert.ok(typeof result.provenance.pricingRates.claude === "object", "claude rates must be in pricingRates");
+  assert.equal(result.provenance.pricingRates.claude.inputPerM, 15);
+  assert.equal(result.provenance.pricingRates.claude.outputPerM, 75);
+  assert.equal(result.totalSavedUsd, 0, "empty history totalSavedUsd must be 0");
+  assert.equal(result.dailyAvgUsd, 0, "empty history dailyAvgUsd must be 0");
+  assert.equal(result.monthlyProjectionUsd, 0, "empty history monthlyProjectionUsd must be 0");
+  assert.equal(result.daysTracked, 1, "empty history daysTracked must be 1");
+  assert.equal(result.turnsTracked, 0, "empty history turnsTracked must be 0");
+  assert.deepEqual(result.byProvider, []);
+});
+
+test("computeSavings: unknown provider has pricingKnown=false and savedUsd=null, not Codex fallback", () => {
+  const stats = {
+    providers: { myunknown: { turnCount: 1, promptChars: 4000, responseChars: 8000 } },
+    firstRecordedAt: "2026-11-01T00:00:00Z",
+    lastRecordedAt: "2026-11-01T00:00:00Z",
+  };
+  const result = computeSavings(stats, { now: new Date("2026-11-01T00:00:00Z") });
+  assert.equal(result.byProvider.length, 1);
+  const entry = result.byProvider[0];
+  assert.equal(entry.pricingKnown, false, "unknown provider must have pricingKnown=false");
+  assert.equal(entry.savedUsd, null, "unknown provider savedUsd must be null, not Codex estimate");
+  assert.equal(result.totalSavedUsd, 0, "unknown provider must not inflate totalSavedUsd");
+  assert.equal(result.turnsTracked, 1, "unknown provider turnCount must still be tracked");
+});
+
+test("computeSavings: known provider has pricingKnown=true", () => {
+  const stats = {
+    providers: { claude: { turnCount: 1, promptChars: 4000, responseChars: 8000 } },
+    firstRecordedAt: "2026-11-01T00:00:00Z",
+    lastRecordedAt: "2026-11-01T00:00:00Z",
+  };
+  const result = computeSavings(stats, { now: new Date("2026-11-01T00:00:00Z") });
+  assert.equal(result.byProvider[0].pricingKnown, true);
+  assert.equal(typeof result.byProvider[0].savedUsd, "number", "known provider savedUsd must be a number");
+});
+
+test("computeSavings: known-provider compatibility — fixed amounts match expected rates", () => {
+  // claude: inputTokens=1000, outputTokens=2000; savedUsd=(1000/1M)*15+(2000/1M)*75=0.015+0.15=0.165
+  const stats = {
+    providers: { claude: { turnCount: 1, promptChars: 4000, responseChars: 8000 } },
+    firstRecordedAt: "2026-11-01T00:00:00Z",
+    lastRecordedAt: "2026-11-01T00:00:00Z",
+  };
+  const result = computeSavings(stats, { now: new Date("2026-11-01T00:00:00Z") });
+  assert.equal(result.byProvider[0].inputTokens, 1000);
+  assert.equal(result.byProvider[0].outputTokens, 2000);
+  assert.equal(result.byProvider[0].savedUsd, 0.165);
+  assert.equal(result.totalSavedUsd, 0.165);
+  assert.equal(result.dailyAvgUsd, 0.165);
+  assert.equal(result.monthlyProjectionUsd, 4.95);
+  assert.equal(result.turnsTracked, 1);
+});
+
+test("computeSavings: mixed known and unknown providers only sum known into totalSavedUsd", () => {
+  const stats = {
+    providers: {
+      claude:    { turnCount: 1, promptChars: 4000, responseChars: 8000 },
+      newcliXYZ: { turnCount: 2, promptChars: 8000, responseChars: 16000 },
+    },
+    firstRecordedAt: "2026-11-01T00:00:00Z",
+    lastRecordedAt: "2026-11-01T00:00:00Z",
+  };
+  const result = computeSavings(stats, { now: new Date("2026-11-01T00:00:00Z") });
+  const claudeEntry = result.byProvider.find((p) => p.provider === "claude");
+  const unknownEntry = result.byProvider.find((p) => p.provider === "newcliXYZ");
+  assert.equal(claudeEntry.pricingKnown, true);
+  assert.equal(unknownEntry.pricingKnown, false);
+  assert.equal(unknownEntry.savedUsd, null);
+  // claude: inputTokens=1000, outputTokens=2000; savedUsd=(1000/1M)*15+(2000/1M)*75=0.165
+  assert.equal(claudeEntry.savedUsd, 0.165);
+  assert.equal(result.totalSavedUsd, 0.165, "totalSavedUsd must only include priced providers");
+  assert.equal(result.turnsTracked, 3, "turnsTracked must include turns from unknown providers");
+});
+
 test("routePrompt records savings stats on successful turn", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-savings-route-"));
   const state = { providers: {} };
@@ -1341,6 +1851,53 @@ test("cmdSavings CLI command outputs savings for both empty and populated state 
   const popJson = JSON.parse(popResult.stdout);
   assert.equal(popJson.turnsTracked, 5);
   assert.ok(popJson.totalSavedUsd > 0, "totalSavedUsd should be positive for codex turns");
+});
+
+test("cmdSavings CLI: mixed-provider history labels total as priced-providers-only", () => {
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sv-mixed-"));
+  const stateDirPath = path.join(tmpDir, ".openclaw");
+  fs.mkdirSync(stateDirPath, { recursive: true });
+  fs.writeFileSync(path.join(stateDirPath, "clawsub-state.json"), JSON.stringify({
+    providers: {},
+    savings: {
+      providers: {
+        claude:    { turnCount: 1, promptChars: 4000, responseChars: 8000 },
+        unknownXY: { turnCount: 2, promptChars: 8000, responseChars: 16000 },
+      },
+      firstRecordedAt: "2026-11-01T00:00:00Z",
+      lastRecordedAt: "2026-11-01T00:00:00Z",
+    },
+  }));
+  const result = spawnSync(process.execPath, [binPath, "savings"], {
+    env: { ...process.env, HOME: tmpDir }, encoding: "utf8",
+  });
+  assert.equal(result.status, 0, `savings failed: ${result.stderr}`);
+  assert.ok(result.stdout.includes("priced providers only"), "mixed history must label cost as priced providers only");
+  assert.ok(!result.stdout.includes("unavailable"), "mixed history must not say unavailable");
+});
+
+test("cmdSavings CLI: entirely unpriced history shows estimate unavailable", () => {
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sv-unpriced-"));
+  const stateDirPath = path.join(tmpDir, ".openclaw");
+  fs.mkdirSync(stateDirPath, { recursive: true });
+  fs.writeFileSync(path.join(stateDirPath, "clawsub-state.json"), JSON.stringify({
+    providers: {},
+    savings: {
+      providers: {
+        unknownXY: { turnCount: 3, promptChars: 12000, responseChars: 24000 },
+      },
+      firstRecordedAt: "2026-11-01T00:00:00Z",
+      lastRecordedAt: "2026-11-01T00:00:00Z",
+    },
+  }));
+  const result = spawnSync(process.execPath, [binPath, "savings"], {
+    env: { ...process.env, HOME: tmpDir }, encoding: "utf8",
+  });
+  assert.equal(result.status, 0, `savings failed: ${result.stderr}`);
+  assert.ok(result.stdout.includes("unavailable"), "entirely unpriced history must show estimate unavailable");
+  assert.ok(!result.stdout.includes("priced providers only"), "entirely unpriced must not say priced providers only");
 });
 
 test("docs/BENCHMARKS.md exists and contains required sections and workload numbers", () => {
@@ -3502,4 +4059,703 @@ test("assessQuotaHealth: same source different accountId — exact pool membersh
   assert.equal(poolB.entries.length, 1);
   assert.equal(poolA.entries[0].providerId, "claude:sonnet");
   assert.equal(poolB.entries[0].providerId, "claude:opus");
+});
+
+// ── CS-49: entryKey watermarks, exec_error handoff, secret redaction ─────────
+
+test("claude:opus -> claude:sonnet intra-provider baton handoff uses entryKey not providerId", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-entrykey-"));
+  const now = new Date(2026, 10, 25, 16, 0);
+  const config = {
+    chainEntries: [
+      { key: "claude:opus", provider: "claude", model: "opus", optional: false },
+      { key: "claude:sonnet", provider: "claude", model: "sonnet", optional: false },
+    ],
+    workspace: tmpDir,
+    defaultCooldownMinutes: 60,
+    cooldownBufferMinutes: 5,
+    quietWindows: [],
+    quotaReservationWindows: [],
+  };
+  const state = { providers: {} };
+  const batonStore = { sessions: {} };
+  let callIndex = 0;
+  const capturedPrompts = [];
+
+  // Turn 1: claude:opus succeeds; recorded as entryKey "claude:opus" in baton store
+  routePrompt("Plan the feature", {
+    stateDir: tmpDir,
+    config,
+    state,
+    batonStore,
+    now,
+    runner: ({ input, args }) => {
+      capturedPrompts.push(input || args[args.length - 1]);
+      return { exitCode: 0, stdout: "Here is the plan.", stderr: "", latencyMs: 100 };
+    },
+  });
+  assert.equal(batonStore.sessions?.main?.turns?.[0]?.provider, "claude:opus", "turn 1 must be keyed by entryKey");
+  capturedPrompts.length = 0;
+
+  // Turn 2: claude:opus exhausts quota -> claude:sonnet should receive baton with entryKey-keyed history
+  callIndex = 0;
+  const res2 = routePrompt("Implement the feature", {
+    stateDir: tmpDir,
+    config,
+    state,
+    batonStore,
+    now: new Date(now.getTime() + 60_000),
+    runner: ({ input, args }) => {
+      const idx = callIndex++;
+      const prompt = input || args[args.length - 1];
+      capturedPrompts.push(prompt);
+      if (idx === 0) {
+        return {
+          exitCode: 1,
+          stdout: "partial work done\n{\"type\":\"result\",\"error\":\"usage_limit_reached: resets 6:50pm\"}",
+          stderr: "",
+          latencyMs: 150,
+        };
+      }
+      return { exitCode: 0, stdout: "Implementation complete.", stderr: "", latencyMs: 200 };
+    },
+  });
+
+  assert.equal(res2.ok, true);
+  assert.equal(res2.provider, "claude");
+  assert.equal(callIndex, 2, "both entries should have been tried");
+  const sonnetPrompt = capturedPrompts[1];
+  assert.match(sonnetPrompt, /CLAWSUB SHARED SESSION BATON — HANDOFF TO CLAUDE:SONNET/);
+  assert.match(sonnetPrompt, /Here is the plan/);
+  assert.match(sonnetPrompt, /Mid-Turn Credit Exhaustion Handoff from claude:opus/);
+  assert.equal(batonStore.sessions?.main?.pendingMidTurnHandoff, null, "handoff cleared on success");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("exec_error mid-turn handoff: non-quota crash triggers recordMidTurnCreditExhaustion and next provider receives baton with worktree snapshot", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-exec-error-"));
+  // Initialize a real git repo with a modified/untracked file so captureWorktreeSnapshot returns data
+  spawnSync("git", ["init"], { cwd: tmpDir });
+  spawnSync("git", ["-C", tmpDir, "config", "user.email", "test@test.com"]);
+  spawnSync("git", ["-C", tmpDir, "config", "user.name", "Test"]);
+  fs.writeFileSync(path.join(tmpDir, "tracked.mjs"), "export const x = 1;\n");
+  spawnSync("git", ["add", "."], { cwd: tmpDir });
+  spawnSync("git", ["commit", "-m", "init"], { cwd: tmpDir });
+  // Modify tracked file so git diff --stat shows output, and add an untracked file for git status
+  fs.writeFileSync(path.join(tmpDir, "tracked.mjs"), "export const x = 2;\n");
+  fs.writeFileSync(path.join(tmpDir, "new-work.mjs"), "export const y = 2;\n");
+
+  const now = new Date(2026, 10, 25, 16, 0);
+  const config = {
+    chain: ["claude", "codex"],
+    workspace: tmpDir,
+    defaultCooldownMinutes: 60,
+    cooldownBufferMinutes: 5,
+    quietWindows: [],
+    quotaReservationWindows: [],
+  };
+  const state = { providers: {} };
+  const batonStore = { sessions: {} };
+
+  // Turn 1: claude succeeds so codex has something to catch up on
+  routePrompt("Start the task", {
+    stateDir: tmpDir,
+    config,
+    state,
+    batonStore,
+    now,
+    runner: () => ({ exitCode: 0, stdout: "Task started.", stderr: "", latencyMs: 100 }),
+  });
+
+  // Turn 2: claude crashes (exec_error, not quota) with partial stdout
+  let codexReceivedPrompt = null;
+  const res = routePrompt("Continue the task", {
+    stateDir: tmpDir,
+    config,
+    state,
+    batonStore,
+    now: new Date(now.getTime() + 60_000),
+    runner: ({ command, input, args }) => {
+      if (command === "claude") {
+        return { exitCode: 1, stdout: "Partial: edited src/foo.mjs", stderr: "Segmentation fault", latencyMs: 50 };
+      }
+      codexReceivedPrompt = input || args[args.length - 1];
+      return { exitCode: 0, stdout: "Finished the task.", stderr: "", latencyMs: 200 };
+    },
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.provider, "codex");
+  assert.equal(res.handoffInjected, true);
+  assert.ok(codexReceivedPrompt, "codex must have been called");
+  assert.match(codexReceivedPrompt, /CLAWSUB SHARED SESSION BATON — HANDOFF TO CODEX/);
+  assert.match(codexReceivedPrompt, /Mid-Turn Credit Exhaustion Handoff from claude/);
+  assert.match(codexReceivedPrompt, /Partial: edited src\/foo\.mjs/);
+  // Worktree snapshot: untracked file should appear in handoff prompt
+  assert.match(codexReceivedPrompt, /new-work\.mjs/, "worktree untracked file must appear in handoff");
+  assert.equal(batonStore.sessions?.main?.pendingMidTurnHandoff, null, "handoff cleared on success");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("exec_error mid-turn handoff: effectiveFailover=false stops failover without injecting handoff", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-exec-error-nofailover-"));
+  const now = new Date(2026, 10, 25, 16, 0);
+  const config = {
+    chain: [{ provider: "claude", failover: false }, "codex"],
+    workspace: tmpDir,
+    defaultCooldownMinutes: 60,
+    cooldownBufferMinutes: 5,
+    quietWindows: [],
+    quotaReservationWindows: [],
+  };
+  const state = { providers: {} };
+  const batonStore = { sessions: {} };
+
+  let codexCalled = false;
+  const res = routePrompt("Do something", {
+    stateDir: tmpDir,
+    config,
+    state,
+    batonStore,
+    now,
+    runner: ({ command }) => {
+      if (command === "claude") {
+        return { exitCode: 1, stdout: "", stderr: "crash", latencyMs: 50 };
+      }
+      codexCalled = true;
+      return { exitCode: 0, stdout: "done", stderr: "", latencyMs: 100 };
+    },
+  });
+
+  assert.equal(res.ok, false, "should not succeed when failover is disabled");
+  assert.equal(codexCalled, false, "codex must not be called when effectiveFailover=false");
+  assert.ok(
+    batonStore.sessions?.main?.pendingMidTurnHandoff == null,
+    "step 6c guard: no handoff should be recorded in batonStore when effectiveFailover=false"
+  );
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("redactSecrets scrubs sk-*, ghp_*, github_pat_*, AKIA*, and Bearer tokens", () => {
+  assert.equal(redactSecrets("key: sk-abcdefghij1234567890XYZ"), "key: [REDACTED]");
+  assert.equal(redactSecrets("token: ghp_" + "A".repeat(36)), "token: [REDACTED]");
+  assert.equal(redactSecrets("pat: github_pat_" + "B".repeat(82)), "pat: [REDACTED]");
+  assert.equal(redactSecrets("aws: AKIA" + "C".repeat(16)), "aws: [REDACTED]");
+  assert.equal(redactSecrets("Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.payload.sig"), "Authorization: [REDACTED]");
+  assert.equal(redactSecrets("no secrets here"), "no secrets here");
+  assert.equal(redactSecrets(""), "");
+  assert.equal(redactSecrets(null), null);
+  // Hyphenated sk-* keys (Anthropic sk-ant-*, OpenAI sk-proj-*, sk-svcacct-*)
+  assert.equal(redactSecrets("ANTHROPIC_API_KEY=sk-ant-api03-" + "x".repeat(40)), "ANTHROPIC_API_KEY=[REDACTED]");
+  assert.equal(redactSecrets("OPENAI_API_KEY=sk-proj-" + "y".repeat(40)), "OPENAI_API_KEY=[REDACTED]");
+  assert.equal(redactSecrets("key=sk-svcacct-" + "z".repeat(40)), "key=[REDACTED]");
+});
+
+test("redactSecrets is applied before storing prompt and response in baton turns", () => {
+  const store = { sessions: {} };
+  const secret = "sk-" + "x".repeat(25);
+  recordCompletedTurn(store, {
+    sessionKey: "main",
+    provider: "claude",
+    prompt: `Here is my key: ${secret}`,
+    response: `Acknowledged token ${secret} received`,
+    now: new Date(),
+  });
+  const turn = store.sessions.main.turns[0];
+  assert.ok(!turn.prompt.includes(secret), "prompt secret must be redacted");
+  assert.ok(!turn.response.includes(secret), "response secret must be redacted");
+  assert.match(turn.prompt, /\[REDACTED\]/);
+  assert.match(turn.response, /\[REDACTED\]/);
+});
+
+test("redactSecrets is applied before storing partialOutput in mid-turn handoff", () => {
+  const store = { sessions: {} };
+  const secret = "ghp_" + "y".repeat(36);
+  recordMidTurnCreditExhaustion(store, {
+    sessionKey: "main",
+    failedProvider: "claude",
+    prompt: `Use token ${secret} for auth`,
+    partialOutput: `Calling API with token ${secret}`,
+    cwd: null,
+    now: new Date(),
+  });
+  const handoff = store.sessions.main.pendingMidTurnHandoff;
+  assert.ok(!handoff.prompt.includes(secret), "handoff prompt secret must be redacted");
+  assert.ok(!handoff.partialOutput.includes(secret), "handoff partialOutput secret must be redacted");
+  assert.match(handoff.prompt, /\[REDACTED\]/);
+  assert.match(handoff.partialOutput, /\[REDACTED\]/);
+});
+
+test("bin/clawsub.mjs has #!/usr/bin/env node shebang", () => {
+  const binPath = new URL("../bin/clawsub.mjs", import.meta.url).pathname;
+  const first = fs.readFileSync(binPath, "utf8").slice(0, 30);
+  assert.ok(first.startsWith("#!/usr/bin/env node"), "bin/clawsub.mjs must start with #!/usr/bin/env node shebang");
+});
+
+test("bin/clawsub.mjs has executable bit set in git (mode 100755)", () => {
+  const root = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
+  const result = spawnSync("git", ["ls-files", "--stage", "bin/clawsub.mjs"], {
+    encoding: "utf8",
+    cwd: root,
+  });
+  assert.ok(result.stdout.startsWith("100755"), "bin/clawsub.mjs git mode must be 100755 (executable)");
+});
+
+test("check-pack.sh exists and is executable", () => {
+  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  assert.ok(fs.existsSync(scriptPath), "scripts/check-pack.sh must exist");
+  const stat = fs.statSync(scriptPath);
+  assert.ok(stat.mode & 0o111, "scripts/check-pack.sh must be executable");
+});
+
+test("check-pack.sh exits 0 when npm succeeds with no bin/field warnings", () => {
+  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-pack-pass-"));
+  const fakeNpm = path.join(tmpDir, "npm");
+  fs.writeFileSync(fakeNpm, "#!/usr/bin/env bash\necho 'npm notice Tarball Details'\necho 'npm notice name: openclaw-sub'\nexit 0\n", { mode: 0o755 });
+  const result = spawnSync("bash", [scriptPath], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, REPO_ROOT: path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..") },
+  });
+  assert.equal(result.status, 0, `check-pack.sh must exit 0 when npm succeeds cleanly. stderr: ${result.stderr}\nstdout: ${result.stdout}`);
+  assert.ok(result.stdout.includes("PASS"), "must print PASS on clean run");
+});
+
+test("check-pack.sh exits 1 when npm output contains 'was invalid and removed' warning", () => {
+  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-pack-warn1-"));
+  const fakeNpm = path.join(tmpDir, "npm");
+  fs.writeFileSync(fakeNpm, "#!/usr/bin/env bash\necho 'was invalid and removed'\nexit 0\n", { mode: 0o755 });
+  const result = spawnSync("bash", [scriptPath], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, REPO_ROOT: path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..") },
+  });
+  assert.equal(result.status, 1, `check-pack.sh must exit 1 on 'was invalid and removed' warning; stdout: ${result.stdout}`);
+});
+
+test("check-pack.sh exits 1 when npm output contains 'auto-corrected' warning", () => {
+  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-pack-warn2-"));
+  const fakeNpm = path.join(tmpDir, "npm");
+  fs.writeFileSync(fakeNpm, "#!/usr/bin/env bash\necho 'auto-corrected bin entry'\nexit 0\n", { mode: 0o755 });
+  const result = spawnSync("bash", [scriptPath], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, REPO_ROOT: path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..") },
+  });
+  assert.equal(result.status, 1, `check-pack.sh must exit 1 on 'auto-corrected' warning; stdout: ${result.stdout}`);
+});
+
+test("check-pack.sh exits nonzero when npm fails without bin/field warnings", () => {
+  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-pack-fail-"));
+  const fakeNpm = path.join(tmpDir, "npm");
+  fs.writeFileSync(fakeNpm, "#!/usr/bin/env bash\necho 'npm ERR! some unrelated error'\nexit 7\n", { mode: 0o755 });
+  const result = spawnSync("bash", [scriptPath], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, REPO_ROOT: path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..") },
+  });
+  assert.equal(result.status, 7, `check-pack.sh must propagate npm exit status; stdout: ${result.stdout}`);
+  assert.ok(result.stdout.includes("npm ERR! some unrelated error"), `captured diagnostic must appear in output; stdout: ${result.stdout}`);
+});
+
+test("check-pack.sh preserves npm exit status when npm fails and emits a matching warning", () => {
+  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-pack-fail-warn-"));
+  const fakeNpm = path.join(tmpDir, "npm");
+  fs.writeFileSync(fakeNpm, "#!/usr/bin/env bash\necho 'was invalid and removed'\nexit 7\n", { mode: 0o755 });
+  const result = spawnSync("bash", [scriptPath], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, REPO_ROOT: path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..") },
+  });
+  assert.equal(result.status, 7, `check-pack.sh must preserve npm exit status 7 even when a matching warning is present; stdout: ${result.stdout}`);
+});
+
+test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
+  const ciYml = fs.readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url).pathname,
+    "utf8"
+  );
+  assert.ok(ciYml.includes("scripts/check-pack.sh"), "ci.yml must reference scripts/check-pack.sh");
+  assert.ok(ciYml.includes("check-pack:"), "ci.yml must have a check-pack job");
+});
+
+test("compactBatonSession: condenses older turns into summary, keeps maxTurns verbatim", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-"));
+  const store = { sessions: {} };
+  for (let i = 1; i <= 5; i++) {
+    recordCompletedTurn(store, {
+      sessionKey: "main",
+      provider: "claude",
+      prompt: `prompt ${i}`,
+      response: `response ${i}`,
+      now: new Date(`2025-01-0${i}T00:00:00Z`),
+    });
+  }
+  saveBatonStore(store, tmpDir);
+
+  const beforeCompact = loadBatonStore(tmpDir);
+  const originalTurn4 = beforeCompact.sessions.main.turns[3];
+  const originalTurn5 = beforeCompact.sessions.main.turns[4];
+
+  const result = compactBatonSession("main", { maxTurns: 2, stateDir: tmpDir });
+  assert.equal(result.compacted, 3);
+  assert.equal(result.kept, 2);
+
+  const updated = loadBatonStore(tmpDir);
+  const turns = updated.sessions.main.turns;
+  assert.equal(turns.length, 3, "1 summary + 2 kept");
+  assert.ok(turns[0].prompt.includes("Compacted History: 3 earlier turns"), "summary entry present");
+  assert.deepStrictEqual(turns[1], originalTurn4, "fourth turn deep-equal to original persisted value");
+  assert.deepStrictEqual(turns[2], originalTurn5, "fifth turn deep-equal to original persisted value");
+});
+
+test("compactBatonSession: no-op when turns <= maxTurns", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-noop-"));
+  const store = { sessions: {} };
+  recordCompletedTurn(store, { sessionKey: "main", provider: "claude", prompt: "p", response: "r", now: new Date() });
+  saveBatonStore(store, tmpDir);
+
+  const result = compactBatonSession("main", { maxTurns: 2, stateDir: tmpDir });
+  assert.equal(result.compacted, 0);
+  assert.equal(result.kept, 1);
+});
+
+test("compactBatonSession: redacts secrets from all kept turns regardless of maxCharsPerTurn", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-redact-"));
+  // Seed raw turns directly — bypassing recordCompletedTurn which already redacts.
+  const store = {
+    sessions: {
+      main: {
+        turnCounter: 3,
+        lastProvider: "claude",
+        lastSeenTurnByProvider: {},
+        turns: [
+          { turnId: 1, timestamp: new Date().toISOString(), provider: "claude", prompt: "turn 1 with sk-abc12345678901234567890", response: "resp sk-abc12345678901234567890" },
+          { turnId: 2, timestamp: new Date().toISOString(), provider: "claude", prompt: "turn 2 with sk-abc12345678901234567890", response: "resp2 sk-abc12345678901234567890" },
+          { turnId: 3, timestamp: new Date().toISOString(), provider: "claude", prompt: "turn 3 clean", response: "resp3 clean" },
+        ],
+      },
+    },
+  };
+  saveBatonStore(store, tmpDir);
+
+  // Without maxCharsPerTurn — redaction should still apply.
+  compactBatonSession("main", { maxTurns: 2, stateDir: tmpDir });
+
+  const updated = loadBatonStore(tmpDir);
+  const turns = updated.sessions.main.turns;
+  for (const t of turns.slice(1)) {
+    assert.ok(!t.prompt.includes("sk-abc12345678901234567890"), "secret must be redacted (no maxCharsPerTurn)");
+    assert.ok(!t.response.includes("sk-abc12345678901234567890"), "response secret redacted");
+  }
+  assert.equal(turns[2].prompt, "turn 3 clean", "text not requiring redaction preserved");
+});
+
+test("compactBatonSession: redacts with maxCharsPerTurn and truncates oversized text", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-redact-trunc-"));
+  const bigText = "x".repeat(2000) + " sk-abc12345678901234567890";
+  const store = {
+    sessions: {
+      main: {
+        turnCounter: 3,
+        lastProvider: "claude",
+        lastSeenTurnByProvider: {},
+        turns: [
+          { turnId: 1, timestamp: new Date().toISOString(), provider: "claude", prompt: "old", response: "old" },
+          { turnId: 2, timestamp: new Date().toISOString(), provider: "claude", prompt: bigText, response: bigText },
+          { turnId: 3, timestamp: new Date().toISOString(), provider: "claude", prompt: bigText, response: bigText },
+        ],
+      },
+    },
+  };
+  saveBatonStore(store, tmpDir);
+
+  compactBatonSession("main", { maxTurns: 2, maxCharsPerTurn: 100, stateDir: tmpDir });
+
+  const updated = loadBatonStore(tmpDir);
+  const turns = updated.sessions.main.turns;
+  for (const t of turns.slice(1)) {
+    assert.ok(t.prompt.length <= 120, "prompt truncated");
+    assert.ok(!t.prompt.includes("sk-abc12345678901234567890"), "secret redacted after truncation");
+  }
+});
+
+test("clawsub baton --compact outputs compaction summary", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-cli-"));
+  const store = { sessions: {} };
+  for (let i = 1; i <= 4; i++) {
+    recordCompletedTurn(store, { sessionKey: "main", provider: "claude", prompt: `p${i}`, response: `r${i}`, now: new Date() });
+  }
+  saveBatonStore(store, tmpDir);
+
+  const result = spawnSync(
+    process.execPath,
+    [new URL("../bin/clawsub.mjs", import.meta.url).pathname, "baton", "--compact", "--max-turns", "2", "--json"],
+    { encoding: "utf8", env: { ...process.env, CLAWSUB_HOME: tmpDir } }
+  );
+  assert.equal(result.status, 0, `CLI exited non-zero: ${result.stderr}`);
+  const out = JSON.parse(result.stdout.trim());
+  assert.equal(out.compacted, 2, "2 turns compacted");
+  assert.equal(out.kept, 2, "2 turns kept");
+});
+
+test("compactBatonSession: repeated compaction counts only newly condensed turns", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-repeat-"));
+  const store = {
+    sessions: {
+      main: {
+        turnCounter: 5,
+        lastProvider: "claude",
+        lastSeenTurnByProvider: {},
+        turns: [
+          { turnId: 1, timestamp: new Date().toISOString(), provider: "claude", prompt: "p1", response: "r1" },
+          { turnId: 2, timestamp: new Date().toISOString(), provider: "claude", prompt: "p2", response: "r2" },
+          { turnId: 3, timestamp: new Date().toISOString(), provider: "claude", prompt: "p3", response: "r3" },
+          { turnId: 4, timestamp: new Date().toISOString(), provider: "claude", prompt: "p4", response: "r4" },
+          { turnId: 5, timestamp: new Date().toISOString(), provider: "claude", prompt: "p5", response: "r5" },
+        ],
+      },
+    },
+  };
+  saveBatonStore(store, tmpDir);
+
+  const r1 = compactBatonSession("main", { maxTurns: 2, stateDir: tmpDir });
+  assert.equal(r1.compacted, 3, "first run condenses 3 turns");
+
+  // Repeating with no new turns => 0 newly condensed.
+  const r2 = compactBatonSession("main", { maxTurns: 2, stateDir: tmpDir });
+  assert.equal(r2.compacted, 0, "repeat with no new turns yields 0 compacted");
+
+  const updated = loadBatonStore(tmpDir);
+  assert.ok(
+    updated.sessions.main.turns[0].prompt.includes("3 earlier turns"),
+    "summary still reflects original count"
+  );
+});
+
+test("compactBatonSession: repeated compaction after adding a turn carries forward count", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-addturn-"));
+  const store = {
+    sessions: {
+      main: {
+        turnCounter: 4,
+        lastProvider: "claude",
+        lastSeenTurnByProvider: {},
+        turns: [
+          { turnId: 1, timestamp: new Date().toISOString(), provider: "claude", prompt: "p1", response: "r1" },
+          { turnId: 2, timestamp: new Date().toISOString(), provider: "claude", prompt: "p2", response: "r2" },
+          { turnId: 3, timestamp: new Date().toISOString(), provider: "claude", prompt: "p3", response: "r3" },
+          { turnId: 4, timestamp: new Date().toISOString(), provider: "claude", prompt: "p4", response: "r4" },
+        ],
+      },
+    },
+  };
+  saveBatonStore(store, tmpDir);
+
+  compactBatonSession("main", { maxTurns: 2, stateDir: tmpDir });
+  // Add a third real turn then compact again.
+  const store2 = loadBatonStore(tmpDir);
+  store2.sessions.main.turns.push({ turnId: 5, timestamp: new Date().toISOString(), provider: "claude", prompt: "p5", response: "r5" });
+  store2.sessions.main.turnCounter = 5;
+  saveBatonStore(store2, tmpDir);
+
+  const r2 = compactBatonSession("main", { maxTurns: 2, stateDir: tmpDir });
+  assert.equal(r2.compacted, 1, "second run condenses 1 new turn");
+
+  const updated = loadBatonStore(tmpDir);
+  assert.ok(
+    updated.sessions.main.turns[0].prompt.includes("3 earlier turns"),
+    "summary reflects 2 original + 1 new = 3"
+  );
+});
+
+test("compactBatonSession: throws on invalid maxTurns", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-invalid-"));
+  const store = { sessions: {} };
+  saveBatonStore(store, tmpDir);
+
+  assert.throws(() => compactBatonSession("main", { maxTurns: 0, stateDir: tmpDir }), /maxTurns/);
+  assert.throws(() => compactBatonSession("main", { maxTurns: -1, stateDir: tmpDir }), /maxTurns/);
+  assert.throws(() => compactBatonSession("main", { maxTurns: 1.5, stateDir: tmpDir }), /maxTurns/);
+  assert.throws(() => compactBatonSession("main", { maxTurns: NaN, stateDir: tmpDir }), /maxTurns/);
+
+  // Store sessions must remain unchanged (loadBatonStore may add updatedAt).
+  const after = loadBatonStore(tmpDir);
+  assert.deepEqual(after.sessions, store.sessions, "sessions untouched on invalid input");
+});
+
+test("clawsub baton --compact rejects invalid --max-turns values", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-badarg-"));
+  const seedStore = { sessions: {} };
+  for (let i = 1; i <= 5; i++) {
+    recordCompletedTurn(seedStore, {
+      sessionKey: "main",
+      provider: "claude",
+      prompt: `prompt ${i}`,
+      response: `response ${i}`,
+      now: new Date(`2025-01-0${i}T00:00:00Z`),
+    });
+  }
+  saveBatonStore(seedStore, tmpDir);
+  const batonFilePath = path.join(tmpDir, "clawsub-baton.json");
+  const originalBytes = fs.readFileSync(batonFilePath);
+
+  const badArgs = [
+    ["--max-turns", "2abc"],
+    ["--max-turns", "2.5"],
+    ["--max-turns", "abc"],
+    ["--max-turns", "-1"],
+    ["--max-turns", "0"],
+    ["--max-turns"],
+  ];
+  for (const extraArgs of badArgs) {
+    const result = spawnSync(
+      process.execPath,
+      [new URL("../bin/clawsub.mjs", import.meta.url).pathname, "baton", "--compact", ...extraArgs],
+      { encoding: "utf8", env: { ...process.env, CLAWSUB_HOME: tmpDir } }
+    );
+    const label = extraArgs.join(" ");
+    assert.ok(
+      typeof result.status === "number" && result.status !== 0,
+      `expected numeric nonzero exit for ${label}, got ${result.status}`
+    );
+    const afterBytes = fs.readFileSync(batonFilePath);
+    assert.deepStrictEqual(
+      afterBytes,
+      originalBytes,
+      `baton file bytes must be unchanged after invalid invocation: ${label}`
+    );
+  }
+});
+
+// ── CS-61: Bounded handoff coverage metadata and omitted history notice ───────
+
+function makeStore(turns, turnCounter) {
+  const session = {
+    sessionKey: "main",
+    turnCounter: turnCounter ?? turns.length,
+    lastProvider: turns.length > 0 ? turns[turns.length - 1].provider : null,
+    providerNativeSessions: {},
+    lastSeenTurnByProvider: {},
+    pendingMidTurnHandoff: null,
+    turns,
+  };
+  return { sessions: { main: session }, updatedAt: null };
+}
+
+function makeTurns(count, provider, startId = 1) {
+  return Array.from({ length: count }, (_, i) => ({
+    turnId: startId + i,
+    timestamp: new Date().toISOString(),
+    provider,
+    prompt: `prompt ${startId + i}`,
+    response: `response ${startId + i}`,
+  }));
+}
+
+test("baton handoff: exactly 8 missed turns — all shown with no coverage note", () => {
+  const store = makeStore(makeTurns(8, "claude"));
+  const result = buildSessionHandoffHeader(store, { targetProvider: "codex" });
+  assert.ok(typeof result === "string", "buildSessionHandoffHeader returns string when turns are missed");
+  assert.ok(!result.includes("[Coverage:"), "no coverage note for exactly 8 missed turns");
+  assert.match(result, /HANDOFF TO CODEX/);
+  const turnMatches = [...result.matchAll(/\[Turn #\d+ via claude\]/g)];
+  assert.equal(turnMatches.length, 8, "all 8 turns shown");
+});
+
+test("baton handoff: 8 of 9 missed turns shown with coverage note", () => {
+  const store = makeStore(makeTurns(9, "claude"));
+  const result = buildSessionHandoffHeader(store, { targetProvider: "codex" });
+  assert.ok(typeof result === "string", "result must be a string");
+  assert.match(result, /\[Coverage: showing last 8 of 9 missed turns — 1 omitted\]/);
+  const turnMatches = [...result.matchAll(/\[Turn #(\d+) via claude\]/g)];
+  assert.equal(turnMatches.length, 8, "exactly 8 turns shown");
+  const shownIds = turnMatches.map((m) => Number(m[1]));
+  assert.ok(!shownIds.includes(1), "oldest turn (1) excluded — newest 8 shown");
+  assert.ok(shownIds.includes(9), "newest turn (9) included");
+  assert.ok(shownIds.includes(2), "second turn (2) included");
+});
+
+test("baton handoff: 30-turn eviction — coverage note includes evicted count", () => {
+  // 31 turns recorded; buffer holds only last 30 (turn 1 evicted)
+  const turns = makeTurns(30, "claude", 2); // turns 2..31 in buffer
+  const store = makeStore(turns, 31);
+  const result = buildSessionHandoffHeader(store, { targetProvider: "codex" });
+  assert.ok(typeof result === "string", "result must be a string");
+  // shown=8, bufferedMissed=30, evictedMissed=1, totalMissed=31, totalOmitted=23
+  assert.match(result, /\[Coverage: showing last 8 of 31 missed turns — 23 omitted \(1 evicted from buffer\)\]/);
+});
+
+test("baton handoff: eviction hides missed turns while ≤8 remain in buffer — coverage via injectSessionBaton", () => {
+  // 6 turns total; turn 1 evicted; turns 2..6 in buffer (5 fits in 8-turn window, omittedFromBuffer=0)
+  const turns = makeTurns(5, "claude", 2); // turns 2..6
+  const store = makeStore(turns, 6);
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "test" });
+  assert.ok(injected.handoffInjected, "handoff must be injected — known eviction is an omission");
+  assert.match(injected.header, /\[Coverage:.*evicted from buffer/);
+  assert.equal(injected.coverage.evictedMissed, 1, "one evicted missed turn");
+  assert.equal(injected.coverage.omittedFromBuffer, 0, "no buffer omissions");
+});
+
+test("baton handoff: provider return after absence — coverage note shows buffer omissions only", () => {
+  // claude did turns 1-5; codex did turns 6-15; claude returns (lastSeen=5)
+  const claudeTurns = makeTurns(5, "claude", 1);
+  const codexTurns = makeTurns(10, "codex", 6);
+  const allTurns = [...claudeTurns, ...codexTurns];
+  const store = makeStore(allTurns, 15);
+  store.sessions.main.lastSeenTurnByProvider = { claude: 5 };
+  const result = buildSessionHandoffHeader(store, { targetProvider: "claude" });
+  assert.ok(typeof result === "string", "result must be a string");
+  // shown=8, bufferedMissed=10, evictedMissed=0, totalOmitted=2
+  assert.match(result, /\[Coverage: showing last 8 of 10 missed turns — 2 omitted\]/);
+  assert.ok(!result.includes("evicted"), "no eviction note when no eviction occurred");
+});
+
+test("baton handoff: legacy store without turnCounter — coverage note flags unknown eviction history", () => {
+  // Load a persisted fixture with no turnCounter through loadBatonStore
+  const turns = makeTurns(9, "claude");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-legacy-"));
+  const fixture = {
+    sessions: {
+      main: {
+        sessionKey: "main",
+        lastProvider: "claude",
+        providerNativeSessions: {},
+        lastSeenTurnByProvider: {},
+        pendingMidTurnHandoff: null,
+        turns,
+      },
+    },
+    updatedAt: null,
+  };
+  fs.writeFileSync(path.join(tmpDir, "clawsub-baton.json"), JSON.stringify(fixture), "utf8");
+  const store = loadBatonStore(tmpDir);
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "test" });
+  assert.ok(injected.handoffInjected, "handoff must be injected");
+  // 9 in buffer, 8 shown, 1 omitted — eviction history unknown (no turnCounter in persisted fixture)
+  assert.match(injected.header, /\[Coverage: showing last 8 of ~9\+ missed turns — 1 omitted; prior eviction history unknown\]/);
+  assert.equal(injected.coverage.isLegacy, true, "isLegacy must be true for store without turnCounter");
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("baton handoff: new session with turnCounter=0 is not legacy", () => {
+  const store = makeStore(makeTurns(3, "claude"), 3);
+  store.sessions.main.turnCounter = 0;
+  store.sessions.main.turns = [];
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "test" });
+  assert.ok(!injected.handoffInjected, "no handoff for empty new session with no turns missed");
+  assert.equal(injected.coverage, null, "coverage null when no handoff");
+});
+
+test("baton handoff: empty buffer with valid counter — eviction-only handoff shows warning with zero turns displayed", () => {
+  // 4 turns recorded, all evicted from buffer; target never saw any
+  const store = makeStore([], 4);
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "continue" });
+  assert.ok(injected.handoffInjected, "handoff must fire — evicted turns are an omission");
+  assert.match(injected.header, /\[Coverage:.*evicted from buffer/);
+  assert.equal(injected.coverage.evictedMissed, 4, "all 4 turns evicted");
+  assert.equal(injected.coverage.shown, 0, "zero turns displayed");
+  assert.equal(injected.coverage.isLegacy, false, "not legacy — turnCounter is valid");
+  const turnMatches = [...injected.header.matchAll(/\[Turn #\d+/g)];
+  assert.equal(turnMatches.length, 0, "no turns shown in body");
 });

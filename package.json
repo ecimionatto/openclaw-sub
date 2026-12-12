@@ -4,8 +4,8 @@
   "description": "Run OpenClaw 24/7 on flat-rate AI subscriptions (Claude CLI, Codex CLI, Antigravity/Gemini CLI) instead of paying per-token API bills, with Ubuntu bootstrapper, version pinning, and agent skill.",
   "type": "module",
   "bin": {
-    "clawsub": "./bin/clawsub.mjs",
-    "openclaw-sub": "./bin/clawsub.mjs"
+    "clawsub": "bin/clawsub.mjs",
+    "openclaw-sub": "bin/clawsub.mjs"
   },
   "main": "./src/index.mjs",
   "exports": {
@@ -54,7 +54,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ecimionatto/openclaw-sub.git"
+    "url": "git+https://github.com/ecimionatto/openclaw-sub.git"
   },
   "bugs": {
     "url": "https://github.com/ecimionatto/openclaw-sub/issues"
