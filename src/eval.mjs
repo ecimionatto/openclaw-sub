@@ -16,6 +16,15 @@ const HARD_GATE_PATTERNS = [
   /timed?\s*out/i,
 ];
 
+// Subset used to gate stderr on successful exits — excludes "timed out" which is benign in diagnostics
+const HARD_GATE_STDERR_ON_SUCCESS = [
+  /model[_\s-]?not[_\s-]?found/i,
+  /auth[_\s-]?expired/i,
+  /authentication[_\s-]?required/i,
+  /invalid[_\s-]?api[_\s-]?key/i,
+  /unauthorized/i,
+];
+
 // Baselines for cost-normalized scoring
 const ZERO_COST_BASELINE_USD = 0.05;   // local ≈ $0.05/run paid equivalent (ensures 1/5 local never beats 5/5 paid at ≤$0.051)
 const UNKNOWN_COST_BASELINE_USD = 1e9; // unknown pricing → quality-only tier, always ranks below any known-cost model
@@ -29,6 +38,9 @@ export const QUOTA_POOL = {
   gemini: "google",
   ollama: "local",
 };
+
+// Exact raw prefixes accepted in model IDs — must match one of these literally (not partial aliases)
+const VALID_RAW_PREFIXES = new Set(["claude", "codex", "openai", "agy", "gemini", "ollama"]);
 
 // Normalize a raw provider prefix (e.g. "agy-cli", "gemini-cli") to a known QUOTA_POOL key
 export function normalizeProvider(prefix) {
@@ -63,6 +75,10 @@ export function validateModels(models) {
   for (const m of models) {
     if (!m.id || typeof m.id !== "string") throw new Error("each model entry must have a string id");
     if (!m.id.includes("/")) throw new Error(`model ${m.id}: id must be in provider/model format (e.g. claude/sonnet), not a bare id`);
+    const rawPrefix = m.id.split("/")[0].toLowerCase();
+    const modelSuffix = m.id.split("/").slice(1).join("/");
+    if (!modelSuffix) throw new Error(`model ${m.id}: model suffix after '/' cannot be empty`);
+    if (!VALID_RAW_PREFIXES.has(rawPrefix)) throw new Error(`model ${m.id}: unrecognized provider prefix "${rawPrefix}" — use one of: ${[...VALID_RAW_PREFIXES].join(", ")}`);
     if (!m.provider || typeof m.provider !== "string") throw new Error(`model ${m.id}: missing provider`);
     const normalizedProv = normalizeProvider(m.provider);
     if (!(normalizedProv in QUOTA_POOL)) throw new Error(`model ${m.id}: unrecognized provider "${m.provider}"`);
@@ -89,16 +105,17 @@ export function checkCase(response, { rubric, assertion = "contains" } = {}) {
         const eqIdx = s.indexOf("=");
         return eqIdx < 0 ? s : s.slice(0, eqIdx);
       });
+      if (new Set(rubricKeys).size !== rubricKeys.length) return false; // duplicate keys
       const parsedKeys = Object.keys(parsed);
       if (parsedKeys.length !== rubricKeys.length) return false;
-      if (!rubricKeys.every((k) => k in parsed)) return false;
+      if (!rubricKeys.every((k) => Object.hasOwn(parsed, k))) return false;
       return rubric.every((k) => {
         const s = String(k);
         const eqIdx = s.indexOf("=");
-        if (eqIdx < 0) return s in parsed;
+        if (eqIdx < 0) return Object.hasOwn(parsed, s);
         const key = s.slice(0, eqIdx);
         const val = s.slice(eqIdx + 1);
-        return key in parsed && typeof parsed[key] === "string" && parsed[key] === val;
+        return Object.hasOwn(parsed, key) && typeof parsed[key] === "string" && parsed[key] === val;
       });
     } catch {
       return false;
@@ -110,6 +127,23 @@ export function checkCase(response, { rubric, assertion = "contains" } = {}) {
 
 export function isHardGated(text) {
   return HARD_GATE_PATTERNS.some((re) => re.test(String(text || "")));
+}
+
+// Detect structured provider failure records emitted on stdout (e.g. {"error":"model_not_found"})
+function isStructuredProviderFailure(text) {
+  const t = String(text || "").trim();
+  if (!t.startsWith("{")) return false;
+  try {
+    const parsed = JSON.parse(t);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    for (const field of ["error", "failure", "message", "code", "status"]) {
+      const val = parsed[field];
+      if (val && typeof val === "string" && HARD_GATE_PATTERNS.some((re) => re.test(val))) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 // Classify provider failure without exposing raw credentials or response content
@@ -168,10 +202,16 @@ export function scoreModels(models, cases, { runner } = {}) {
         hardGateReason = `exit ${exitCode}: ${classifyFailure(error || output)}`;
         break;
       }
-      // Only check hard-gate patterns on stderr to avoid false positives from valid stdout
-      if (isHardGated(error)) {
+      // On successful exits, check stderr for definitive auth/model errors but not "timed out" (benign diagnostic)
+      if (HARD_GATE_STDERR_ON_SUCCESS.some((re) => re.test(String(error || "")))) {
         available = false;
         hardGateReason = classifyFailure(error);
+        break;
+      }
+      // Detect structured provider failure records on stdout (e.g. {"error":"model_not_found"})
+      if (isStructuredProviderFailure(output)) {
+        available = false;
+        hardGateReason = classifyFailure(output);
         break;
       }
 
@@ -204,9 +244,10 @@ export function scoreModels(models, cases, { runner } = {}) {
 
 export function recommendChain(scored) {
   const available = scored.filter((m) => m.available);
-  if (available.length === 0) return { primary: null, fallbacks: [] };
+  if (available.length === 0) return { primary: null, fallbacks: [], qualityFloorMet: false };
   const eligible = available.filter((m) => m.rubricPassRate >= MIN_QUALITY_GATE);
-  const pool = eligible.length > 0 ? eligible : available;
+  const qualityFloorMet = eligible.length > 0;
+  const pool = qualityFloorMet ? eligible : available;
 
   const ranked = [...pool].sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
@@ -228,7 +269,7 @@ export function recommendChain(scored) {
     }
   }
 
-  return { primary, fallbacks };
+  return { primary, fallbacks, qualityFloorMet };
 }
 
 export function applyChain({ primary, fallbacks, homeDir } = {}) {
@@ -340,8 +381,8 @@ export function runEval({ casesFile, models: modelSpec, dryRun = false, apply = 
 
   let applied = null;
   if (apply && !dryRun) {
-    if (!recommendation.primary) {
-      return { dryRun, scored, recommendation, applied: null, error: "no eligible primary model found — cannot apply" };
+    if (!recommendation.primary || !recommendation.qualityFloorMet) {
+      return { dryRun, scored, recommendation, applied: null, error: "no model meets quality gate — cannot apply" };
     }
     applied = applyChain({ ...recommendation, homeDir });
   }

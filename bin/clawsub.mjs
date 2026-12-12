@@ -690,12 +690,14 @@ function makeCliRunner({ timeoutMs = 30_000 } = {}) {
       maxBuffer: 1024 * 1024,
     });
     const latencyMs = Date.now() - start;
-    const isSpawnError = !!(res.error && !res.signal && res.status === null);
-    const timedOut = !isSpawnError && (res.signal === "SIGTERM" || res.error?.code === "ETIMEDOUT");
+    const timedOut = res.error?.code === "ETIMEDOUT";
+    const isSpawnError = !!(res.error && !timedOut && res.status === null);
+    const signalKill = !isSpawnError && !timedOut && res.signal != null;
     const spawnErrMsg = isSpawnError ? `spawn failed: ${res.error.code}` : "";
+    const signalMsg = signalKill ? `signal: ${res.signal}` : "";
     return {
       output: res.stdout || "",
-      error: spawnErrMsg || res.stderr || (res.error ? res.error.message : ""),
+      error: spawnErrMsg || signalMsg || res.stderr || (res.error ? res.error.message : ""),
       exitCode: isSpawnError ? 127 : (res.status ?? -1),
       timedOut,
       latencyMs,

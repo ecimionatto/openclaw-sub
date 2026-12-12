@@ -1204,3 +1204,112 @@ test("CLI eval --dry-run --apply (--json): dryRun is true, no config written", {
   assert.equal(out.dryRun, true, "--dry-run --apply must emit dryRun: true in JSON");
   assert.equal(out.applied, null, "applied must be null with --dry-run --apply");
 });
+
+test("validateModels: empty model suffix rejected", () => {
+  assert.throws(
+    () => validateModels([{ id: "claude/", provider: "claude" }]),
+    /empty/,
+    "id with empty suffix must be rejected"
+  );
+});
+
+test("validateModels: arbitrary prefix alias rejected", () => {
+  assert.throws(
+    () => validateModels([{ id: "claude-other/sonnet", provider: "claude" }]),
+    /unrecognized provider prefix/,
+    "prefix 'claude-other' must not be accepted as alias for 'claude'"
+  );
+});
+
+test("checkCase assertion=json: prototype-inherited key does not count as own key", () => {
+  const c = { rubric: ["constructor"], assertion: "json" };
+  assert.ok(!checkCase('{"unexpected":true}', c), "prototype-inherited 'constructor' must not satisfy own-key check");
+  assert.ok(checkCase('{"constructor":"Object"}', c), "explicit own 'constructor' key passes");
+});
+
+test("checkCase assertion=json: duplicate rubric keys rejected", () => {
+  const c = { rubric: ["name=foo", "name=bar"], assertion: "json" };
+  assert.ok(!checkCase('{"name":"foo"}', c), "duplicate rubric keys must be rejected");
+});
+
+test("scoreModels: benign stderr on successful exit does not hard-gate model", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "retry advice", rubric: ["retry"], assertion: "contains" }];
+  const runner = () => ({
+    output: "Please retry the operation.",
+    error: "Warning: request timed out on initial attempt, retried successfully",
+    exitCode: 0,
+    timedOut: false,
+    latencyMs: 200,
+  });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, true, "benign stderr with 'timed out' must not hard-gate on successful exit");
+  assert.equal(scored[0].rubricPassRate, 1, "valid answer must pass rubric");
+});
+
+test("scoreModels: structured provider failure on stdout hard-gates model", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "hello", rubric: ["hi"], assertion: "contains" }];
+  const runner = () => ({
+    output: '{"error":"model_not_found","message":"The requested model does not exist"}',
+    error: "",
+    exitCode: 0,
+    timedOut: false,
+    latencyMs: 50,
+  });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, false, "structured provider failure on stdout must hard-gate model");
+  assert.ok(scored[0].hardGateReason?.includes("model_not_found"), `expected model_not_found in reason, got: ${scored[0].hardGateReason}`);
+});
+
+test("recommendChain + runEval: apply blocked when every candidate below quality floor", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "test", rubric: ["correct"], assertion: "contains" }];
+  const runner = () => ({ output: "wrong answer", error: "", exitCode: 0, timedOut: false, latencyMs: 100 });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].rubricPassRate, 0, "model with wrong answer has 0 pass rate");
+  const rec = recommendChain(scored);
+  assert.equal(rec.qualityFloorMet, false, "quality floor not met when all candidates score 0");
+  assert.ok(rec.primary !== null, "primary still set for display (from available fallback pool)");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-qfloor-"));
+  try {
+    const result = runEval({
+      models: [{ id: "claude/sonnet", provider: "claude" }],
+      cases: [{ id: "c1", prompt: "test", rubric: ["correct"], assertion: "contains" }],
+      apply: true,
+      dryRun: false,
+      homeDir: tmpDir,
+      runner,
+    });
+    assert.ok(result.error, "apply with zero-pass model must return an error");
+    assert.ok(result.error.includes("quality gate"), `expected 'quality gate' in error, got: ${result.error}`);
+    assert.equal(result.applied, null, "applied must be null when quality gate blocks");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("CLI eval: two candidates on same provider each receive their model suffix", { skip: process.platform === "win32" }, (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-twocands-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true }));
+  const binDir = path.join(tmpDir, "bin");
+  fs.mkdirSync(binDir);
+  const invocFile = path.join(tmpDir, "invocations.txt");
+  fs.writeFileSync(
+    path.join(binDir, "claude"),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> '${invocFile}'\necho 'error'\n`,
+    { mode: 0o755 }
+  );
+  const casesFile = path.join(tmpDir, "cases.json");
+  fs.writeFileSync(casesFile, JSON.stringify([{ id: "t1", prompt: "classify", assertion: "exact", rubric: ["error"] }]));
+  const r = spawnSync(
+    "node",
+    [BIN, "eval", "--models", "claude/sonnet,claude/opus", "--cases", casesFile],
+    { encoding: "utf8", env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, HOME: tmpDir } }
+  );
+  assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+  const invocations = fs.existsSync(invocFile) ? fs.readFileSync(invocFile, "utf8") : "";
+  assert.ok(invocations.includes("sonnet"), `runner must pass 'sonnet' to claude binary, got: ${invocations}`);
+  assert.ok(invocations.includes("opus"), `runner must pass 'opus' to claude binary, got: ${invocations}`);
+});
