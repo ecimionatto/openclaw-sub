@@ -3282,10 +3282,11 @@ test("probeProvider: runner throw containing secret token is redacted in detail"
 });
 
 test("probeProvider: boundary-straddling secret in stderr is redacted before truncation", () => {
-  // Token starts at position 180 (after a space at 179) and runs 50 chars to position 229.
-  // Old order .slice(0,200) first leaves only 20 chars of token — below the 40-char regex threshold — so it leaks.
+  // Token starts at position 180 and runs 50 chars to position 229.
+  // Old order .slice(0,200) leaves only 20 chars of token — below the 40-char regex threshold — so it leaks.
   // Correct order: redact on full string first, then truncate.
-  const prefix = "auth error: " + "x".repeat(167) + " "; // 180 chars; space ensures word boundary
+  // Use short space-separated neutral words so the 40+ char regex does not collapse the prefix.
+  const prefix = "word ".repeat(36); // 180 chars; each word is short so no long alphanum run in prefix
   const secret = "A".repeat(50);
   const mockRunner = () => ({
     exitCode: 1,
@@ -3295,7 +3296,9 @@ test("probeProvider: boundary-straddling secret in stderr is redacted before tru
     error: null,
   });
   const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "unavailable", "must be unavailable, not auth or quota");
   assert.ok(result.detail, "must have detail");
+  assert.ok(result.detail.includes("[REDACTED]"), "straddling secret must produce [REDACTED] marker");
   assert.ok(!result.detail.includes("A".repeat(20)), "straddling secret must be fully redacted before truncation");
 });
 
@@ -3346,6 +3349,30 @@ test("runDoctor: first chain entry model and args used for probe when provider a
       assert.ok(call.args.includes("--first-entry-flag"), "all probe calls must use first chain entry args");
       assert.ok(!call.args.includes("claude-haiku"), "second chain entry model must not be used");
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runDoctor: providerOptions from clawsub.json reaches the runner command via probe", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-prov-opts-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({
+        chain: [{ provider: "claude", args: ["--chain-arg"] }],
+        providerOptions: { claude: { model: "prov-opts-model" } },
+      })
+    );
+    let capturedCmd;
+    const mockRunner = (opts) => {
+      capturedCmd = opts;
+      return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null };
+    };
+    runDoctor({ stateDir: tmpDir, homeDir: tmpDir, probe: true, commandRunner: mockRunner });
+    assert.ok(capturedCmd, "runner must have been called");
+    assert.ok(capturedCmd.args.includes("prov-opts-model"), "providerOptions.model from clawsub.json must reach runner args");
+    assert.ok(capturedCmd.args.includes("--chain-arg"), "chain args must still reach runner alongside providerOptions");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
