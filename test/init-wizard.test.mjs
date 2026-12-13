@@ -1,11 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildRoleMatrix,
   captureHarnessContext,
+  planWizard,
   redactSecrets,
   runWizard,
 } from "../src/onboarding.mjs";
@@ -302,4 +304,192 @@ test("runWizard: existing config gets timestamped backup before overwrite", () =
   assert.equal(result.ok, true);
   assert.ok(result.backupPath, "backup path must be returned");
   assert.ok(fs.existsSync(result.backupPath), "backup file must exist");
+});
+
+// ---------------------------------------------------------------------------
+// Additional coverage: 3-provider independence, dry-run, SKILL.md, secrets,
+// cronJobs, CLI entrypoint
+// ---------------------------------------------------------------------------
+
+test("buildRoleMatrix: 3 providers — pm and research use independent providers from worker and reviewer", () => {
+  const result = buildRoleMatrix([
+    { id: "claude", model: undefined },
+    { id: "codex", model: undefined },
+    { id: "agy", model: undefined },
+  ]);
+  assert.notEqual(result.roles.pm.provider, result.roles.worker.provider, "pm must differ from worker");
+  assert.notEqual(result.roles.pm.provider, result.roles.reviewer.provider, "pm must differ from reviewer");
+});
+
+test("runWizard: dry-run preserves an existing config without creating a backup", () => {
+  const homeDir = makeTmpHome("wiz-dryrun-preserve");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  fs.mkdirSync(stateDir, { recursive: true });
+  const configPath = path.join(stateDir, "clawsub.json");
+  const originalContent = JSON.stringify({ chain: ["codex"], roles: {}, custom: "keep" });
+  fs.writeFileSync(configPath, originalContent, "utf8");
+
+  const result = runWizard({
+    homeDir,
+    workspaceDir: null,
+    stateDir,
+    dryRun: true,
+    providers: ["claude"],
+    probeResults: [{ id: "claude", ok: true, model: undefined }],
+    interactive: false,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.dryRun, true);
+  assert.equal(result.backupPath, null, "dry-run must not create a backup");
+  assert.equal(fs.readFileSync(configPath, "utf8"), originalContent, "dry-run must not modify existing config");
+});
+
+test("runWizard: written config has failover:true even if previous config had failover:false", () => {
+  const homeDir = makeTmpHome("wiz-failover");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  fs.mkdirSync(stateDir, { recursive: true });
+  const configPath = path.join(stateDir, "clawsub.json");
+  fs.writeFileSync(configPath, JSON.stringify({ failover: false }), "utf8");
+
+  runWizard({
+    homeDir,
+    workspaceDir: null,
+    stateDir,
+    dryRun: false,
+    providers: ["claude"],
+    probeResults: [{ id: "claude", ok: true, model: undefined }],
+    interactive: false,
+  });
+  const written = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  assert.equal(written.failover, true, "wizard must override failover:false with true");
+});
+
+test("captureHarnessContext: discovers skills in SKILL.md directory layout", () => {
+  const homeDir = makeTmpHome("harness-skillmd");
+  const skillsDir = path.join(homeDir, ".claude", "skills");
+  fs.mkdirSync(skillsDir, { recursive: true });
+  // Directory-layout skill: a directory with SKILL.md inside
+  const dirSkill = path.join(skillsDir, "my-dir-skill");
+  fs.mkdirSync(dirSkill, { recursive: true });
+  fs.writeFileSync(path.join(dirSkill, "SKILL.md"), "# Dir Skill", "utf8");
+  // Also add a plain .md file skill alongside
+  fs.writeFileSync(path.join(skillsDir, "flat-skill.md"), "# Flat Skill", "utf8");
+
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  const names = ctx.skills.map((s) => s.name);
+  assert.ok(names.includes("my-dir-skill"), "must discover directory-layout SKILL.md");
+  assert.ok(names.includes("flat-skill"), "must still discover flat .md skills");
+});
+
+test("captureHarnessContext: discovers skills in ~/.claude/agents/skills", () => {
+  const homeDir = makeTmpHome("harness-agents-skills");
+  const agentsSkillsDir = path.join(homeDir, ".claude", "agents", "skills");
+  fs.mkdirSync(agentsSkillsDir, { recursive: true });
+  fs.writeFileSync(path.join(agentsSkillsDir, "agent-skill.md"), "# Agent Skill", "utf8");
+
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  const names = ctx.skills.map((s) => s.name);
+  assert.ok(names.includes("agent-skill"), "must discover skills from ~/.claude/agents/skills");
+});
+
+test("captureHarnessContext: cronJobs extracted from automations with schedule field", () => {
+  const homeDir = makeTmpHome("harness-crons");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  const tasks = [
+    { id: "c1", name: "Nightly build", schedule: "0 2 * * *" },
+    { id: "c2", name: "No schedule task" },
+  ];
+  fs.writeFileSync(path.join(openclawDir, "automations.json"), JSON.stringify(tasks), "utf8");
+
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  assert.equal(ctx.cronJobs.length, 1, "only tasks with a schedule should be in cronJobs");
+  assert.equal(ctx.cronJobs[0].id, "c1");
+  assert.equal(ctx.cronJobs[0].schedule, "0 2 * * *");
+});
+
+test("captureHarnessContext: nested secret fields in automations are excluded from persisted output", () => {
+  const homeDir = makeTmpHome("harness-nested-secrets");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  const tasks = [
+    {
+      id: "t1",
+      name: "Task",
+      schedule: "* * * * *",
+      target: { url: "https://example.com", token: "sk-secret" },
+      apiKey: "key-456",
+      credentials: { password: "hunter2" },
+    },
+  ];
+  fs.writeFileSync(path.join(openclawDir, "automations.json"), JSON.stringify(tasks), "utf8");
+
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  const serialized = JSON.stringify(ctx.asyncTasks);
+  assert.ok(!serialized.includes("sk-secret"), "nested token must be excluded");
+  assert.ok(!serialized.includes("key-456"), "apiKey must be excluded");
+  assert.ok(!serialized.includes("hunter2"), "nested password must be excluded");
+  assert.ok(!serialized.includes("target"), "nested object fields must be excluded");
+});
+
+test("planWizard: returns matrix and harnessContext without writing files", () => {
+  const homeDir = makeTmpHome("plan-only");
+  const result = planWizard({
+    homeDir,
+    workspaceDir: null,
+    probeResults: [
+      { id: "claude", ok: true, model: "claude-3-5-sonnet" },
+      { id: "codex", ok: true, model: "gpt-4o" },
+    ],
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.matrix, "matrix required");
+  assert.ok(result.harnessContext, "harnessContext required");
+  assert.equal(result.matrix.roles.worker.model, "claude-3-5-sonnet");
+  assert.equal(result.matrix.roles.reviewer.model, "gpt-4o");
+});
+
+test("CLI --wizard --dry-run: does not write files, exits 0, outputs preview", () => {
+  const homeDir = makeTmpHome("cli-dryrun");
+  // Provide a fake ~/.claude dir so claude passes inspectProvider auth check
+  fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+
+  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const result = spawnSync(
+    process.execPath,
+    [bin, "init", "--wizard", "--dry-run", "--non-interactive", "--providers", "claude"],
+    {
+      encoding: "utf8",
+      timeout: 10000,
+      env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir },
+    }
+  );
+
+  assert.equal(result.status, 0, `CLI exited non-zero:\n${result.stderr}`);
+  assert.ok(!fs.existsSync(stateDir), "dry-run must not create stateDir");
+  assert.ok(result.stdout.includes("dry-run"), "stdout must mention dry-run");
+});
+
+test("CLI --wizard --json: probe error produces structured JSON on failure", () => {
+  const homeDir = makeTmpHome("cli-json-fail");
+  // No provider dirs — all providers will fail auth
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+
+  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const result = spawnSync(
+    process.execPath,
+    [bin, "init", "--wizard", "--json", "--non-interactive", "--providers", "claude"],
+    {
+      encoding: "utf8",
+      timeout: 10000,
+      env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir },
+    }
+  );
+
+  assert.notEqual(result.status, 0, "must exit non-zero when no providers pass");
+  let parsed;
+  assert.doesNotThrow(() => { parsed = JSON.parse(result.stdout.trim()); }, "output must be valid JSON");
+  assert.equal(parsed.ok, false, "JSON response must have ok:false");
+  assert.ok(parsed.error, "JSON response must have error field");
 });

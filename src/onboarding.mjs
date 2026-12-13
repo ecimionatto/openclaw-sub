@@ -15,11 +15,17 @@ export function redactSecrets(obj) {
   return out;
 }
 
+// Allowlist of safe scalar task fields — blocks arbitrary payloads and nested credentials
+const ALLOWED_TASK_FIELDS = ["id", "name", "schedule", "type", "description", "cron", "enabled"];
+
 function sanitizeTask(task) {
+  if (!task || typeof task !== "object" || Array.isArray(task)) return {};
   const safe = {};
-  for (const [k, v] of Object.entries(task)) {
-    if (SECRET_FIELD_RE.test(k)) continue;
-    safe[k] = v;
+  for (const k of ALLOWED_TASK_FIELDS) {
+    const v = task[k];
+    if (v !== undefined && typeof v !== "object") {
+      safe[k] = v;
+    }
   }
   return safe;
 }
@@ -27,15 +33,27 @@ function sanitizeTask(task) {
 const SKILL_DIRS = [
   (homeDir) => path.join(homeDir, ".openclaw", "skills"),
   (homeDir) => path.join(homeDir, ".claude", "skills"),
+  (homeDir) => path.join(homeDir, ".claude", "agents", "skills"),
+  (homeDir) => path.join(homeDir, ".agents", "skills"),
 ];
 
 function listSkillsFromDir(dir) {
   if (!fs.existsSync(dir)) return [];
   try {
-    return fs
-      .readdirSync(dir)
-      .filter((f) => f.endsWith(".md"))
-      .map((f) => ({ name: path.basename(f, ".md"), source: dir }));
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const skills = [];
+    for (const entry of entries) {
+      if (entry.isFile() && entry.name.endsWith(".md")) {
+        skills.push({ name: path.basename(entry.name, ".md"), source: dir });
+      } else if (entry.isDirectory()) {
+        // Directory-layout skills: a directory containing SKILL.md
+        const skillMd = path.join(dir, entry.name, "SKILL.md");
+        if (fs.existsSync(skillMd)) {
+          skills.push({ name: entry.name, source: path.join(dir, entry.name) });
+        }
+      }
+    }
+    return skills;
   } catch {
     return [];
   }
@@ -66,13 +84,20 @@ export function captureHarnessContext({ homeDir, workspaceDir }) {
   }
 
   const asyncTasks = [];
-  const automationsPath = path.join(homeDir, ".openclaw", "automations.json");
+  const cronJobs = [];
+  const openclawDir = path.join(homeDir, ".openclaw");
+  const automationsPath = path.join(openclawDir, "automations.json");
   if (fs.existsSync(automationsPath)) {
     try {
       const raw = JSON.parse(fs.readFileSync(automationsPath, "utf8"));
       if (Array.isArray(raw)) {
         for (const task of raw) {
-          asyncTasks.push(sanitizeTask(task));
+          const safe = sanitizeTask(task);
+          asyncTasks.push(safe);
+          const sched = safe.schedule ?? safe.cron;
+          if (sched) {
+            cronJobs.push({ id: safe.id, name: safe.name, schedule: sched });
+          }
         }
       }
     } catch {
@@ -80,10 +105,25 @@ export function captureHarnessContext({ homeDir, workspaceDir }) {
     }
   }
 
+  // Capture OpenClaw harness workspace from its config file
+  let openclawWorkspace = null;
+  const harnessConfigPath = path.join(openclawDir, "config.json");
+  if (fs.existsSync(harnessConfigPath)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(harnessConfigPath, "utf8"));
+      if (cfg && typeof cfg === "object" && typeof cfg.workspace === "string") {
+        openclawWorkspace = cfg.workspace;
+      }
+    } catch {
+      // malformed harness config — skip
+    }
+  }
+
   return {
-    workspaceDir: workspaceDir ?? null,
+    workspaceDir: workspaceDir ?? openclawWorkspace ?? null,
     skills,
     asyncTasks,
+    cronJobs,
   };
 }
 
@@ -141,17 +181,23 @@ export function buildRoleMatrix(validProviders) {
     return { chain, roles, warning };
   }
 
-  // 3+ providers: independent families per role
+  // 3+ providers: each role gets its own independent provider family
   const workerProv = pickBestForRole(validProviders, "worker");
   roles.worker = { provider: workerProv.id, model: workerProv.model ?? undefined };
 
   const reviewerProv = pickBestForRole(validProviders, "reviewer", new Set([workerProv.id]));
   roles.reviewer = { provider: reviewerProv.id, model: reviewerProv.model ?? undefined };
 
-  const pmProv = pickBestForRole(validProviders, "pm", new Set([reviewerProv.id]));
+  // pm excludes worker AND reviewer for independent fallback ordering
+  const pmProv = pickBestForRole(validProviders, "pm", new Set([workerProv.id, reviewerProv.id]));
   roles.pm = { provider: pmProv.id, model: pmProv.model ?? undefined };
 
-  const researchProv = pickBestForRole(validProviders, "research", new Set([pmProv.id]));
+  // research excludes worker, reviewer, AND pm for independent fallback ordering
+  const researchProv = pickBestForRole(
+    validProviders,
+    "research",
+    new Set([workerProv.id, reviewerProv.id, pmProv.id])
+  );
   roles.research = { provider: researchProv.id, model: researchProv.model ?? undefined };
 
   const heartbeatProv = pickBestForRole(validProviders, "heartbeat");
@@ -160,16 +206,19 @@ export function buildRoleMatrix(validProviders) {
   return { chain, roles, warning };
 }
 
-export function runWizard({ homeDir, workspaceDir, stateDir, dryRun, providers, probeResults, interactive }) {
+// Pure planning phase — no FS writes
+export function planWizard({ homeDir, workspaceDir, probeResults }) {
   const validProviders = (probeResults ?? [])
     .filter((r) => r.ok)
     .map((r) => ({ id: r.id, model: r.model ?? undefined }));
 
   if (validProviders.length === 0) {
-    const failedList = (probeResults ?? []).map((r) => `${r.id}: ${r.error ?? "auth failed"}`).join(", ");
+    const failedList = (probeResults ?? [])
+      .map((r) => `${r.id}: ${r.error ?? "auth failed"}`)
+      .join(", ");
     return {
       ok: false,
-      error: `0 valid providers — at least one provider must pass auth validation. ${failedList ? `Failures: ${failedList}` : "No providers configured."}`,
+      error: `0 valid providers — at least one provider must pass auth validation.${failedList ? ` Failures: ${failedList}` : " No providers configured."}`,
     };
   }
 
@@ -181,11 +230,10 @@ export function runWizard({ homeDir, workspaceDir, stateDir, dryRun, providers, 
   }
 
   const harnessContext = captureHarnessContext({ homeDir, workspaceDir });
+  return { ok: true, matrix, harnessContext };
+}
 
-  if (dryRun) {
-    return { ok: true, matrix, harnessContext, dryRun: true, backupPath: null };
-  }
-
+function writeWizardConfig({ stateDir, matrix, harnessContext, workspaceDir }) {
   fs.mkdirSync(stateDir, { recursive: true });
 
   const configPath = path.join(stateDir, "clawsub.json");
@@ -193,25 +241,68 @@ export function runWizard({ homeDir, workspaceDir, stateDir, dryRun, providers, 
 
   if (fs.existsSync(configPath)) {
     const ts = new Date().toISOString().replace(/[:.]/g, "-");
-    backupPath = `${configPath}.${ts}.bak`;
-    fs.copyFileSync(configPath, backupPath);
+    const base = `${configPath}.${ts}`;
+    backupPath = `${base}.bak`;
+    try {
+      fs.copyFileSync(configPath, backupPath, fs.constants.COPYFILE_EXCL);
+    } catch {
+      // Exclusive create failed (collision) — add random suffix
+      backupPath = `${base}.${Math.random().toString(36).slice(2, 8)}.bak`;
+      fs.copyFileSync(configPath, backupPath);
+    }
   }
 
-  const existing = fs.existsSync(configPath)
-    ? (() => { try { return JSON.parse(fs.readFileSync(configPath, "utf8")); } catch { return {}; } })()
-    : {};
+  const existing = (() => {
+    try {
+      return fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, "utf8")) : {};
+    } catch {
+      return {};
+    }
+  })();
 
   const config = {
     ...existing,
     chain: matrix.chain,
     roles: matrix.roles,
+    // Ensure the generated fallback chain is active even if a preexisting failover:false was present
+    failover: true,
+    workspace: harnessContext.workspaceDir ?? workspaceDir ?? null,
     harnessContext,
     _wizardTs: new Date().toISOString(),
   };
 
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + "\n", "utf8");
+  // Atomic replace: write to temp then rename so an interrupted write cannot corrupt the active config
+  const tmpPath = `${configPath}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(config, null, 2) + "\n", "utf8");
+    fs.renameSync(tmpPath, configPath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    throw err;
+  }
 
-  return { ok: true, matrix, harnessContext, dryRun: false, backupPath };
+  return { backupPath };
+}
+
+export function runWizard({ homeDir, workspaceDir, stateDir, dryRun, providers, probeResults, interactive }) {
+  const plan = planWizard({ homeDir, workspaceDir, probeResults });
+  if (!plan.ok) return plan;
+
+  if (dryRun) {
+    return { ok: true, matrix: plan.matrix, harnessContext: plan.harnessContext, dryRun: true, backupPath: null };
+  }
+
+  try {
+    const { backupPath } = writeWizardConfig({
+      stateDir,
+      matrix: plan.matrix,
+      harnessContext: plan.harnessContext,
+      workspaceDir,
+    });
+    return { ok: true, matrix: plan.matrix, harnessContext: plan.harnessContext, dryRun: false, backupPath };
+  } catch (err) {
+    return { ok: false, error: `Config write failed: ${err.message}` };
+  }
 }
 
 export function formatWizardPreview({ matrix, harnessContext, dryRun }) {
@@ -223,8 +314,15 @@ export function formatWizardPreview({ matrix, harnessContext, dryRun }) {
   for (const [role, cfg] of Object.entries(matrix.roles)) {
     lines.push(`  ${role.padEnd(10)}: ${cfg.provider}${cfg.model ? `:${cfg.model}` : ""}`);
   }
-  lines.push(`Skills discovered: ${harnessContext.skills.length}`);
-  lines.push(`Async tasks discovered: ${harnessContext.asyncTasks.length}`);
+  const skillNames = harnessContext.skills.map((s) => s.name);
+  lines.push(`Skills (${harnessContext.skills.length}): ${skillNames.length ? skillNames.join(", ") : "none"}`);
+  const taskNames = harnessContext.asyncTasks.map((t) => t.name ?? t.id ?? "?");
+  lines.push(`Async tasks (${harnessContext.asyncTasks.length}): ${taskNames.length ? taskNames.join(", ") : "none"}`);
+  if (harnessContext.cronJobs?.length) {
+    lines.push(
+      `Cron jobs: ${harnessContext.cronJobs.map((j) => `${j.name ?? j.id} (${j.schedule})`).join(", ")}`
+    );
+  }
   if (harnessContext.workspaceDir) lines.push(`Workspace: ${harnessContext.workspaceDir}`);
   return lines.join("\n");
 }

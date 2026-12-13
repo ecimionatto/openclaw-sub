@@ -8,7 +8,7 @@ import {
   saveBatonStore,
 } from "../src/baton.mjs";
 import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
-import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, runWizard } from "../src/onboarding.mjs";
+import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard } from "../src/onboarding.mjs";
 import { PROVIDERS, detectBinary, inspectProvider } from "../src/providers.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
@@ -98,6 +98,13 @@ function parseFlags(argv) {
   return { positional, flags };
 }
 
+const DEFAULT_MODELS = {
+  claude: "claude-3-5-sonnet",
+  codex: "gpt-4o",
+  agy: "gemini-2.0-flash",
+  ollama: "llama3.2",
+};
+
 function readStdinIfPiped() {
   if (process.stdin.isTTY) return "";
   try {
@@ -115,30 +122,91 @@ function cmdInitWizard(flags) {
   const json = !!flags.json;
   const interactive = !flags["non-interactive"] && process.stdin.isTTY;
 
-  const providerList = flags.providers
-    ? String(flags.providers).split(",").map((s) => s.trim()).filter(Boolean)
+  // Validate and deduplicate providers against known registry — prevents prototype-inherited names and dupes
+  const VALID_PROVIDER_KEYS = new Set(Object.keys(PROVIDERS));
+  const rawIds = flags.providers
+    ? String(flags.providers).split(",").map((s) => s.trim()).filter((s) => s.length > 0)
     : ["claude", "codex", "agy"];
+  const unknownIds = rawIds.filter((id) => !VALID_PROVIDER_KEYS.has(id));
+  const providerList = [...new Set(rawIds.filter((id) => VALID_PROVIDER_KEYS.has(id)))];
+
+  if (providerList.length === 0) {
+    const msg = `no valid providers. Valid options: ${[...VALID_PROVIDER_KEYS].join(", ")}`;
+    if (json) {
+      console.log(JSON.stringify({ ok: false, error: msg }));
+    } else {
+      console.error(`Error: ${msg}`);
+    }
+    process.exit(1);
+  }
 
   if (!json) {
+    if (unknownIds.length > 0) {
+      console.warn(`Warning: unknown providers ignored: ${unknownIds.join(", ")}`);
+    }
     console.log(`🦞 clawsub v${CLAWSUB_VERSION} — Guided Onboarding Wizard\n`);
     console.log(`Probing ${providerList.length} provider(s): ${providerList.join(", ")}`);
   }
 
+  // Live probe: check binary installation and auth state; report safe diagnostics only
   const probeResults = providerList.map((id) => {
-    const p = PROVIDERS[id];
-    if (!p) return { id, ok: false, error: `unknown provider "${id}"` };
-    const auth = p.checkAuth(homeDir);
-    return { id, ok: auth.authenticated, error: auth.authenticated ? null : auth.detail, model: undefined };
+    try {
+      const info = inspectProvider(id, { homeDir });
+      const ok = info.installed && info.authenticated;
+      return {
+        id,
+        ok,
+        error: ok
+          ? null
+          : info.installed
+          ? `auth required — run: ${info.loginHint ?? id + " login"}`
+          : `not installed — ${info.installHint ?? "see docs"}`,
+        model: ok ? (DEFAULT_MODELS[id] ?? null) : null,
+      };
+    } catch {
+      return { id, ok: false, error: `probe failed for ${id}`, model: null };
+    }
   });
 
   if (!json) {
     for (const r of probeResults) {
       const badge = r.ok ? "✓" : "✗";
-      console.log(`  ${badge} ${r.id.padEnd(8)} — ${r.ok ? "auth OK" : r.error}`);
+      console.log(`  ${badge} ${r.id.padEnd(8)} — ${r.ok ? `auth OK${r.model ? ` (${r.model})` : ""}` : r.error}`);
+      if (!r.ok && interactive) {
+        const prov = PROVIDERS[r.id];
+        if (prov?.loginHint) console.log(`    → To fix: ${prov.loginHint}`);
+      }
     }
   }
 
-  const result = runWizard({ homeDir, workspaceDir, stateDir, dryRun, providers: providerList, probeResults, interactive });
+  // Plan first (pure, no FS writes) so preview can be shown before any commit
+  const plan = planWizard({ homeDir, workspaceDir, probeResults });
+
+  if (!plan.ok) {
+    if (json) {
+      console.log(JSON.stringify({ ok: false, error: plan.error }));
+    } else {
+      console.error(`\nError: ${plan.error}`);
+    }
+    process.exit(1);
+  }
+
+  // Emit full sanitized preview BEFORE any backup or config write
+  if (!json) {
+    console.log("\n" + formatWizardPreview({ matrix: plan.matrix, harnessContext: plan.harnessContext, dryRun }));
+  }
+
+  if (dryRun) {
+    if (json) {
+      console.log(JSON.stringify({ ok: true, dryRun: true, matrix: plan.matrix, harnessContext: plan.harnessContext, backupPath: null }));
+    } else {
+      console.log("\n(dry-run) No files written.");
+    }
+    return;
+  }
+
+  // Commit phase — write config atomically
+  const result = runWizard({ homeDir, workspaceDir, stateDir, dryRun: false, providers: providerList, probeResults, interactive });
 
   if (!result.ok) {
     if (json) {
@@ -150,15 +218,10 @@ function cmdInitWizard(flags) {
   }
 
   if (!json) {
-    console.log("\n" + formatWizardPreview({ matrix: result.matrix, harnessContext: result.harnessContext, dryRun }));
-    if (!dryRun) {
-      console.log(`\n✓ Config written to: ${stateDir}/clawsub.json`);
-      if (result.backupPath) console.log(`✓ Backup: ${result.backupPath}`);
-    } else {
-      console.log("\n(dry-run) No files written.");
-    }
+    console.log(`\n✓ Config written to: ${stateDir}/clawsub.json`);
+    if (result.backupPath) console.log(`✓ Backup: ${result.backupPath}`);
   } else {
-    console.log(JSON.stringify({ ok: true, dryRun, matrix: result.matrix, harnessContext: result.harnessContext, backupPath: result.backupPath ?? null }));
+    console.log(JSON.stringify({ ok: true, dryRun: false, matrix: result.matrix, harnessContext: result.harnessContext, backupPath: result.backupPath ?? null }));
   }
 }
 
