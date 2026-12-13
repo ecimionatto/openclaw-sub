@@ -189,7 +189,7 @@ export function saveState(state, stateDir = getDefaultStateDir()) {
     updatedAt: new Date().toISOString(),
   };
   const dest = getStatePath(stateDir);
-  const tmp = dest + ".tmp";
+  const tmp = `${dest}.tmp.${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", "utf8");
   fs.renameSync(tmp, dest);
   return next;
