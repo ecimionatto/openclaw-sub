@@ -186,19 +186,7 @@ and optionally persist it to `~/.openclaw/clawsub-state.json` for CS-53's quota 
 
 ```json
 {
-  "hooks": {
-    "PostToolUse": [
-      {
-        "matcher": ".*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "clawsub statusline --record"
-          }
-        ]
-      }
-    ]
-  }
+  "statusLine": "clawsub statusline --record"
 }
 ```
 

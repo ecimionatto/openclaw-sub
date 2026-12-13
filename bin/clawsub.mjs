@@ -700,7 +700,8 @@ function cmdStatusline(flags, stdinText) {
   }
 
   if (flags.record && rateLimits) {
-    const updated = recordRateLimits(state, rateLimits);
+    const freshState = loadState(stateDir);
+    const updated = recordRateLimits(freshState, rateLimits);
     saveState(updated, stateDir);
   }
 }
@@ -917,7 +918,7 @@ function main() {
   if (subcmd === "statusline") {
     const stdinText = readStdinIfPiped();
     cmdStatusline(flags, stdinText);
-    process.exit(0);
+    return;
   }
 
   if (subcmd === "baton") {

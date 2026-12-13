@@ -147,6 +147,7 @@ export function loadState(stateDir = getDefaultStateDir()) {
       lastActiveProvider: raw.lastActiveProvider || null,
       updatedAt: raw.updatedAt || null,
       savings: raw.savings || { providers: {}, firstRecordedAt: null, lastRecordedAt: null },
+      rate_limits: raw.rate_limits || null,
     };
   } catch {
     return {
@@ -154,6 +155,7 @@ export function loadState(stateDir = getDefaultStateDir()) {
       lastActiveProvider: null,
       updatedAt: null,
       savings: { providers: {}, firstRecordedAt: null, lastRecordedAt: null },
+      rate_limits: null,
     };
   }
 }
@@ -186,7 +188,10 @@ export function saveState(state, stateDir = getDefaultStateDir()) {
     ...state,
     updatedAt: new Date().toISOString(),
   };
-  fs.writeFileSync(getStatePath(stateDir), JSON.stringify(next, null, 2) + "\n", "utf8");
+  const dest = getStatePath(stateDir);
+  const tmp = dest + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", "utf8");
+  fs.renameSync(tmp, dest);
   return next;
 }
 
@@ -278,7 +283,9 @@ export function parseStatuslineInput(text) {
     for (const window of ["five_hour", "seven_day"]) {
       const w = rl[window];
       if (!w || typeof w !== "object") continue;
-      if (typeof w.used_percentage !== "number" || typeof w.resets_at !== "string") continue;
+      if (typeof w.used_percentage !== "number" || !Number.isFinite(w.used_percentage) ||
+          w.used_percentage < 0 || w.used_percentage > 100) continue;
+      if (typeof w.resets_at !== "string" && typeof w.resets_at !== "number") continue;
       result[window] = { used_percentage: w.used_percentage, resets_at: w.resets_at };
     }
     return Object.keys(result).length > 0 ? result : null;
