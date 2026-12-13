@@ -186,7 +186,10 @@ and optionally persist it to `~/.openclaw/clawsub-state.json` for CS-53's quota 
 
 ```json
 {
-  "statusLine": "clawsub statusline --record"
+  "statusLine": {
+    "type": "command",
+    "command": "clawsub statusline --record"
+  }
 }
 ```
 

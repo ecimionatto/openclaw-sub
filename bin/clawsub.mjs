@@ -18,9 +18,9 @@ import {
   loadState,
   normalizeChain,
   parseStatuslineInput,
-  recordRateLimits,
   saveConfig,
   saveState,
+  updateStateRateLimits,
 } from "../src/state.mjs";
 import {
   CLAWSUB_VERSION,
@@ -700,9 +700,7 @@ function cmdStatusline(flags, stdinText) {
   }
 
   if (flags.record && rateLimits) {
-    const freshState = loadState(stateDir);
-    const updated = recordRateLimits(freshState, rateLimits);
-    saveState(updated, stateDir);
+    updateStateRateLimits(rateLimits, stateDir);
   }
 }
 

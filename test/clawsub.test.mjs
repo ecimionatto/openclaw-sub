@@ -4132,6 +4132,7 @@ test("clawsub statusline CLI --json: includes rate_limits when piped (numeric re
 
 test("clawsub statusline CLI plain-text: shows short status and live percentages", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sl-plain-"));
+  fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["claude"] }, null, 2) + "\n", "utf8");
   const env = { ...process.env, CLAWSUB_HOME: tmpDir };
   const stdinData = JSON.stringify({
     rate_limits: {
@@ -4146,8 +4147,8 @@ test("clawsub statusline CLI plain-text: shows short status and live percentages
     input: stdinData,
   });
   assert.equal(res.status, 0, `exit non-zero: ${res.stderr}`);
-  assert.ok(res.stdout.includes("5h:42%"), `expected 5h:42% in: ${res.stdout}`);
-  assert.ok(res.stdout.includes("7d:7%"), `expected 7d:7% in: ${res.stdout}`);
+  const expected = "active=claude · ready=claude · 5h:42% 7d:7%";
+  assert.equal(res.stdout.trim(), expected, `expected "${expected}" got: ${res.stdout.trim()}`);
   fs.rmSync(tmpDir, { recursive: true });
 });
 
@@ -4195,7 +4196,8 @@ test("clawsub statusline CLI --record: leaves existing state intact on malformed
   const env = { ...process.env, CLAWSUB_HOME: tmpDir };
   const statePath = path.join(tmpDir, "clawsub-state.json");
   const existing = { providers: {}, lastActiveProvider: "claude", updatedAt: "2026-12-12T10:00:00Z", savings: { providers: {}, firstRecordedAt: null, lastRecordedAt: null }, rate_limits: null };
-  fs.writeFileSync(statePath, JSON.stringify(existing, null, 2) + "\n", "utf8");
+  const existingBytes = JSON.stringify(existing, null, 2) + "\n";
+  fs.writeFileSync(statePath, existingBytes, "utf8");
   const res = spawnSync(process.execPath, ["./bin/clawsub.mjs", "statusline", "--record"], {
     cwd: path.resolve(fileURLToPath(import.meta.url), "../../"),
     env,
@@ -4203,9 +4205,10 @@ test("clawsub statusline CLI --record: leaves existing state intact on malformed
     input: "not json",
   });
   assert.equal(res.status, 0, `exit non-zero: ${res.stderr}`);
-  const after = JSON.parse(fs.readFileSync(statePath, "utf8"));
-  assert.equal(after.lastActiveProvider, "claude", "existing state must be preserved");
-  assert.equal(after.rate_limits, null, "rate_limits must remain null");
+  const afterBytes = fs.readFileSync(statePath, "utf8");
+  assert.equal(afterBytes, existingBytes, "state file must be byte-for-byte unchanged on malformed input");
+  const fallbackStatus = "active=claude · ready=claude,codex,agy";
+  assert.equal(res.stdout.trim(), fallbackStatus, `expected fallback "${fallbackStatus}" got: ${res.stdout.trim()}`);
   fs.rmSync(tmpDir, { recursive: true });
 });
 

@@ -182,7 +182,29 @@ export function recordTurnSavings(state, providerId, { promptChars, responseChar
   p.responseChars += responseChars || 0;
 }
 
-export function saveState(state, stateDir = getDefaultStateDir()) {
+function withStateLock(stateDir, fn) {
+  fs.mkdirSync(stateDir, { recursive: true });
+  const lockPath = getStatePath(stateDir) + ".lock";
+  let fd = null;
+  for (let i = 0; i < 20; i++) {
+    try {
+      fd = fs.openSync(lockPath, "wx");
+      break;
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+      try { fs.unlinkSync(lockPath); } catch {}
+    }
+  }
+}
+
+function saveStateRaw(state, stateDir) {
   fs.mkdirSync(stateDir, { recursive: true });
   const next = {
     ...state,
@@ -193,6 +215,17 @@ export function saveState(state, stateDir = getDefaultStateDir()) {
   fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", "utf8");
   fs.renameSync(tmp, dest);
   return next;
+}
+
+export function saveState(state, stateDir = getDefaultStateDir()) {
+  return withStateLock(stateDir, () => saveStateRaw(state, stateDir));
+}
+
+export function updateStateRateLimits(rateLimits, stateDir = getDefaultStateDir()) {
+  return withStateLock(stateDir, () => {
+    const current = loadState(stateDir);
+    return saveStateRaw(recordRateLimits(current, rateLimits), stateDir);
+  });
 }
 
 /**
