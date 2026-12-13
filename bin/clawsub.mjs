@@ -148,11 +148,12 @@ function cmdInitWizard(flags) {
     console.log(`Probing ${providerList.length} provider(s): ${providerList.join(", ")}`);
   }
 
-  // Live probe: check binary installation and auth state; report safe diagnostics only
+  // Live probe: check binary installation and auth state; report safe diagnostics only.
+  // In dry-run mode, auth config alone is sufficient (no binary needed to preview the matrix).
   const probeResults = providerList.map((id) => {
     try {
       const info = inspectProvider(id, { homeDir });
-      const ok = info.installed && info.authenticated;
+      const ok = dryRun ? info.authenticated : (info.installed && info.authenticated);
       return {
         id,
         ok,
