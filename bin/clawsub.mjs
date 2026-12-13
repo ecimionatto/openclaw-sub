@@ -17,6 +17,8 @@ import {
   loadConfig,
   loadState,
   normalizeChain,
+  parseStatuslineInput,
+  recordRateLimits,
   saveConfig,
   saveState,
 } from "../src/state.mjs";
@@ -53,6 +55,7 @@ Usage:
   clawsub run [--session <key>] <prompt>
   clawsub exec <provider> [--session <key>] [--] <prompt>
   clawsub test [--chain claude,codex,agy]
+  clawsub statusline [--record] [--json]
   clawsub uninstall [--dry-run]
   clawsub reset [provider]
   clawsub help
@@ -669,6 +672,39 @@ function cmdSavings(flags) {
   }
 }
 
+function cmdStatusline(flags, stdinText) {
+  const stateDir = getDefaultStateDir();
+  const rateLimits = parseStatuslineInput(stdinText);
+  const state = loadState(stateDir);
+  let config;
+  try {
+    config = loadConfig(stateDir);
+  } catch {
+    config = { chain: [], chainEntries: [] };
+  }
+  const shortStatus = formatShortStatus(state, config);
+
+  if (flags.json) {
+    const out = { status: shortStatus };
+    if (rateLimits) out.rate_limits = rateLimits;
+    console.log(JSON.stringify(out, null, 2));
+  } else {
+    let output = shortStatus;
+    if (rateLimits) {
+      const parts = [];
+      if (rateLimits.five_hour) parts.push(`5h:${rateLimits.five_hour.used_percentage}%`);
+      if (rateLimits.seven_day) parts.push(`7d:${rateLimits.seven_day.used_percentage}%`);
+      if (parts.length > 0) output += ` · ${parts.join(" ")}`;
+    }
+    console.log(output);
+  }
+
+  if (flags.record && rateLimits) {
+    const updated = recordRateLimits(state, rateLimits);
+    saveState(updated, stateDir);
+  }
+}
+
 function cmdLoopInit(flags) {
   const stateDir = getDefaultStateDir();
   const config = loadConfig(stateDir);
@@ -876,6 +912,12 @@ function main() {
     console.error(`Unknown eval subcommand: ${evalSubcmd}`);
     console.error("Available: metrics, replay");
     process.exit(1);
+  }
+
+  if (subcmd === "statusline") {
+    const stdinText = readStdinIfPiped();
+    cmdStatusline(flags, stdinText);
+    process.exit(0);
   }
 
   if (subcmd === "baton") {

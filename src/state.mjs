@@ -264,6 +264,45 @@ export function formatShortStatus(state, config, { now = new Date() } = {}) {
 }
 
 /**
+ * Parses Claude Code statusLine JSON piped to stdin.
+ * Returns { five_hour?, seven_day? } with { used_percentage, resets_at } or null if absent/malformed.
+ */
+export function parseStatuslineInput(text) {
+  if (!text || !text.trim()) return null;
+  try {
+    const data = JSON.parse(text.trim());
+    if (!data || typeof data !== "object") return null;
+    const rl = data.rate_limits;
+    if (!rl || typeof rl !== "object") return null;
+    const result = {};
+    for (const window of ["five_hour", "seven_day"]) {
+      const w = rl[window];
+      if (!w || typeof w !== "object") continue;
+      if (typeof w.used_percentage !== "number" || typeof w.resets_at !== "string") continue;
+      result[window] = { used_percentage: w.used_percentage, resets_at: w.resets_at };
+    }
+    return Object.keys(result).length > 0 ? result : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns a new state object with rate_limits merged in from a statusLine event.
+ * Does NOT mutate state or write to disk — caller must call saveState if persisting.
+ */
+export function recordRateLimits(state, rateLimits, { now = new Date() } = {}) {
+  return {
+    ...state,
+    rate_limits: {
+      ...rateLimits,
+      checkedAt: now.toISOString(),
+      source: "claude_statusline",
+    },
+  };
+}
+
+/**
  * Checks whether `now` falls inside any "HH:MM-HH:MM" local time window.
  * Supports overnight spans like "23:00-08:00".
  *

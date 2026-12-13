@@ -24,7 +24,9 @@ import {
   loadState,
   loopInit,
   parseResetTime,
+  parseStatuslineInput,
   PROVIDER_PRICING,
+  recordRateLimits,
   recordTurnSavings,
   recordVersionSnapshot,
   routePrompt,
@@ -3995,4 +3997,147 @@ test("baton handoff: empty buffer with valid counter — eviction-only handoff s
   assert.equal(injected.coverage.isLegacy, false, "not legacy — turnCounter is valid");
   const turnMatches = [...injected.header.matchAll(/\[Turn #\d+/g)];
   assert.equal(turnMatches.length, 0, "no turns shown in body");
+});
+
+test("parseStatuslineInput: returns null for empty/missing input", () => {
+  assert.equal(parseStatuslineInput(""), null);
+  assert.equal(parseStatuslineInput(null), null);
+  assert.equal(parseStatuslineInput(undefined), null);
+  assert.equal(parseStatuslineInput("   "), null);
+});
+
+test("parseStatuslineInput: returns null for malformed JSON", () => {
+  assert.equal(parseStatuslineInput("{not valid json}"), null);
+  assert.equal(parseStatuslineInput("42"), null);
+  assert.equal(parseStatuslineInput('"just a string"'), null);
+});
+
+test("parseStatuslineInput: returns null when rate_limits absent or incomplete", () => {
+  assert.equal(parseStatuslineInput('{}'), null);
+  assert.equal(parseStatuslineInput('{"rate_limits": null}'), null);
+  assert.equal(parseStatuslineInput('{"rate_limits": {}}'), null);
+  assert.equal(parseStatuslineInput('{"rate_limits": {"five_hour": {"used_percentage": "bad", "resets_at": "2026-01-01T00:00:00Z"}}}'), null);
+});
+
+test("parseStatuslineInput: parses valid Claude Code statusLine JSON", () => {
+  const input = JSON.stringify({
+    rate_limits: {
+      five_hour: { used_percentage: 42, resets_at: "2026-12-12T18:00:00Z" },
+      seven_day: { used_percentage: 15, resets_at: "2026-12-19T00:00:00Z" },
+    },
+  });
+  const result = parseStatuslineInput(input);
+  assert.deepEqual(result, {
+    five_hour: { used_percentage: 42, resets_at: "2026-12-12T18:00:00Z" },
+    seven_day: { used_percentage: 15, resets_at: "2026-12-19T00:00:00Z" },
+  });
+});
+
+test("parseStatuslineInput: parses partial rate_limits (only five_hour)", () => {
+  const input = JSON.stringify({
+    rate_limits: {
+      five_hour: { used_percentage: 80, resets_at: "2026-12-12T20:00:00Z" },
+    },
+  });
+  const result = parseStatuslineInput(input);
+  assert.ok(result !== null);
+  assert.deepEqual(result.five_hour, { used_percentage: 80, resets_at: "2026-12-12T20:00:00Z" });
+  assert.equal(result.seven_day, undefined);
+});
+
+test("recordRateLimits: returns new state with rate_limits, checkedAt, and source", () => {
+  const state = { providers: {}, lastActiveProvider: null, updatedAt: null };
+  const rateLimits = {
+    five_hour: { used_percentage: 50, resets_at: "2026-12-12T20:00:00Z" },
+  };
+  const now = new Date("2026-12-12T15:00:00Z");
+  const updated = recordRateLimits(state, rateLimits, { now });
+  assert.ok(updated !== state, "must return new object");
+  assert.equal(updated.rate_limits.source, "claude_statusline");
+  assert.equal(updated.rate_limits.checkedAt, "2026-12-12T15:00:00.000Z");
+  assert.deepEqual(updated.rate_limits.five_hour, rateLimits.five_hour);
+  assert.equal(updated.providers, state.providers, "rest of state preserved");
+});
+
+test("clawsub statusline CLI: outputs short status without rate_limits by default", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sl-"));
+  const env = { ...process.env, CLAWSUB_HOME: tmpDir };
+  const res = spawnSync(process.execPath, ["./bin/clawsub.mjs", "statusline"], {
+    cwd: path.resolve(fileURLToPath(import.meta.url), "../../"),
+    env,
+    encoding: "utf8",
+    input: "",
+  });
+  assert.equal(res.status, 0, `exit non-zero: ${res.stderr}`);
+  assert.ok(res.stdout.trim().length > 0, "must produce output");
+  assert.ok(!res.stdout.includes("rate_limits"), "no rate_limits in plain text output");
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("clawsub statusline CLI --json: includes rate_limits when piped", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sl-json-"));
+  const env = { ...process.env, CLAWSUB_HOME: tmpDir };
+  const stdinData = JSON.stringify({
+    rate_limits: {
+      five_hour: { used_percentage: 60, resets_at: "2026-12-12T20:00:00Z" },
+      seven_day: { used_percentage: 10, resets_at: "2026-12-19T00:00:00Z" },
+    },
+  });
+  const res = spawnSync(process.execPath, ["./bin/clawsub.mjs", "statusline", "--json"], {
+    cwd: path.resolve(fileURLToPath(import.meta.url), "../../"),
+    env,
+    encoding: "utf8",
+    input: stdinData,
+  });
+  assert.equal(res.status, 0, `exit non-zero: ${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  assert.ok(typeof out.status === "string");
+  assert.deepEqual(out.rate_limits, {
+    five_hour: { used_percentage: 60, resets_at: "2026-12-12T20:00:00Z" },
+    seven_day: { used_percentage: 10, resets_at: "2026-12-19T00:00:00Z" },
+  });
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("clawsub statusline CLI --record: persists rate_limits to state file", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sl-rec-"));
+  const env = { ...process.env, CLAWSUB_HOME: tmpDir };
+  const stdinData = JSON.stringify({
+    rate_limits: {
+      five_hour: { used_percentage: 75, resets_at: "2026-12-12T20:00:00Z" },
+    },
+  });
+  const res = spawnSync(process.execPath, ["./bin/clawsub.mjs", "statusline", "--record"], {
+    cwd: path.resolve(fileURLToPath(import.meta.url), "../../"),
+    env,
+    encoding: "utf8",
+    input: stdinData,
+  });
+  assert.equal(res.status, 0, `exit non-zero: ${res.stderr}`);
+  const statePath = path.join(tmpDir, "clawsub-state.json");
+  assert.ok(fs.existsSync(statePath), "state file must be written");
+  const saved = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  assert.equal(saved.rate_limits?.source, "claude_statusline");
+  assert.equal(saved.rate_limits?.five_hour?.used_percentage, 75);
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("clawsub statusline CLI read-only: does NOT write state file without --record", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sl-ro-"));
+  const env = { ...process.env, CLAWSUB_HOME: tmpDir };
+  const stdinData = JSON.stringify({
+    rate_limits: {
+      five_hour: { used_percentage: 90, resets_at: "2026-12-12T20:00:00Z" },
+    },
+  });
+  const res = spawnSync(process.execPath, ["./bin/clawsub.mjs", "statusline"], {
+    cwd: path.resolve(fileURLToPath(import.meta.url), "../../"),
+    env,
+    encoding: "utf8",
+    input: stdinData,
+  });
+  assert.equal(res.status, 0, `exit non-zero: ${res.stderr}`);
+  const statePath = path.join(tmpDir, "clawsub-state.json");
+  assert.ok(!fs.existsSync(statePath), "state file must NOT be written in read-only mode");
+  fs.rmSync(tmpDir, { recursive: true });
 });
