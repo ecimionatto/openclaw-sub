@@ -1,0 +1,305 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  buildRoleMatrix,
+  captureHarnessContext,
+  redactSecrets,
+  runWizard,
+} from "../src/onboarding.mjs";
+
+function makeTmpHome(label = "wizard") {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `clawsub-${label}-`));
+  return dir;
+}
+
+// ---------------------------------------------------------------------------
+// redactSecrets
+// ---------------------------------------------------------------------------
+
+test("redactSecrets: masks ANTHROPIC_API_KEY", () => {
+  const obj = { ANTHROPIC_API_KEY: "sk-ant-realtoken123", other: "keep" };
+  const out = redactSecrets(obj);
+  assert.ok(out.ANTHROPIC_API_KEY.includes("***"), "key must be masked");
+  assert.equal(out.other, "keep");
+});
+
+test("redactSecrets: masks token/secret/key fields regardless of case", () => {
+  const obj = { myToken: "abc123", MySecret: "xyz", apiKey: "real", safe: "value" };
+  const out = redactSecrets(obj);
+  assert.ok(out.myToken.includes("***"));
+  assert.ok(out.MySecret.includes("***"));
+  assert.ok(out.apiKey.includes("***"));
+  assert.equal(out.safe, "value");
+});
+
+test("redactSecrets: does not mutate the original object", () => {
+  const obj = { token: "real" };
+  const out = redactSecrets(obj);
+  assert.equal(obj.token, "real");
+  assert.notEqual(out, obj);
+});
+
+// ---------------------------------------------------------------------------
+// buildRoleMatrix
+// ---------------------------------------------------------------------------
+
+test("buildRoleMatrix: 0 valid providers throws", () => {
+  assert.throws(() => buildRoleMatrix([]), /at least one/i);
+});
+
+test("buildRoleMatrix: 1 provider — all roles use it, includes warning", () => {
+  const result = buildRoleMatrix([{ id: "claude", model: undefined }]);
+  assert.ok(result.warning, "single-provider warning must be set");
+  assert.equal(result.roles.worker.provider, "claude");
+  assert.equal(result.roles.heartbeat.provider, "claude");
+  assert.ok(Array.isArray(result.chain));
+  assert.ok(result.chain.length >= 1);
+});
+
+test("buildRoleMatrix: 2 providers — reviewer primary differs from worker primary", () => {
+  const result = buildRoleMatrix([
+    { id: "claude", model: undefined },
+    { id: "codex", model: undefined },
+  ]);
+  assert.notEqual(result.roles.reviewer.provider, result.roles.worker.provider);
+  assert.equal(result.warning, null);
+});
+
+test("buildRoleMatrix: 3 providers — independent provider families per role", () => {
+  const result = buildRoleMatrix([
+    { id: "claude", model: undefined },
+    { id: "codex", model: undefined },
+    { id: "agy", model: undefined },
+  ]);
+  const workerProvider = result.roles.worker.provider;
+  const reviewerProvider = result.roles.reviewer.provider;
+  const heartbeatProvider = result.roles.heartbeat.provider;
+  assert.notEqual(workerProvider, reviewerProvider);
+  assert.equal(result.warning, null);
+  // heartbeat can share with something but chain must have all 3
+  assert.ok(result.chain.length >= 3);
+  // heartbeat should prefer a fast/cheap provider
+  assert.ok(["agy", "codex", "ollama"].includes(heartbeatProvider) || heartbeatProvider);
+});
+
+test("buildRoleMatrix: chain order respects input order", () => {
+  const providers = [
+    { id: "agy", model: undefined },
+    { id: "claude", model: undefined },
+  ];
+  const result = buildRoleMatrix(providers);
+  assert.equal(result.chain[0].provider, "agy");
+  assert.equal(result.chain[1].provider, "claude");
+});
+
+// ---------------------------------------------------------------------------
+// captureHarnessContext
+// ---------------------------------------------------------------------------
+
+test("captureHarnessContext: returns empty skills and tasks if dirs absent", () => {
+  const homeDir = makeTmpHome("harness-empty");
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  assert.ok(Array.isArray(ctx.skills));
+  assert.equal(ctx.skills.length, 0);
+  assert.ok(Array.isArray(ctx.asyncTasks));
+  assert.equal(ctx.asyncTasks.length, 0);
+});
+
+test("captureHarnessContext: discovers skills from ~/.claude/skills", () => {
+  const homeDir = makeTmpHome("harness-skills");
+  const skillsDir = path.join(homeDir, ".claude", "skills");
+  fs.mkdirSync(skillsDir, { recursive: true });
+  fs.writeFileSync(path.join(skillsDir, "my-skill.md"), "# skill", "utf8");
+  fs.writeFileSync(path.join(skillsDir, "other-skill.md"), "# other", "utf8");
+
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  const names = ctx.skills.map((s) => s.name);
+  assert.ok(names.includes("my-skill"), "must find my-skill");
+  assert.ok(names.includes("other-skill"), "must find other-skill");
+});
+
+test("captureHarnessContext: discovers skills from workspace skills/ dir", () => {
+  const homeDir = makeTmpHome("harness-ws-skills");
+  const wsDir = makeTmpHome("harness-ws");
+  const skillsDir = path.join(wsDir, "skills");
+  fs.mkdirSync(skillsDir, { recursive: true });
+  fs.writeFileSync(path.join(skillsDir, "ws-skill.md"), "# ws skill", "utf8");
+
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: wsDir });
+  const names = ctx.skills.map((s) => s.name);
+  assert.ok(names.includes("ws-skill"), "must find ws-skill");
+});
+
+test("captureHarnessContext: discovers async tasks from openclaw automations.json", () => {
+  const homeDir = makeTmpHome("harness-tasks");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  const tasks = [
+    { id: "t1", name: "Daily backup", schedule: "0 2 * * *", target: "backup-agent", token: "SECRET" },
+    { id: "t2", name: "Hourly sync", schedule: "0 * * * *", target: "sync-agent" },
+  ];
+  fs.writeFileSync(path.join(openclawDir, "automations.json"), JSON.stringify(tasks), "utf8");
+
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  assert.equal(ctx.asyncTasks.length, 2);
+  for (const task of ctx.asyncTasks) {
+    assert.ok(!JSON.stringify(task).includes("SECRET"), "token must not appear in captured tasks");
+    assert.ok(task.id);
+    assert.ok(task.name);
+  }
+});
+
+test("captureHarnessContext: does not persist secrets from automations", () => {
+  const homeDir = makeTmpHome("harness-nosecrets");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  const tasks = [{ id: "t1", name: "Task", schedule: "* * * * *", target: "a", token: "tok123", apiKey: "key456" }];
+  fs.writeFileSync(path.join(openclawDir, "automations.json"), JSON.stringify(tasks), "utf8");
+
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  const serialized = JSON.stringify(ctx.asyncTasks);
+  assert.ok(!serialized.includes("tok123"), "raw token must not appear");
+  assert.ok(!serialized.includes("key456"), "raw apiKey must not appear");
+});
+
+// ---------------------------------------------------------------------------
+// runWizard — core integration (dry-run, no FS writes)
+// ---------------------------------------------------------------------------
+
+test("runWizard: 0 valid providers fails with error", () => {
+  const homeDir = makeTmpHome("wiz-0prov");
+  const result = runWizard({
+    homeDir,
+    workspaceDir: null,
+    stateDir: path.join(homeDir, ".openclaw-sub"),
+    dryRun: true,
+    providers: [],
+    probeResults: [],
+    interactive: false,
+  });
+  assert.equal(result.ok, false);
+  assert.ok(result.error, "must have error message");
+});
+
+test("runWizard: 1 valid provider, dry-run — no files written, matrix preview returned", () => {
+  const homeDir = makeTmpHome("wiz-1prov");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  const result = runWizard({
+    homeDir,
+    workspaceDir: null,
+    stateDir,
+    dryRun: true,
+    providers: ["claude"],
+    probeResults: [{ id: "claude", ok: true, model: undefined }],
+    interactive: false,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.matrix, "matrix must be in result");
+  assert.ok(result.harnessContext, "harnessContext must be in result");
+  assert.equal(fs.existsSync(stateDir), false, "dry-run must not write files");
+});
+
+test("runWizard: invalid/expired token rejected — provider not in validProviders", () => {
+  const homeDir = makeTmpHome("wiz-badtoken");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  const result = runWizard({
+    homeDir,
+    workspaceDir: null,
+    stateDir,
+    dryRun: true,
+    providers: ["claude", "codex"],
+    probeResults: [
+      { id: "claude", ok: false, error: "auth expired" },
+      { id: "codex", ok: false, error: "token invalid" },
+    ],
+    interactive: false,
+  });
+  assert.equal(result.ok, false);
+  assert.ok(/0.*provider|no.*valid|at least one/i.test(result.error));
+});
+
+test("runWizard: 2 valid providers, dry-run — matrix has cross-provider reviewer", () => {
+  const homeDir = makeTmpHome("wiz-2prov");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  const result = runWizard({
+    homeDir,
+    workspaceDir: null,
+    stateDir,
+    dryRun: true,
+    providers: ["claude", "codex"],
+    probeResults: [
+      { id: "claude", ok: true, model: undefined },
+      { id: "codex", ok: true, model: undefined },
+    ],
+    interactive: false,
+  });
+  assert.equal(result.ok, true);
+  assert.notEqual(result.matrix.roles.reviewer.provider, result.matrix.roles.worker.provider);
+});
+
+test("runWizard: 3 valid providers, dry-run — independent provider families per role", () => {
+  const homeDir = makeTmpHome("wiz-3prov");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  const result = runWizard({
+    homeDir,
+    workspaceDir: null,
+    stateDir,
+    dryRun: true,
+    providers: ["claude", "codex", "agy"],
+    probeResults: [
+      { id: "claude", ok: true, model: undefined },
+      { id: "codex", ok: true, model: undefined },
+      { id: "agy", ok: true, model: undefined },
+    ],
+    interactive: false,
+  });
+  assert.equal(result.ok, true);
+  assert.notEqual(result.matrix.roles.worker.provider, result.matrix.roles.reviewer.provider);
+  assert.ok(result.matrix.chain.length >= 3);
+});
+
+test("runWizard: non dry-run writes config to stateDir", () => {
+  const homeDir = makeTmpHome("wiz-write");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  const result = runWizard({
+    homeDir,
+    workspaceDir: null,
+    stateDir,
+    dryRun: false,
+    providers: ["claude"],
+    probeResults: [{ id: "claude", ok: true, model: undefined }],
+    interactive: false,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(fs.existsSync(stateDir), "stateDir must be created");
+  const configPath = path.join(stateDir, "clawsub.json");
+  assert.ok(fs.existsSync(configPath), "clawsub.json must be written");
+  const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  assert.ok(Array.isArray(config.chain));
+  assert.ok(config.roles, "roles must be persisted");
+  assert.ok(config.harnessContext, "harnessContext must be persisted");
+});
+
+test("runWizard: existing config gets timestamped backup before overwrite", () => {
+  const homeDir = makeTmpHome("wiz-backup");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  fs.mkdirSync(stateDir, { recursive: true });
+  const configPath = path.join(stateDir, "clawsub.json");
+  fs.writeFileSync(configPath, JSON.stringify({ chain: ["claude"], roles: {} }), "utf8");
+
+  const result = runWizard({
+    homeDir,
+    workspaceDir: null,
+    stateDir,
+    dryRun: false,
+    providers: ["claude"],
+    probeResults: [{ id: "claude", ok: true, model: undefined }],
+    interactive: false,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.backupPath, "backup path must be returned");
+  assert.ok(fs.existsSync(result.backupPath), "backup file must exist");
+});

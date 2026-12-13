@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import os from "node:os";
 import {
   compactBatonSession,
   getSessionBaton,
@@ -7,6 +8,7 @@ import {
   saveBatonStore,
 } from "../src/baton.mjs";
 import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
+import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, runWizard } from "../src/onboarding.mjs";
 import { PROVIDERS, detectBinary, inspectProvider } from "../src/providers.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
@@ -40,6 +42,7 @@ Run OpenClaw 24/7 on flat-rate AI subscriptions (Claude, Codex, Antigravity/Gemi
 Usage:
   clawsub loop init [--workspace <path>] [--dry-run] [--force]
   clawsub init [--chain claude,codex,agy] [--workspace <path>] [--install-openclaw] [--openclaw-version <ver>] [--install-skill] [--probe]
+  clawsub init --wizard [--providers claude,codex,agy] [--workspace <path>] [--non-interactive] [--json] [--dry-run]
   clawsub install-ubuntu [--openclaw-version <ver>] [--chain claude,codex,agy] [--dry-run]
   clawsub install-systemd [--enable] [--migrate] [--dry-run]
   clawsub install-skill [--workspace <path>] [--global]
@@ -104,7 +107,66 @@ function readStdinIfPiped() {
   }
 }
 
+function cmdInitWizard(flags) {
+  const stateDir = getDefaultStateDir();
+  const homeDir = flags._homeDir ?? os.homedir();
+  const workspaceDir = flags.workspace ?? process.cwd();
+  const dryRun = !!flags["dry-run"];
+  const json = !!flags.json;
+  const interactive = !flags["non-interactive"] && process.stdin.isTTY;
+
+  const providerList = flags.providers
+    ? String(flags.providers).split(",").map((s) => s.trim()).filter(Boolean)
+    : ["claude", "codex", "agy"];
+
+  if (!json) {
+    console.log(`🦞 clawsub v${CLAWSUB_VERSION} — Guided Onboarding Wizard\n`);
+    console.log(`Probing ${providerList.length} provider(s): ${providerList.join(", ")}`);
+  }
+
+  const probeResults = providerList.map((id) => {
+    const p = PROVIDERS[id];
+    if (!p) return { id, ok: false, error: `unknown provider "${id}"` };
+    const auth = p.checkAuth(homeDir);
+    return { id, ok: auth.authenticated, error: auth.authenticated ? null : auth.detail, model: undefined };
+  });
+
+  if (!json) {
+    for (const r of probeResults) {
+      const badge = r.ok ? "✓" : "✗";
+      console.log(`  ${badge} ${r.id.padEnd(8)} — ${r.ok ? "auth OK" : r.error}`);
+    }
+  }
+
+  const result = runWizard({ homeDir, workspaceDir, stateDir, dryRun, providers: providerList, probeResults, interactive });
+
+  if (!result.ok) {
+    if (json) {
+      console.log(JSON.stringify({ ok: false, error: result.error }));
+    } else {
+      console.error(`\nError: ${result.error}`);
+    }
+    process.exit(1);
+  }
+
+  if (!json) {
+    console.log("\n" + formatWizardPreview({ matrix: result.matrix, harnessContext: result.harnessContext, dryRun }));
+    if (!dryRun) {
+      console.log(`\n✓ Config written to: ${stateDir}/clawsub.json`);
+      if (result.backupPath) console.log(`✓ Backup: ${result.backupPath}`);
+    } else {
+      console.log("\n(dry-run) No files written.");
+    }
+  } else {
+    console.log(JSON.stringify({ ok: true, dryRun, matrix: result.matrix, harnessContext: result.harnessContext, backupPath: result.backupPath ?? null }));
+  }
+}
+
 function cmdInit(flags) {
+  if (flags.wizard) {
+    cmdInitWizard(flags);
+    return;
+  }
   const stateDir = getDefaultStateDir();
   let existing;
   try {
