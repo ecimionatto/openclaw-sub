@@ -18,12 +18,28 @@ export function redactSecrets(obj) {
 // Allowlist of safe scalar task fields — blocks arbitrary payloads and nested credentials
 const ALLOWED_TASK_FIELDS = ["id", "name", "schedule", "type", "description", "cron", "enabled"];
 
+// A valid cron expression: 5 or 6 whitespace-separated tokens using only cron-safe chars
+function isValidCronString(s) {
+  if (typeof s !== "string" || s.length > 100) return false;
+  const parts = s.trim().split(/\s+/);
+  return parts.length >= 5 && parts.length <= 6 && parts.every((p) => /^[\d*/\-,?LWC#]+$/.test(p));
+}
+
+// A long unbroken base64/hex run is likely a credential, not a name or description
+const CREDENTIAL_RE = /[A-Za-z0-9+/=_-]{40,}/;
+
 function sanitizeTask(task) {
   if (!task || typeof task !== "object" || Array.isArray(task)) return {};
   const safe = {};
   for (const k of ALLOWED_TASK_FIELDS) {
     const v = task[k];
-    if (v !== undefined && typeof v !== "object") {
+    if (v === undefined || typeof v === "object") continue;
+    if (k === "schedule" || k === "cron") {
+      if (isValidCronString(v)) safe[k] = String(v).trim();
+    } else if (k === "name" || k === "description") {
+      const s = String(v).slice(0, 200);
+      if (!CREDENTIAL_RE.test(s)) safe[k] = s;
+    } else {
       safe[k] = v;
     }
   }
@@ -60,6 +76,26 @@ function listSkillsFromDir(dir) {
 }
 
 export function captureHarnessContext({ homeDir, workspaceDir }) {
+  const openclawDir = path.join(homeDir, ".openclaw");
+
+  // Resolve the OpenClaw-configured workspace first so skill scanning uses the effective workspace.
+  // If workspaceDir is explicitly provided (e.g. via --workspace) it takes precedence; otherwise
+  // fall back to the workspace recorded in the OpenClaw harness config.
+  let openclawWorkspace = null;
+  const harnessConfigPath = path.join(openclawDir, "config.json");
+  if (fs.existsSync(harnessConfigPath)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(harnessConfigPath, "utf8"));
+      if (cfg && typeof cfg === "object" && typeof cfg.workspace === "string") {
+        openclawWorkspace = cfg.workspace;
+      }
+    } catch {
+      // malformed harness config — skip
+    }
+  }
+
+  const effectiveWorkspaceDir = workspaceDir ?? openclawWorkspace;
+
   const skills = [];
   const seen = new Set();
 
@@ -72,9 +108,9 @@ export function captureHarnessContext({ homeDir, workspaceDir }) {
     }
   }
 
-  if (workspaceDir) {
+  if (effectiveWorkspaceDir) {
     for (const subdir of ["skills", path.join(".agents", "skills")]) {
-      for (const s of listSkillsFromDir(path.join(workspaceDir, subdir))) {
+      for (const s of listSkillsFromDir(path.join(effectiveWorkspaceDir, subdir))) {
         if (!seen.has(s.name)) {
           seen.add(s.name);
           skills.push(s);
@@ -85,7 +121,8 @@ export function captureHarnessContext({ homeDir, workspaceDir }) {
 
   const asyncTasks = [];
   const cronJobs = [];
-  const openclawDir = path.join(homeDir, ".openclaw");
+
+  // Automations store
   const automationsPath = path.join(openclawDir, "automations.json");
   if (fs.existsSync(automationsPath)) {
     try {
@@ -105,22 +142,27 @@ export function captureHarnessContext({ homeDir, workspaceDir }) {
     }
   }
 
-  // Capture OpenClaw harness workspace from its config file
-  let openclawWorkspace = null;
-  const harnessConfigPath = path.join(openclawDir, "config.json");
-  if (fs.existsSync(harnessConfigPath)) {
+  // Dedicated cron store (separate from automations, if present)
+  const cronsPath = path.join(openclawDir, "crons.json");
+  if (fs.existsSync(cronsPath)) {
     try {
-      const cfg = JSON.parse(fs.readFileSync(harnessConfigPath, "utf8"));
-      if (cfg && typeof cfg === "object" && typeof cfg.workspace === "string") {
-        openclawWorkspace = cfg.workspace;
+      const raw = JSON.parse(fs.readFileSync(cronsPath, "utf8"));
+      if (Array.isArray(raw)) {
+        for (const job of raw) {
+          const safe = sanitizeTask(job);
+          const sched = safe.schedule ?? safe.cron;
+          if (sched && safe.id && !cronJobs.some((j) => j.id === safe.id)) {
+            cronJobs.push({ id: safe.id, name: safe.name, schedule: sched });
+          }
+        }
       }
     } catch {
-      // malformed harness config — skip
+      // malformed crons.json — skip
     }
   }
 
   return {
-    workspaceDir: workspaceDir ?? openclawWorkspace ?? null,
+    workspaceDir: effectiveWorkspaceDir ?? null,
     skills,
     asyncTasks,
     cronJobs,
@@ -139,8 +181,10 @@ const ROLES = ["worker", "reviewer", "pm", "research", "heartbeat"];
 
 function pickBestForRole(providers, role, exclude = new Set()) {
   const candidates = providers.filter((p) => !exclude.has(p.id));
-  if (candidates.length === 0) return providers[0];
-  return candidates.reduce((best, p) => {
+  // When every candidate is excluded, fall back to the full set rather than blindly returning
+  // the first provider — still pick the one with the best tier score for this role.
+  const pool = candidates.length > 0 ? candidates : providers;
+  return pool.reduce((best, p) => {
     const bt = (PROVIDER_TIER[best.id] ?? {})[role] ?? 99;
     const pt = (PROVIDER_TIER[p.id] ?? {})[role] ?? 99;
     return pt < bt ? p : best;
@@ -192,7 +236,8 @@ export function buildRoleMatrix(validProviders) {
   const pmProv = pickBestForRole(validProviders, "pm", new Set([workerProv.id, reviewerProv.id]));
   roles.pm = { provider: pmProv.id, model: pmProv.model ?? undefined };
 
-  // research excludes worker, reviewer, AND pm for independent fallback ordering
+  // research excludes worker, reviewer, AND pm; when all 3 providers are exhausted, picks the
+  // best-tier provider from the full set rather than falling back to index 0
   const researchProv = pickBestForRole(
     validProviders,
     "research",
@@ -213,9 +258,8 @@ export function planWizard({ homeDir, workspaceDir, probeResults }) {
     .map((r) => ({ id: r.id, model: r.model ?? undefined }));
 
   if (validProviders.length === 0) {
-    const failedList = (probeResults ?? [])
-      .map((r) => `${r.id}: ${r.error ?? "auth failed"}`)
-      .join(", ");
+    // Use only safe IDs in the diagnostic, never raw probe error strings
+    const failedList = (probeResults ?? []).map((r) => `${r.id}: auth failed`).join(", ");
     return {
       ok: false,
       error: `0 valid providers — at least one provider must pass auth validation.${failedList ? ` Failures: ${failedList}` : " No providers configured."}`,
@@ -271,8 +315,9 @@ function writeWizardConfig({ stateDir, matrix, harnessContext, workspaceDir }) {
     _wizardTs: new Date().toISOString(),
   };
 
-  // Atomic replace: write to temp then rename so an interrupted write cannot corrupt the active config
-  const tmpPath = `${configPath}.tmp`;
+  // Atomic replace: use a process-unique tmp file so concurrent wizard runs never share the same
+  // temp path, then rename so an interrupted write cannot corrupt the active config.
+  const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(tmpPath, JSON.stringify(config, null, 2) + "\n", "utf8");
     fs.renameSync(tmpPath, configPath);
@@ -284,8 +329,9 @@ function writeWizardConfig({ stateDir, matrix, harnessContext, workspaceDir }) {
   return { backupPath };
 }
 
-export function runWizard({ homeDir, workspaceDir, stateDir, dryRun, providers, probeResults, interactive }) {
-  const plan = planWizard({ homeDir, workspaceDir, probeResults });
+export function runWizard({ homeDir, workspaceDir, stateDir, dryRun, providers, probeResults, interactive, plan: existingPlan }) {
+  // Accept a pre-computed plan to ensure the written config matches the preview shown to the user.
+  const plan = existingPlan ?? planWizard({ homeDir, workspaceDir, probeResults });
   if (!plan.ok) return plan;
 
   if (dryRun) {

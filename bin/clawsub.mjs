@@ -117,7 +117,9 @@ function readStdinIfPiped() {
 function cmdInitWizard(flags) {
   const stateDir = getDefaultStateDir();
   const homeDir = flags._homeDir ?? os.homedir();
-  const workspaceDir = flags.workspace ?? process.cwd();
+  // Only use --workspace when it was given a string value; a bare --workspace (boolean true) or
+  // absent flag should let captureHarnessContext discover the OpenClaw-configured workspace instead.
+  const workspaceDir = typeof flags.workspace === "string" ? flags.workspace : null;
   const dryRun = !!flags["dry-run"];
   const json = !!flags.json;
   const interactive = !flags["non-interactive"] && process.stdin.isTTY;
@@ -142,7 +144,8 @@ function cmdInitWizard(flags) {
 
   if (!json) {
     if (unknownIds.length > 0) {
-      console.warn(`Warning: unknown providers ignored: ${unknownIds.join(", ")}`);
+      // Don't echo raw unknown values — a pasted credential could appear in diagnostics
+      console.warn(`Warning: ${unknownIds.length} unknown provider(s) ignored`);
     }
     console.log(`🦞 clawsub v${CLAWSUB_VERSION} — Guided Onboarding Wizard\n`);
     console.log(`Probing ${providerList.length} provider(s): ${providerList.join(", ")}`);
@@ -150,6 +153,7 @@ function cmdInitWizard(flags) {
 
   // Live probe: check binary installation and auth state; report safe diagnostics only.
   // In dry-run mode, auth config alone is sufficient (no binary needed to preview the matrix).
+  // Model is left null so the provider CLI uses its own default rather than a hardcoded guess.
   const probeResults = providerList.map((id) => {
     try {
       const info = inspectProvider(id, { homeDir });
@@ -162,7 +166,7 @@ function cmdInitWizard(flags) {
           : info.installed
           ? `auth required — run: ${info.loginHint ?? id + " login"}`
           : `not installed — ${info.installHint ?? "see docs"}`,
-        model: ok ? (DEFAULT_MODELS[id] ?? null) : null,
+        model: null,
       };
     } catch {
       return { id, ok: false, error: `probe failed for ${id}`, model: null };
@@ -172,7 +176,7 @@ function cmdInitWizard(flags) {
   if (!json) {
     for (const r of probeResults) {
       const badge = r.ok ? "✓" : "✗";
-      console.log(`  ${badge} ${r.id.padEnd(8)} — ${r.ok ? `auth OK${r.model ? ` (${r.model})` : ""}` : r.error}`);
+      console.log(`  ${badge} ${r.id.padEnd(8)} — ${r.ok ? "auth OK" : r.error}`);
       if (!r.ok && interactive) {
         const prov = PROVIDERS[r.id];
         if (prov?.loginHint) console.log(`    → To fix: ${prov.loginHint}`);
@@ -192,22 +196,20 @@ function cmdInitWizard(flags) {
     process.exit(1);
   }
 
-  // Emit full sanitized preview BEFORE any backup or config write
+  // Emit full sanitized preview BEFORE any backup or config write (both human and JSON mode)
   if (!json) {
     console.log("\n" + formatWizardPreview({ matrix: plan.matrix, harnessContext: plan.harnessContext, dryRun }));
+  } else {
+    console.log(JSON.stringify({ ok: true, preview: true, dryRun, matrix: plan.matrix, harnessContext: plan.harnessContext }));
   }
 
   if (dryRun) {
-    if (json) {
-      console.log(JSON.stringify({ ok: true, dryRun: true, matrix: plan.matrix, harnessContext: plan.harnessContext, backupPath: null }));
-    } else {
-      console.log("\n(dry-run) No files written.");
-    }
+    if (!json) console.log("\n(dry-run) No files written.");
     return;
   }
 
-  // Commit phase — write config atomically
-  const result = runWizard({ homeDir, workspaceDir, stateDir, dryRun: false, providers: providerList, probeResults, interactive });
+  // Commit phase — pass pre-computed plan so the written config is exactly what was previewed
+  const result = runWizard({ homeDir, workspaceDir, stateDir, dryRun: false, providers: providerList, probeResults, interactive, plan });
 
   if (!result.ok) {
     if (json) {

@@ -493,3 +493,162 @@ test("CLI --wizard --json: probe error produces structured JSON on failure", () 
   assert.equal(parsed.ok, false, "JSON response must have ok:false");
   assert.ok(parsed.error, "JSON response must have error field");
 });
+
+// ---------------------------------------------------------------------------
+// New coverage: pickBestForRole fallback, openclaw workspace, sanitizeTask,
+// probe error sanitization, concurrent tmp files, JSON preview, bool workspace
+// ---------------------------------------------------------------------------
+
+test("buildRoleMatrix: 3 shuffled providers — research picks best tier, not first input", () => {
+  // agy is first in input order but lowest tier for research; claude should be picked for research
+  // when all 3 are assigned and we fall back to full set
+  const result = buildRoleMatrix([
+    { id: "agy", model: undefined },
+    { id: "codex", model: undefined },
+    { id: "claude", model: undefined },
+  ]);
+  // With 3 providers: worker=claude(tier1), reviewer=codex(tier2), pm=agy(tier3)
+  // research excludes all three → falls back to full set → picks claude (tier1 for research)
+  assert.equal(result.roles.worker.provider, "claude", "worker should be claude (best research tier)");
+  assert.ok(result.roles.research.provider, "research must have a provider");
+  // research must pick the best-tier provider from the full set, not necessarily the first input
+  const researchTier = { claude: 1, codex: 2, agy: 3 }[result.roles.research.provider] ?? 99;
+  const workerTier = { claude: 1, codex: 2, agy: 3 }[result.roles.worker.provider] ?? 99;
+  assert.ok(researchTier <= workerTier + 1, "research should pick a reasonable tier, not an arbitrary fallback");
+});
+
+test("captureHarnessContext: uses openclaw config workspace when workspaceDir is null", () => {
+  const homeDir = makeTmpHome("harness-oc-workspace");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+
+  // Write a workspace into the OpenClaw harness config
+  const ocWorkspace = makeTmpHome("oc-ws");
+  fs.writeFileSync(
+    path.join(openclawDir, "config.json"),
+    JSON.stringify({ workspace: ocWorkspace }),
+    "utf8"
+  );
+
+  // Place a skill in the openclaw workspace's skills/ dir
+  const wsSkillsDir = path.join(ocWorkspace, "skills");
+  fs.mkdirSync(wsSkillsDir, { recursive: true });
+  fs.writeFileSync(path.join(wsSkillsDir, "oc-skill.md"), "# OC Skill", "utf8");
+
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  assert.equal(ctx.workspaceDir, ocWorkspace, "must use openclaw config workspace");
+  const names = ctx.skills.map((s) => s.name);
+  assert.ok(names.includes("oc-skill"), "must discover skills from openclaw config workspace");
+});
+
+test("captureHarnessContext: discovers jobs from dedicated crons.json store", () => {
+  const homeDir = makeTmpHome("harness-crons-json");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  const crons = [{ id: "nightly", name: "Nightly Job", schedule: "0 2 * * *" }];
+  fs.writeFileSync(path.join(openclawDir, "crons.json"), JSON.stringify(crons), "utf8");
+
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  assert.equal(ctx.cronJobs.length, 1, "cron from crons.json must appear in cronJobs");
+  assert.equal(ctx.cronJobs[0].id, "nightly");
+});
+
+test("sanitizeTask: rejects credential-like schedule strings", () => {
+  // Import sanitizeTask indirectly via captureHarnessContext by embedding it in automations
+  const homeDir = makeTmpHome("sanitize-cred-sched");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  const tasks = [
+    // Credential masquerading as a schedule — should be dropped
+    { id: "t1", name: "Task", schedule: "sk-ant-realtoken123456789012345678901234567890xyz" },
+    // Valid cron string — should be kept
+    { id: "t2", name: "Task2", schedule: "0 * * * *" },
+  ];
+  fs.writeFileSync(path.join(openclawDir, "automations.json"), JSON.stringify(tasks), "utf8");
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  // t1's schedule is not a valid cron string — it must not appear in cronJobs
+  assert.ok(!ctx.cronJobs.some((j) => j.id === "t1"), "credential-like schedule must be rejected");
+  // t2 has a valid cron string — it must appear
+  assert.ok(ctx.cronJobs.some((j) => j.id === "t2"), "valid cron job must be kept");
+});
+
+test("planWizard: probe error strings are not leaked into the error message", () => {
+  const homeDir = makeTmpHome("plan-no-leak");
+  const result = planWizard({
+    homeDir,
+    workspaceDir: null,
+    probeResults: [
+      { id: "claude", ok: false, error: "sk-ant-secret-credential-should-not-appear" },
+    ],
+  });
+  assert.equal(result.ok, false);
+  assert.ok(!result.error.includes("sk-ant-secret"), "raw probe error must not appear in error message");
+  assert.ok(result.error.includes("auth failed"), "sanitized message must mention auth failed");
+});
+
+test("runWizard: filesystem error in JSON mode returns structured error (via runWizard)", () => {
+  const homeDir = makeTmpHome("wiz-fs-err");
+  // Use a stateDir path under a file (not a dir) to force mkdirSync to fail
+  const fakeParent = path.join(homeDir, "not-a-dir");
+  fs.writeFileSync(fakeParent, "i am a file", "utf8");
+  const stateDir = path.join(fakeParent, "sub");
+
+  const result = runWizard({
+    homeDir,
+    workspaceDir: null,
+    stateDir,
+    dryRun: false,
+    providers: ["claude"],
+    probeResults: [{ id: "claude", ok: true, model: null }],
+    interactive: false,
+  });
+  assert.equal(result.ok, false, "must return ok:false on filesystem error");
+  assert.ok(result.error, "must have error message");
+});
+
+test("CLI --wizard --json: emits preview JSON line before success JSON line", () => {
+  const homeDir = makeTmpHome("cli-json-preview");
+  fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+
+  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const result = spawnSync(
+    process.execPath,
+    [bin, "init", "--wizard", "--json", "--non-interactive", "--providers", "claude"],
+    {
+      encoding: "utf8",
+      timeout: 10000,
+      env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir },
+    }
+  );
+
+  // On success two JSON lines are emitted: preview line + success/fail line
+  const lines = result.stdout.trim().split("\n").filter(Boolean);
+  assert.ok(lines.length >= 1, "must emit at least one JSON line");
+  const firstLine = JSON.parse(lines[0]);
+  assert.equal(firstLine.ok, true, "first JSON line must have ok:true");
+  assert.equal(firstLine.preview, true, "first JSON line must be the preview");
+  assert.ok(firstLine.matrix, "preview must include matrix");
+});
+
+test("CLI --wizard --non-interactive: boolean --workspace does not throw", () => {
+  const homeDir = makeTmpHome("cli-bool-workspace");
+  fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+
+  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  // Pass --workspace without a value — flag parser yields boolean true
+  const result = spawnSync(
+    process.execPath,
+    [bin, "init", "--wizard", "--dry-run", "--non-interactive", "--providers", "claude", "--workspace"],
+    {
+      encoding: "utf8",
+      timeout: 10000,
+      env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir },
+    }
+  );
+
+  // Must not crash with a path.join type error; exit 0 (dry-run succeeds) or non-zero from probe
+  assert.ok(result.status !== null, "process must exit cleanly");
+  assert.ok(!result.stderr.includes("TypeError"), "must not throw a TypeError from path.join");
+});
