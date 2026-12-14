@@ -902,6 +902,13 @@ function main() {
         process.stderr.write(`warning: [auth_expired] ${h.provider} —${nativeCmd} run \`${h.remediation}\`\n`);
       }
     }
+    if (res.attempts?.length) {
+      for (const a of res.attempts) {
+        if (a.status === "timed_out") {
+          process.stderr.write(`warning: [timed_out] ${a.key} timed out after ${a.latencyMs ?? "?"}ms (limit ${a.timeoutMs ?? "?"}ms)\n`);
+        }
+      }
+    }
     console.log(res.output);
     process.exit(res.ok ? 0 : 1);
   }

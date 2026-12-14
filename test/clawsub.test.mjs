@@ -547,6 +547,36 @@ test("routePrompt pauses heartbeats during quota reservation windows and when al
   assert.match(resUserCooldown.output, /Earliest reset: claude/);
 });
 
+test("routePrompt: hung primary times out -> timed_out in attempts, failover succeeds", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-timeout-"));
+  const now = new Date(2026, 10, 25, 16, 0);
+  const config = {
+    chain: ["claude", "codex"],
+    perAttemptTimeoutMs: 500,
+    workspace: tmpDir,
+    defaultCooldownMinutes: 60,
+    cooldownBufferMinutes: 5,
+    quietWindows: [],
+    quotaReservationWindows: [],
+  };
+  const state = { providers: {} };
+
+  const mockRunner = ({ command }) => {
+    if (command === "claude") {
+      return { exitCode: null, stdout: "", stderr: "", timedOut: true, latencyMs: 500 };
+    }
+    return { exitCode: 0, stdout: "CODEX_FALLBACK_OK", stderr: "", latencyMs: 100 };
+  };
+
+  const res = routePrompt("hello", { stateDir: tmpDir, config, state, runner: mockRunner, now });
+  assert.equal(res.ok, true, "succeeds via codex after claude times out");
+  assert.equal(res.output, "CODEX_FALLBACK_OK");
+  const timedOutAttempt = res.attempts.find(a => a.status === "timed_out");
+  assert.ok(timedOutAttempt, "attempts should include a timed_out entry");
+  assert.equal(timedOutAttempt.provider, "claude");
+  assert.equal(timedOutAttempt.timeoutMs, 500);
+});
+
 test("findActiveTimeWindow handles daytime and overnight windows", () => {
   assert.equal(
     findActiveTimeWindow(["23:00-08:00"], new Date(2026, 10, 25, 23, 30)),
