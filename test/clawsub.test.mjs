@@ -4493,11 +4493,12 @@ test("README Architecture Mermaid: GitHub-compatible full-diagram parse, both co
   assert.ok(archMatch, "Architecture section must contain a mermaid block");
   const block = archMatch[1];
 
-  // Validate block opens with a GitHub-compatible flowchart directive (line 1)
+  // Validate block opens with a GitHub-compatible flowchart directive (line 1).
+  // Direction must be one of the known valid Mermaid directions; `\w+` would accept `flowchart INVALID`.
   const diagramLines = block.trim().split('\n');
   assert.ok(
-    /^\s*(flowchart|graph)\s+\w+/.test(diagramLines[0]),
-    `Architecture mermaid block must start with flowchart or graph directive, got: ${diagramLines[0]}`
+    /^\s*(flowchart|graph)\s+(TB|TD|BT|RL|LR)$/.test(diagramLines[0]),
+    `Architecture mermaid block must start with flowchart or graph + valid direction (TB|TD|BT|RL|LR), got: "${diagramLines[0]}"`
   );
 
   // Strict structural parse: every non-empty content line must match valid Mermaid flowchart syntax.
