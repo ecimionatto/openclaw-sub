@@ -3759,6 +3759,15 @@ test("assessQuotaHealth: shared accountId groups entries as one pool", () => {
   const result = assessQuotaHealth([t1, t2, t3]);
   assert.equal(result.pools.length, 2);
   assert.equal(result.level, "warning");
+  const sharedPool = result.pools.find((p) => p.accountId === "acct-pro");
+  const oaiPool = result.pools.find((p) => p.accountId === "acct-oai");
+  assert.ok(sharedPool, "shared pool for acct-pro must exist");
+  assert.ok(oaiPool, "oai pool for acct-oai must exist");
+  assert.equal(sharedPool.entries.length, 2, "shared pool must contain both t1 and t2");
+  assert.ok(sharedPool.entries.some((e) => e.providerId === "claude:sonnet"), "sonnet must be in shared pool");
+  assert.ok(sharedPool.entries.some((e) => e.providerId === "claude:opus"), "opus must be in shared pool");
+  assert.equal(oaiPool.entries.length, 1, "oai pool must contain only t3");
+  assert.equal(oaiPool.entries[0].providerId, "codex", "codex must be in oai pool");
 });
 
 test("assessQuotaHealth: distinct accountIds are independent pools", () => {
@@ -3909,6 +3918,33 @@ test("assessQuotaHealth: overflow pool triggers alert and serializes pool values
   assert.ok(serialized.reason.includes("overflow"), "reason must indicate overflow");
 });
 
+test("assessQuotaHealth: overflow pool inserted after legit-max pool — overflow still triggers before finite", () => {
+  const now = new Date();
+  // legitMax inserted first so its pool appears first in Map iteration order
+  const legitMax = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: Number.MAX_VALUE / 100, allowanceTotal: 1, checkedAt: now.toISOString() }, now);
+  const overflow = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: Number.MAX_VALUE, allowanceTotal: Number.MIN_VALUE, checkedAt: now.toISOString() }, now);
+  assert.equal(overflow.isOverflow, true, "overflow entry must be marked");
+  const result = assessQuotaHealth([legitMax, overflow]);
+  assert.equal(result.level, "critical");
+  const serialized = JSON.parse(JSON.stringify(result));
+  assert.ok(serialized.reason.includes("overflow"), "overflow pool must win even when inserted second");
+});
+
+test("assessQuotaHealth: overflow and big-finite entry in same pool — pool is overflow, reason says overflow", () => {
+  const now = new Date();
+  const overflow = normalizeQuotaTelemetry({ providerId: "claude", source: "shared", accountId: "shared-acct", allowanceUsed: Number.MAX_VALUE, allowanceTotal: Number.MIN_VALUE, checkedAt: now.toISOString() }, now);
+  const bigFinite = normalizeQuotaTelemetry({ providerId: "codex", source: "shared", accountId: "shared-acct", allowanceUsed: 1e17, allowanceTotal: 100, checkedAt: now.toISOString() }, now);
+  assert.equal(overflow.isOverflow, true, "overflow entry must be marked");
+  assert.ok(Number.isFinite(bigFinite.ratio), "bigFinite ratio must be finite");
+  const result = assessQuotaHealth([overflow, bigFinite]);
+  assert.equal(result.pools.length, 1, "same account → one pool");
+  const serialized = JSON.parse(JSON.stringify(result));
+  assert.equal(serialized.pools[0].isOverflow, true, "pool must carry isOverflow marker");
+  assert.ok(serialized.pools[0].ratio > bigFinite.ratio, "pool ratio must exceed bigFinite ratio");
+  assert.equal(serialized.pools[0].entries.length, 2, "pool must contain both entries");
+  assert.ok(serialized.reason.includes("overflow"), "reason must indicate overflow");
+});
+
 // ── CS-53: noidentity pool must not count as independent verified route (issue #357) ────
 
 test("assessQuotaHealth: noidentity pool (no source, no accountId) does not count as independent verified route", () => {
@@ -4000,9 +4036,19 @@ test("assessQuotaHealth: overflow pool vs legitimate-MAX_VALUE pool — isOverfl
 
 test("assessQuotaHealth: empty readiness map treats as zero verified routes — defers background", () => {
   const now = new Date();
-  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
-  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
   const result = assessQuotaHealth([t1, t2], {}, {});
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /0 verified independent routes remain/);
+  assert.equal(result.shouldDeferBackground, true);
+});
+
+test("assessQuotaHealth: omitted readiness map (null) treats as zero verified routes — defers background", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2], {}, null);
   assert.equal(result.level, "warning");
   assert.match(result.reason, /0 verified independent routes remain/);
   assert.equal(result.shouldDeferBackground, true);
@@ -4010,8 +4056,8 @@ test("assessQuotaHealth: empty readiness map treats as zero verified routes — 
 
 test("assessQuotaHealth: zero verified routes with unavailable quota percentages", () => {
   const now = new Date();
-  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", checkedAt: now.toISOString() }, now);
-  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", checkedAt: now.toISOString() }, now);
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", checkedAt: now.toISOString() }, now);
   assert.equal(t1.unknown, true);
   assert.equal(t2.unknown, true);
   const result = assessQuotaHealth([t1, t2], {}, { claude: false, codex: false });

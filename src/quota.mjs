@@ -465,7 +465,10 @@ export function assessQuotaHealth(telemetryList, config = {}, readinessMap = nul
   const criticalPct = config.criticalPct ?? DEFAULT_QUOTA_CONFIG.criticalPct;
   const pools = _buildQuotaPools(telemetryList || []);
 
-  for (const pool of pools) {
+  // Overflow pools outrank every finite pool regardless of insertion order.
+  const checkOrder = [...pools].sort((a, b) => (b.isOverflow ? 1 : 0) - (a.isOverflow ? 1 : 0));
+
+  for (const pool of checkOrder) {
     if (pool.unknown || pool.stale || pool.ratio === null) continue;
     if (pool.ratio >= criticalPct) {
       const usageStr = pool.isOverflow ? "overflow" : `${pool.pct}%`;
@@ -477,7 +480,7 @@ export function assessQuotaHealth(telemetryList, config = {}, readinessMap = nul
       };
     }
   }
-  for (const pool of pools) {
+  for (const pool of checkOrder) {
     if (pool.unknown || pool.stale || pool.ratio === null) continue;
     if (pool.ratio >= warningPct) {
       const usageStr = pool.isOverflow ? "overflow" : `${pool.pct}%`;
