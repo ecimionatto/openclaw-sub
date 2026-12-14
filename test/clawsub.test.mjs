@@ -798,25 +798,60 @@ test("inspectOpenClawJson: agents.defaults.cliBackends [agy-cli] clears missing-
   );
 });
 
-test("inspectOpenClawJson: plugins.deny blocking openclaw-sub reports issue", () => {
+test("inspectOpenClawJson: agents.defaults.cliBackends {\"agy-cli\": {}} (object form) clears missing-plugin issue", () => {
+  const cfg = { agents: { defaults: { cliBackends: { "agy-cli": { enabled: true } } } } };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    !res.issues.some((i) => i.includes("openclaw-sub plugin not found")),
+    "No missing-plugin issue when agents.defaults.cliBackends is an object with agy-cli key"
+  );
+});
+
+test("inspectOpenClawJson: plugins.deny blocking active plugin (agy-cli via load path) reports issue", () => {
   const cfg = {
     plugins: {
       load: { paths: ["/usr/local/lib/agy-cli/entry.js"] },
-      deny: ["openclaw-sub"],
+      deny: ["agy-cli"],
     },
   };
   const res = inspectOpenClawJson(cfg);
   assert.ok(
-    res.issues.some((i) => /plugins\.deny.*openclaw-sub/.test(i)),
-    "Should report deny issue when openclaw-sub is in plugins.deny"
+    res.issues.some((i) => /plugins\.deny.*agy-cli/.test(i)),
+    "Should report deny issue when agy-cli is the active plugin and is in plugins.deny"
   );
   assert.ok(
-    res.recommendations.some((r) => r.includes("plugins.deny")),
-    "Should recommend removing from plugins.deny"
+    res.recommendations.some((r) => r.includes("agy-cli") && r.includes("plugins.deny")),
+    "Should recommend removing agy-cli from plugins.deny"
   );
 });
 
-test("inspectOpenClawJson: non-empty plugins.allow omitting openclaw-sub and agy-cli reports issue", () => {
+test("inspectOpenClawJson: plugins.deny with agy-cli does not block native openclaw-sub install", () => {
+  const cfg = {
+    plugins: {
+      entries: { "openclaw-sub": { enabled: true } },
+      deny: ["agy-cli"],
+    },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    !res.issues.some((i) => /plugins\.deny/.test(i)),
+    "Should NOT report deny issue when agy-cli is denied but active plugin is openclaw-sub"
+  );
+});
+
+test("inspectOpenClawJson: plugins.deny does not fire for inline-only configuration", () => {
+  const cfg = {
+    agents: { defaults: { cliBackends: ["agy-cli"] } },
+    plugins: { deny: ["openclaw-sub"] },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    !res.issues.some((i) => /plugins\.deny/.test(i)),
+    "Should NOT report deny issue for inline-only config with no plugin entries or load paths"
+  );
+});
+
+test("inspectOpenClawJson: non-empty plugins.allow omitting active agy-cli plugin reports issue with agy-cli ID", () => {
   const cfg = {
     plugins: {
       load: { paths: ["/usr/local/lib/agy-cli/entry.js"] },
@@ -826,7 +861,41 @@ test("inspectOpenClawJson: non-empty plugins.allow omitting openclaw-sub and agy
   const res = inspectOpenClawJson(cfg);
   assert.ok(
     res.issues.some((i) => /plugins\.allow.*omits/.test(i)),
-    "Should report allow-omission issue when plugins.allow is non-empty and misses openclaw-sub/agy-cli"
+    "Should report allow-omission issue when plugins.allow is non-empty and misses the active plugin"
+  );
+  assert.ok(
+    res.recommendations.some((r) => r.includes("agy-cli") && r.includes("plugins.allow")),
+    "Recommendation should reference the active plugin ID (agy-cli)"
+  );
+});
+
+test("inspectOpenClawJson: allow [\"agy-cli\"] does not suppress openclaw-sub native install warning", () => {
+  const cfg = {
+    plugins: {
+      entries: { "openclaw-sub": { enabled: true } },
+      allow: ["agy-cli"],
+    },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    res.issues.some((i) => /plugins\.allow.*omits.*openclaw-sub/.test(i)),
+    "Should report allow-omission for openclaw-sub when allow only contains agy-cli"
+  );
+  assert.ok(
+    res.recommendations.some((r) => r.includes("openclaw-sub") && r.includes("plugins.allow")),
+    "Recommendation should reference openclaw-sub"
+  );
+});
+
+test("inspectOpenClawJson: plugins.allow check is skipped for inline-only configuration", () => {
+  const cfg = {
+    agents: { defaults: { cliBackends: ["agy-cli"] } },
+    plugins: { allow: ["some-other-plugin"] },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    !res.issues.some((i) => /plugins\.allow/.test(i)),
+    "Should NOT report allow issue for inline-only config"
   );
 });
 
@@ -836,6 +905,10 @@ test("inspectOpenClawJson: plugins.entries.openclaw-sub.enabled false reports di
   assert.ok(
     res.issues.some((i) => /plugins\.entries\.openclaw-sub\.enabled.*false/.test(i)),
     "Should report disabled issue when plugins.entries.openclaw-sub.enabled is false"
+  );
+  assert.ok(
+    res.recommendations.some((r) => r.includes("openclaw-sub")),
+    "Recommendation for disabled entry should reference the affected plugin ID (openclaw-sub)"
   );
   assert.ok(
     res.issues.some((i) => i.includes("openclaw-sub plugin not found")),

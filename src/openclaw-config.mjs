@@ -244,14 +244,34 @@ export function inspectOpenClawJson(parsed, opts = {}) {
   }
 
   const entries = parsed?.plugins?.entries ?? {};
-  const nativeEntry = entries["openclaw-sub"];
+  const inlineCliBackends = parsed?.agents?.defaults?.cliBackends;
+  const hasInlineCliBackend =
+    (Array.isArray(inlineCliBackends) && inlineCliBackends.includes("agy-cli")) ||
+    (inlineCliBackends !== null &&
+      typeof inlineCliBackends === "object" &&
+      !Array.isArray(inlineCliBackends) &&
+      "agy-cli" in inlineCliBackends);
+
+  let activePluginId = null;
+  if (entries["openclaw-sub"] !== undefined) {
+    activePluginId = "openclaw-sub";
+  } else if (entries["agy-cli"] !== undefined) {
+    activePluginId = "agy-cli";
+  } else if (loadPaths.some((p) => typeof p === "string" && p.includes("openclaw-sub"))) {
+    activePluginId = "openclaw-sub";
+  } else if (loadPaths.some((p) => typeof p === "string" && p.includes("agy-cli"))) {
+    activePluginId = "agy-cli";
+  }
+
   const hasLoadPath = loadPaths.some(
     (p) => typeof p === "string" && (p.includes("openclaw-sub") || p.includes("agy-cli"))
   );
-  const inlineCliBackends = parsed?.agents?.defaults?.cliBackends;
-  const hasInlineCliBackend = Array.isArray(inlineCliBackends) && inlineCliBackends.includes("agy-cli");
-  const nativeEntryEnabled = nativeEntry !== undefined && nativeEntry?.enabled !== false;
-  const pluginDetected = nativeEntryEnabled || hasLoadPath || hasInlineCliBackend;
+  const activeEntryEnabled =
+    activePluginId !== null &&
+    entries[activePluginId] !== undefined &&
+    entries[activePluginId]?.enabled !== false;
+  const inlineOnly = hasInlineCliBackend && activePluginId === null;
+  const pluginDetected = activeEntryEnabled || hasLoadPath || hasInlineCliBackend;
 
   if (!pluginDetected) {
     issues.push(
@@ -262,33 +282,32 @@ export function inspectOpenClawJson(parsed, opts = {}) {
     );
   }
 
-  if (nativeEntry !== undefined && nativeEntry?.enabled === false) {
+  if (activePluginId !== null && entries[activePluginId]?.enabled === false) {
     issues.push(
-      "openclaw.json: plugins.entries.openclaw-sub.enabled is false — plugin is disabled."
+      `openclaw.json: plugins.entries.${activePluginId}.enabled is false — plugin is disabled.`
     );
     recommendations.push(
-      "Set plugins.entries.openclaw-sub.enabled = true in ~/.openclaw/openclaw.json or run `openclaw plugins install openclaw-sub`."
+      `Set plugins.entries.${activePluginId}.enabled = true in ~/.openclaw/openclaw.json or run \`openclaw plugins install ${activePluginId}\`.`
     );
   }
 
   const denyList = Array.isArray(parsed?.plugins?.deny) ? parsed.plugins.deny : [];
-  if (denyList.includes("openclaw-sub") || denyList.includes("agy-cli")) {
-    const blocked = denyList.includes("openclaw-sub") ? "openclaw-sub" : "agy-cli";
+  if (activePluginId !== null && denyList.includes(activePluginId)) {
     issues.push(
-      `openclaw.json: plugins.deny contains "${blocked}" — openclaw-sub is blocked from loading.`
+      `openclaw.json: plugins.deny contains "${activePluginId}" — openclaw-sub is blocked from loading.`
     );
     recommendations.push(
-      `Remove "${blocked}" from plugins.deny in ~/.openclaw/openclaw.json.`
+      `Remove "${activePluginId}" from plugins.deny in ~/.openclaw/openclaw.json.`
     );
   }
 
   const allowList = Array.isArray(parsed?.plugins?.allow) ? parsed.plugins.allow : [];
-  if (allowList.length > 0 && !allowList.includes("openclaw-sub") && !allowList.includes("agy-cli")) {
+  if (!inlineOnly && activePluginId !== null && allowList.length > 0 && !allowList.includes(activePluginId)) {
     issues.push(
-      'openclaw.json: plugins.allow is non-empty but omits "openclaw-sub" and "agy-cli" — plugin will be blocked.'
+      `openclaw.json: plugins.allow is non-empty but omits "${activePluginId}" — plugin will be blocked.`
     );
     recommendations.push(
-      'Add "openclaw-sub" to plugins.allow in ~/.openclaw/openclaw.json.'
+      `Add "${activePluginId}" to plugins.allow in ~/.openclaw/openclaw.json.`
     );
   }
 
