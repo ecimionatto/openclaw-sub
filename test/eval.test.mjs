@@ -556,10 +556,10 @@ test("validateModels: throws on empty or missing id/provider", () => {
   assert.throws(() => validateModels([{ id: "m" }]), /provider/);
 });
 
-test("computeScore: null cost ranks below zero cost at same quality", () => {
+test("computeScore: zero-cost and unknown-cost both use quality×latency (no synthetic price)", () => {
   const scoreNull = computeScore(1, null, 0);
   const scoreZero = computeScore(1, 0, 0);
-  assert.ok(scoreZero > scoreNull, "zero-cost (local) should outscore unknown-pricing at same quality");
+  assert.ok(scoreZero === scoreNull, "zero-cost and unknown-cost produce equal quality×latency scores (tier ordering handles cross-tier ranking)");
 });
 
 test("computeScore: latency degrades score", () => {
@@ -568,20 +568,20 @@ test("computeScore: latency degrades score", () => {
   assert.ok(fast > slow, "higher latency should produce a lower score");
 });
 
-test("scoreModels: model_not_found in stderr marks model unavailable", () => {
-  const models = [{ id: "test-model", provider: "claude" }];
+test("scoreModels: model_not_found on non-zero exit marks model unavailable", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
   const cases = [{ id: "c1", prompt: "test", rubric: ["result"] }];
-  const runner = () => ({ output: "", error: "Error: model_not_found: test-model", exitCode: 0, timedOut: false, latencyMs: 10 });
+  const runner = () => ({ output: "", error: "Error: model_not_found: sonnet", exitCode: 1, timedOut: false, latencyMs: 10 });
   const scored = scoreModels(models, cases, { runner });
   assert.equal(scored[0].available, false);
   assert.match(scored[0].hardGateReason, /model_not_found/);
   assert.equal(scored[0].score, 0);
 });
 
-test("scoreModels: auth_expired in error field marks model unavailable", () => {
-  const models = [{ id: "test-model", provider: "agy" }];
+test("scoreModels: auth_expired on non-zero exit marks model unavailable", () => {
+  const models = [{ id: "agy/gemini-2.0-flash", provider: "agy" }];
   const cases = [{ id: "c1", prompt: "test", rubric: ["result"] }];
-  const runner = () => ({ output: "", error: "auth_expired: session ended", exitCode: 0, timedOut: false, latencyMs: 5 });
+  const runner = () => ({ output: "", error: "auth_expired: session ended", exitCode: 1, timedOut: false, latencyMs: 5 });
   const scored = scoreModels(models, cases, { runner });
   assert.equal(scored[0].available, false);
   assert.match(scored[0].hardGateReason, /auth_failed/);
@@ -934,10 +934,12 @@ test("computeScore: 1/5 local does not beat 5/5 paid at boundary cost ($0.051)",
   assert.ok(paidScore > localScore, `perfect paid at $0.051 (${paidScore.toFixed(4)}) must beat 1/5 local (${localScore.toFixed(4)})`);
 });
 
-test("computeScore: unknown cost does not beat expensive paid at equal quality", () => {
+test("computeScore: expensive paid has lower score than unknown-cost (tier ordering handles cross-tier ranking)", () => {
   const unknownScore = computeScore(1.0, null, 100);
   const expensivePaidScore = computeScore(1.0, 1.01, 100);
-  assert.ok(expensivePaidScore > unknownScore, `expensive paid at $1.01 (${expensivePaidScore.toFixed(6)}) must beat unknown-cost (${unknownScore.toFixed(6)})`);
+  // expensivePaidScore = 1/1.01 × latencyFactor < unknownScore = 1.0 × latencyFactor
+  // recommendChain uses costTierOrder to rank paid above unknown-cost regardless of score
+  assert.ok(expensivePaidScore < unknownScore, `expensive paid at $1.01 scores lower than unknown-cost as expected (tier ordering handles ranking)`);
 });
 
 test("recommendChain: model below quality gate not recommended as primary when eligible model exists", () => {
@@ -957,21 +959,21 @@ test("recommendChain: low-quality model can still be primary when no eligible mo
   assert.ok(rec.primary !== null, "must still recommend primary even when below quality gate if it is the only option");
 });
 
-test("scoreModels: hardGateReason sanitizes credentials from provider stderr", () => {
+test("scoreModels: hardGateReason sanitizes credentials from provider stderr (non-zero exit)", () => {
   const models = [{ id: "claude/sonnet", provider: "claude" }];
   const cases = [{ id: "c1", prompt: "hello", rubric: ["hi"], assertion: "contains" }];
   const secretToken = "sk-proj-supersecrettoken123";
   const runner = () => ({
     output: "",
     error: `Error: Invalid API key ${secretToken}`,
-    exitCode: 0,
+    exitCode: 1,
     timedOut: false,
     latencyMs: 10,
   });
   const scored = scoreModels(models, cases, { runner });
   const reason = scored[0].hardGateReason || "";
   assert.ok(!reason.includes(secretToken), "hardGateReason must not contain the secret token");
-  assert.equal(scored[0].available, false, "model with auth error in stderr must be unavailable");
+  assert.equal(scored[0].available, false, "model with auth error must be unavailable");
 });
 
 test("scoreModels: exit-nonzero hardGateReason sanitizes credentials from stderr", () => {
@@ -1310,8 +1312,8 @@ test("CLI eval: two candidates on same provider each receive their model suffix"
   );
   assert.equal(r.status, 0, `stderr: ${r.stderr}`);
   const invocations = fs.existsSync(invocFile) ? fs.readFileSync(invocFile, "utf8") : "";
-  assert.ok(invocations.includes("sonnet"), `runner must pass 'sonnet' to claude binary, got: ${invocations}`);
-  assert.ok(invocations.includes("opus"), `runner must pass 'opus' to claude binary, got: ${invocations}`);
+  assert.ok(invocations.includes("--model") && invocations.includes("sonnet"), `runner must pass '--model sonnet' to claude binary, got: ${invocations}`);
+  assert.ok(invocations.includes("--model") && invocations.includes("opus"), `runner must pass '--model opus' to claude binary, got: ${invocations}`);
 });
 
 test("validateModels: agy-cli prefix accepted (normalizes to agy)", () => {
@@ -1454,4 +1456,72 @@ test("recommendChain: unknown-cost model ranks below paid at both sides of $1e9 
   ];
   const recAbove = recommendChain(scoredAbove);
   assert.equal(recAbove.primary?.id, "claude/sonnet", "paid model at $1e9+1 must rank above unknown-cost (no crossover at high costs)");
+});
+
+test("computeScore: zero-cost uses quality×latency only (no synthetic $0.05 divisor)", () => {
+  const latencyFactor = 1 / (1 + 50 / 60_000);
+  const scoreZero = computeScore(0.8, 0, 50);
+  assert.ok(Math.abs(scoreZero - 0.8 * latencyFactor) < 1e-9, `zero-cost score must equal rubricPassRate × latencyFactor, got ${scoreZero}`);
+});
+
+test("computeScore: unknown-cost uses quality×latency only (no synthetic $1e9 divisor)", () => {
+  const latencyFactor = 1 / (1 + 50 / 60_000);
+  const scoreNull = computeScore(0.8, null, 50);
+  assert.ok(Math.abs(scoreNull - 0.8 * latencyFactor) < 1e-9, `unknown-cost score must equal rubricPassRate × latencyFactor, got ${scoreNull}`);
+});
+
+test("scoreModels: qualityPerCost is null for zero-cost model", () => {
+  const models = [{ id: "ollama/llama3", provider: "ollama" }];
+  const cases = [{ id: "c1", prompt: "hello", rubric: ["hi"], assertion: "contains" }];
+  const runner = () => ({ output: "hi there", error: "", exitCode: 0, timedOut: false, latencyMs: 50 });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].qualityPerCost, null, "zero-cost model qualityPerCost must be null (no $0.05 proxy divisor)");
+});
+
+test("validateModels: whitespace in id rejected", () => {
+  assert.throws(
+    () => validateModels([{ id: "claude/ sonnet", provider: "claude" }]),
+    /whitespace/,
+    "id with whitespace must be rejected"
+  );
+});
+
+test("scoreModels: ENOBUFS with status 0 hard-gates via spawnErrorCode field", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "hello", rubric: ["hi"] }];
+  // Simulates ENOBUFS where process exited 0 but output was truncated
+  const runner = () => ({ output: "partial output...", error: "", exitCode: 0, timedOut: false, spawnErrorCode: "ENOBUFS", signal: null, latencyMs: 10 });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, false, "ENOBUFS with status 0 must hard-gate model (do not score truncated output)");
+  assert.ok(scored[0].hardGateReason?.includes("spawn_enobufs"), `expected spawn_enobufs in reason, got: ${scored[0].hardGateReason}`);
+});
+
+test("scoreModels: benign stderr with 'auth_expired' phrase on successful exit not hard-gated", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "hello", rubric: ["hello"], assertion: "contains" }];
+  const runner = () => ({
+    output: "hello world",
+    error: "recovered from auth_expired; retrying with fresh token",
+    exitCode: 0,
+    timedOut: false,
+    latencyMs: 100,
+  });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, true, "benign stderr containing 'auth_expired' as a diagnostic phrase must not hard-gate on successful exit");
+  assert.equal(scored[0].rubricPassRate, 1);
+});
+
+test("scoreModels: {\"code\":\"unauthorized\"} as valid stdout answer not hard-gated", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "classify this", rubric: ["unauthorized"], assertion: "contains" }];
+  const runner = () => ({
+    output: '{"code":"unauthorized"}',
+    error: "",
+    exitCode: 0,
+    timedOut: false,
+    latencyMs: 50,
+  });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, true, 'valid JSON answer {"code":"unauthorized"} must not be hard-gated as a provider failure');
+  assert.equal(scored[0].rubricPassRate, 1, "answer must pass rubric");
 });

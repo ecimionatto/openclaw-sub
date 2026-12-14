@@ -76,7 +76,8 @@ export function validateModels(models) {
     if (!m.id.includes("/")) throw new Error(`model ${m.id}: id must be in provider/model format (e.g. claude/sonnet), not a bare id`);
     const rawPrefix = m.id.split("/")[0]; // exact case — no toLowerCase
     const suffixParts = m.id.split("/").slice(1);
-    if (suffixParts.length === 0 || suffixParts.some((s) => s === "")) throw new Error(`model ${m.id}: model suffix after '/' cannot be empty or contain empty segments`);
+    if (/\s/.test(m.id)) throw new Error(`model ${m.id}: id must not contain whitespace`);
+    if (suffixParts.length === 0 || suffixParts.some((s) => s === "" || s.trim() === "")) throw new Error(`model ${m.id}: model suffix after '/' cannot be empty or contain empty segments`);
     if (!VALID_RAW_PREFIXES.has(rawPrefix)) throw new Error(`model ${m.id}: unrecognized provider prefix "${rawPrefix}" — use one of: ${[...VALID_RAW_PREFIXES].join(", ")}`);
     if (!m.provider || typeof m.provider !== "string") throw new Error(`model ${m.id}: missing provider`);
     const normalizedProv = normalizeProvider(m.provider);
@@ -149,8 +150,7 @@ function isStructuredProviderFailure(text) {
     }
     const failure = parsed.failure;
     if (typeof failure === "string" && HARD_GATE_PATTERNS.some((re) => re.test(failure))) return true;
-    const code = parsed.code;
-    if (typeof code === "string" && HARD_GATE_PATTERNS.some((re) => re.test(code))) return true;
+    // Top-level `code` field alone is not a provider failure indicator — it could be a valid answer
     return false;
   } catch {
     return false;
@@ -186,11 +186,11 @@ function estimateCostUsd(provider, promptChars, responseChars) {
 //   paid:              actual estimated cost
 export function computeScore(rubricPassRate, estimatedCostUsd, latencyMs) {
   const latencyFactor = latencyMs > 0 ? 1 / (1 + latencyMs / 60_000) : 1;
-  const cost =
-    estimatedCostUsd === null ? UNKNOWN_COST_BASELINE_USD
-    : estimatedCostUsd === 0 ? ZERO_COST_BASELINE_USD
-    : estimatedCostUsd;
-  return (rubricPassRate / cost) * latencyFactor;
+  // zero-cost and unknown-cost: score reflects quality × latency only; no synthetic price denominator
+  if (estimatedCostUsd === null || estimatedCostUsd === 0) {
+    return rubricPassRate * latencyFactor;
+  }
+  return (rubricPassRate / estimatedCostUsd) * latencyFactor;
 }
 
 export function scoreModels(models, cases, { runner } = {}) {
@@ -205,11 +205,22 @@ export function scoreModels(models, cases, { runner } = {}) {
     let hardGateReason = null;
 
     for (const c of cases) {
-      const { output = "", error = "", latencyMs = 0, exitCode = -1, timedOut = false } = runner(model, c.prompt);
+      const { output = "", error = "", latencyMs = 0, exitCode = -1, timedOut = false, spawnErrorCode = null, signal = null } = runner(model, c.prompt);
 
       if (timedOut) {
         available = false;
         hardGateReason = `timeout after ${latencyMs}ms`;
+        break;
+      }
+      // spawnErrorCode and signal are separate fields for precise classification without string parsing
+      if (spawnErrorCode) {
+        available = false;
+        hardGateReason = `spawn_${spawnErrorCode.toLowerCase()}`;
+        break;
+      }
+      if (signal && exitCode !== 0) {
+        available = false;
+        hardGateReason = `signal_${signal.toLowerCase()}`;
         break;
       }
       if (exitCode !== 0) {
@@ -217,8 +228,9 @@ export function scoreModels(models, cases, { runner } = {}) {
         hardGateReason = `exit ${exitCode}: ${classifyFailure(error || output)}`;
         break;
       }
-      // On successful exits, check stderr for definitive auth/model errors but not "timed out" (benign diagnostic)
-      if (HARD_GATE_STDERR_ON_SUCCESS.some((re) => re.test(String(error || ""))) || isStructuredProviderFailure(error)) {
+      // On successful exits, check stderr only for structured JSON provider failure records
+      // (not substring patterns — benign diagnostics like "recovered from auth_expired" must not gate)
+      if (isStructuredProviderFailure(error)) {
         available = false;
         hardGateReason = classifyFailure(error);
         break;
@@ -249,9 +261,7 @@ export function scoreModels(models, cases, { runner } = {}) {
     const qualityPerCost =
       estimatedCostUsd !== null && estimatedCostUsd > 0
         ? rubricPassRate / estimatedCostUsd
-        : estimatedCostUsd === 0
-          ? rubricPassRate / ZERO_COST_BASELINE_USD
-          : null;
+        : null; // zero-cost and unknown-cost: no meaningful cost denominator
 
     return { ...model, available: true, rubricPassRate, latencyMs, estimatedCostUsd, qualityPerCost, score };
   });

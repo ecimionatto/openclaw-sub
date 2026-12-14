@@ -31,7 +31,7 @@ import {
 import { installSystemdService } from "../src/ubuntu-systemd.mjs";
 import { evalMetrics } from "../src/eval/metrics.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
-import { runEval } from "../src/eval.mjs";
+import { runEval, normalizeProvider } from "../src/eval.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
 
@@ -680,9 +680,10 @@ function cmdSavings(flags) {
 // Production runner for clawsub eval: invokes each provider binary with the prompt and measures latency
 function makeCliRunner({ timeoutMs = 30_000 } = {}) {
   return function runModel(model, prompt) {
-    const providerDef = PROVIDERS[model.provider];
+    const normalizedProvider = normalizeProvider(model.provider);
+    const providerDef = PROVIDERS[normalizedProvider];
     if (!providerDef || !providerDef.buildCommand) {
-      return { output: "", error: `no provider definition for ${model.provider}`, exitCode: 127, timedOut: false, latencyMs: 0 };
+      return { output: "", error: `no provider definition for ${model.provider}`, exitCode: 127, timedOut: false, spawnErrorCode: null, signal: null, latencyMs: 0 };
     }
     const parts = model.id.split("/");
     const opts = parts.length > 1 ? { model: parts.slice(1).join("/") } : {};
@@ -696,15 +697,19 @@ function makeCliRunner({ timeoutMs = 30_000 } = {}) {
     });
     const latencyMs = Date.now() - start;
     const timedOut = res.error?.code === "ETIMEDOUT";
-    const isSpawnError = !!(res.error && !timedOut && res.status === null);
-    const signalKill = !isSpawnError && !timedOut && res.signal != null;
+    // ENOBUFS: buffer overflow — process may have exited 0 but output is truncated; treat as unavailable
+    const isEnobufs = res.error?.code === "ENOBUFS";
+    const isSpawnError = !!(res.error && !timedOut && !isEnobufs && res.status === null);
+    const signalKill = !isSpawnError && !timedOut && !isEnobufs && res.signal != null;
     const spawnErrMsg = isSpawnError ? `spawn failed: ${res.error.code}` : "";
     const signalMsg = signalKill ? `signal: ${res.signal}` : "";
     return {
-      output: res.stdout || "",
-      error: spawnErrMsg || signalMsg || res.stderr || (res.error ? res.error.message : ""),
-      exitCode: isSpawnError ? 127 : (res.status ?? -1),
+      output: isEnobufs ? "" : (res.stdout || ""),
+      error: isEnobufs ? "spawn failed: ENOBUFS" : (spawnErrMsg || signalMsg || res.stderr || (res.error ? res.error.message : "")),
+      exitCode: isEnobufs ? -1 : isSpawnError ? 127 : (res.status ?? -1),
       timedOut,
+      spawnErrorCode: isEnobufs ? "ENOBUFS" : isSpawnError ? (res.error?.code || null) : null,
+      signal: signalKill ? res.signal : null,
       latencyMs,
     };
   };
