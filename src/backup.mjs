@@ -8,6 +8,14 @@ const AGENT_FILES = ["AGENTS.md", "SOUL.md", "USER.md", "MEMORY.md", "HEARTBEAT.
 const AGENT_DIRS = ["memory", "skills", path.join(".agents", "skills")];
 const PROVIDER_CRED_DIRS = [".claude", ".codex", ".gemini", ".openai", ".anthropic"];
 const SECRET_KEYS_RE = /^(token|api_?key|password|secret|credential|auth_?token|access_?token|refresh_?token|private_?key|client_?secret|authorization)$/i;
+const SECRET_ENV_KEY_RE = /^(token|api_?key|password|secret|credential|auth_?token|access_?token|refresh_?token|private_?key|client_?secret|authorization)/i;
+
+const CANONICAL_CONFIG_PATHS = new Set([
+  "config/clawsub-config.json",
+  "config/clawsub-state.json",
+  "config/clawsub-baton.json",
+  "openclaw/openclaw.json",
+]);
 
 function redactJsonSecrets(buf) {
   try {
@@ -28,6 +36,24 @@ function redactObj(val) {
   );
 }
 
+function redactEnvSecrets(buf) {
+  return Buffer.from(
+    buf.toString("utf8").split("\n").map((line) => {
+      const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*)(\s*=)(.*)/);
+      if (m && SECRET_ENV_KEY_RE.test(m[1])) return `${m[1]}${m[2]}[REDACTED]`;
+      return line;
+    }).join("\n"),
+    "utf8"
+  );
+}
+
+function applySecretRedaction(buf, filePath) {
+  const base = path.basename(filePath);
+  if (base.endsWith(".json")) return redactJsonSecrets(buf);
+  if (base === ".env" || base.startsWith(".env.") || base.endsWith(".env")) return redactEnvSecrets(buf);
+  return buf;
+}
+
 function mergeExistingSecrets(existingBuf, restoredBuf) {
   let existing, restored;
   try {
@@ -39,15 +65,44 @@ function mergeExistingSecrets(existingBuf, restoredBuf) {
   return Buffer.from(JSON.stringify(mergeSecretsDeep(existing, restored), null, 2) + "\n", "utf8");
 }
 
-function mergeSecretsDeep(src, dst) {
-  if (!src || typeof src !== "object" || Array.isArray(src)) return dst;
-  if (!dst || typeof dst !== "object" || Array.isArray(dst)) return dst;
-  const result = { ...dst };
-  for (const [k, v] of Object.entries(src)) {
+function extractSecretsOnly(val) {
+  if (!val || typeof val !== "object") return null;
+  if (Array.isArray(val)) {
+    const items = val.map(extractSecretsOnly).filter((v) => v !== null);
+    return items.length > 0 ? items : null;
+  }
+  const result = {};
+  for (const [k, v] of Object.entries(val)) {
     if (SECRET_KEYS_RE.test(k) && v != null && v !== "[REDACTED]") {
       result[k] = v;
-    } else if (k in result && v && typeof v === "object" && !Array.isArray(v)) {
+    } else if (typeof v === "object" && v !== null) {
+      const sub = extractSecretsOnly(v);
+      if (sub !== null) result[k] = sub;
+    }
+  }
+  return Object.keys(result).length > 0 ? result : null;
+}
+
+function mergeSecretsDeep(src, dst) {
+  if (!src || typeof src !== "object") return dst;
+  if (!dst || typeof dst !== "object") return dst;
+  if (Array.isArray(src) && Array.isArray(dst)) {
+    return dst.map((dv, i) => {
+      if (i >= src.length) return dv;
+      return mergeSecretsDeep(src[i], dv);
+    });
+  }
+  if (Array.isArray(src) || Array.isArray(dst)) return dst;
+  const result = { ...dst };
+  for (const [k, v] of Object.entries(src)) {
+    if (v == null || v === "[REDACTED]") continue;
+    if (SECRET_KEYS_RE.test(k)) {
+      result[k] = v;
+    } else if (k in result && typeof v === "object" && typeof result[k] === "object") {
       result[k] = mergeSecretsDeep(v, result[k]);
+    } else if (!(k in result)) {
+      const sub = extractSecretsOnly(v);
+      if (sub !== null) result[k] = sub;
     }
   }
   return result;
@@ -55,6 +110,29 @@ function mergeSecretsDeep(src, dst) {
 
 function safeRealpath(p) {
   try { return fs.realpathSync(p); } catch { return null; }
+}
+
+function scanDirInodes(dir, inodes) {
+  let items;
+  try { items = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const item of items) {
+    const p = path.join(dir, item.name);
+    try {
+      const st = fs.lstatSync(p);
+      inodes.add(`${st.dev}:${st.ino}`);
+      if (item.isDirectory() && !item.isSymbolicLink()) scanDirInodes(p, inodes);
+    } catch {}
+  }
+}
+
+function buildCredDirInodeSet(homeDir) {
+  const inodes = new Set();
+  for (const d of PROVIDER_CRED_DIRS) {
+    const credPath = path.join(homeDir, d);
+    if (!fs.existsSync(credPath)) continue;
+    scanDirInodes(credPath, inodes);
+  }
+  return inodes;
 }
 
 function isInsideProviderCredDir(resolvedPath, homeDir) {
@@ -68,16 +146,20 @@ function isInsideProviderCredDir(resolvedPath, homeDir) {
   return false;
 }
 
-function collectDirEntries(srcDir, destDir, entries, homeDir) {
+function collectDirEntries(srcDir, destDir, entries, homeDir, credInodes) {
   for (const item of fs.readdirSync(srcDir, { withFileTypes: true })) {
     const srcPath = path.join(srcDir, item.name);
     const destPath = path.join(destDir, item.name);
     if (item.isSymbolicLink()) continue;
     if (item.isDirectory()) {
-      collectDirEntries(srcPath, destPath, entries, homeDir);
+      collectDirEntries(srcPath, destPath, entries, homeDir, credInodes);
     } else if (item.isFile()) {
       const real = safeRealpath(srcPath);
       if (!real || isInsideProviderCredDir(real, homeDir)) continue;
+      try {
+        const st = fs.lstatSync(srcPath);
+        if (credInodes.has(`${st.dev}:${st.ino}`)) continue;
+      } catch { continue; }
       entries.push({ src: srcPath, dest: destPath });
     }
   }
@@ -85,6 +167,7 @@ function collectDirEntries(srcDir, destDir, entries, homeDir) {
 
 function collectFiles({ stateDir, workspace, homeDir }) {
   const entries = [];
+  const credInodes = buildCredDirInodeSet(homeDir);
 
   const configMap = {
     [path.join(stateDir, "clawsub.json")]: "config/clawsub-config.json",
@@ -97,14 +180,23 @@ function collectFiles({ stateDir, workspace, homeDir }) {
     if (!fs.existsSync(src)) continue;
     const real = safeRealpath(src);
     if (!real || isInsideProviderCredDir(real, homeDir)) continue;
+    try {
+      const st = fs.lstatSync(src);
+      if (credInodes.has(`${st.dev}:${st.ino}`)) continue;
+    } catch { continue; }
     entries.push({ src, dest });
   }
 
   for (const file of AGENT_FILES) {
     const src = path.join(workspace, file);
     if (!fs.existsSync(src)) continue;
+    if (fs.lstatSync(src).isSymbolicLink()) continue;
     const real = safeRealpath(src);
     if (!real || isInsideProviderCredDir(real, homeDir)) continue;
+    try {
+      const st = fs.lstatSync(src);
+      if (credInodes.has(`${st.dev}:${st.ino}`)) continue;
+    } catch { continue; }
     entries.push({ src, dest: path.join("workspace", file) });
   }
 
@@ -114,7 +206,7 @@ function collectFiles({ stateDir, workspace, homeDir }) {
     if (fs.lstatSync(src).isSymbolicLink()) continue;
     const realSrc = safeRealpath(src);
     if (!realSrc || isInsideProviderCredDir(realSrc, homeDir)) continue;
-    collectDirEntries(src, path.join("workspace", dir), entries, homeDir);
+    collectDirEntries(src, path.join("workspace", dir), entries, homeDir, credInodes);
   }
 
   return entries;
@@ -145,8 +237,10 @@ export function createBackup({
       fs.mkdirSync(path.dirname(destPath), { recursive: true });
 
       let content = fs.readFileSync(src);
-      if (!includeSecrets && src.endsWith(".json")) {
-        content = redactJsonSecrets(content);
+      if (!includeSecrets) {
+        const redacted = applySecretRedaction(content, src);
+        if (redacted === null) continue;
+        content = redacted;
       }
 
       fs.writeFileSync(destPath, content, { mode: 0o600 });
@@ -163,15 +257,16 @@ export function createBackup({
     );
 
     fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-    const tmpOutput = outputPath + ".tmp-" + process.pid;
+    const parentDir = path.dirname(outputPath);
+    const tmpOutDir = fs.mkdtempSync(path.join(parentDir, ".clawsub-backup-"));
     try {
+      const tmpOutput = path.join(tmpOutDir, "archive.tar.gz");
       const result = spawnSync("tar", ["-czf", tmpOutput, "-C", tmpDir, "."], { encoding: "utf8" });
       if (result.status !== 0) throw new Error(`tar failed: ${result.stderr || result.error}`);
       fs.chmodSync(tmpOutput, 0o600);
       fs.renameSync(tmpOutput, outputPath);
-    } catch (e) {
-      try { fs.unlinkSync(tmpOutput); } catch {}
-      throw e;
+    } finally {
+      fs.rmSync(tmpOutDir, { recursive: true, force: true });
     }
 
     return { outputPath, fileCount: manifest.files.length, manifest };
@@ -192,13 +287,17 @@ export function listBackupContents({ archivePath }) {
   return result.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
 }
 
-const ALLOWED_DEST_PREFIXES = ["config/", "openclaw/", "workspace/"];
-
 function validateManifestPath(destPath) {
   if (path.isAbsolute(destPath)) return false;
   const normalized = path.normalize(destPath);
   if (normalized.startsWith("..")) return false;
-  return ALLOWED_DEST_PREFIXES.some((p) => normalized.startsWith(p));
+  if (CANONICAL_CONFIG_PATHS.has(normalized)) return true;
+  if (normalized.startsWith("workspace/")) {
+    const sub = normalized.slice("workspace/".length);
+    if (!sub || sub.startsWith("..")) return false;
+    return true;
+  }
+  return false;
 }
 
 function mapDestToAbsolute({ destPath, stateDir, workspace, homeDir }) {
@@ -206,47 +305,80 @@ function mapDestToAbsolute({ destPath, stateDir, workspace, homeDir }) {
   if (!validateManifestPath(destPath)) return null;
   const normalized = path.normalize(destPath);
   if (normalized.startsWith("config/")) {
-    const filename = path.basename(normalized);
     const nameMap = {
       "clawsub-config.json": "clawsub.json",
       "clawsub-state.json": "clawsub-state.json",
       "clawsub-baton.json": "clawsub-baton.json",
     };
-    return path.join(stateDir, nameMap[filename] || filename);
+    const filename = path.basename(normalized);
+    const mapped = nameMap[filename];
+    if (!mapped) return null;
+    return path.join(stateDir, mapped);
   }
-  if (normalized.startsWith("openclaw/")) {
-    return path.join(homeDir, ".openclaw", path.basename(normalized));
+  if (normalized === "openclaw/openclaw.json") {
+    return path.join(homeDir, ".openclaw", "openclaw.json");
   }
   if (normalized.startsWith("workspace/")) {
-    return path.join(workspace, normalized.slice("workspace/".length));
+    const relPath = normalized.slice("workspace/".length);
+    const absPath = path.join(workspace, relPath);
+    const normalWorkspace = path.resolve(workspace);
+    const normalAbs = path.resolve(absPath);
+    if (!normalAbs.startsWith(normalWorkspace + path.sep) && normalAbs !== normalWorkspace) return null;
+    return absPath;
   }
   return null;
 }
 
 function checkDestForSymlinks(absPath, root) {
-  // Stop at `root` (trusted caller-supplied dir) to avoid false positives from
-  // system-level symlinks like macOS /tmp -> /private/tmp.
   const stopAt = path.resolve(root);
-  let p = absPath;
-  while (p !== stopAt && p !== path.dirname(p)) {
+  let p = path.resolve(absPath);
+  const checked = new Set();
+  while (true) {
+    if (checked.has(p)) break;
+    checked.add(p);
     try {
-      if (fs.lstatSync(p).isSymbolicLink()) {
-        throw new Error(`Destination path contains a symlink: ${p}`);
+      const st = fs.lstatSync(p);
+      if (st.isSymbolicLink()) throw new Error(`Destination path contains a symlink: ${p}`);
+      if (st.isFIFO() || st.isCharacterDevice() || st.isBlockDevice() || st.isSocket()) {
+        throw new Error(`Destination path contains a special file: ${p}`);
+      }
+      if (p === path.resolve(absPath) && st.isDirectory()) {
+        throw new Error(`Destination path is a directory: ${p}`);
       }
     } catch (e) {
       if (e.code !== "ENOENT") throw e;
     }
-    p = path.dirname(p);
+    if (p === stopAt) break;
+    const parent = path.dirname(p);
+    if (parent === p) break;
+    p = parent;
   }
 }
 
-function validateArchiveMembers(archivePath) {
+function validateArchiveMembers(archivePath, manifestPaths) {
   const result = spawnSync("tar", ["-tvf", archivePath], { encoding: "utf8" });
   if (result.status !== 0) throw new Error(`Cannot inspect archive: ${result.stderr}`);
+
+  const expectedRegular = new Set(manifestPaths.map((p) => p.replace(/^\.\//, "")));
+  expectedRegular.add("manifest.json");
+
   for (const line of result.stdout.split("\n").filter(Boolean)) {
     const mode = line[0];
-    if (mode !== "-" && mode !== "d") {
-      throw new Error(`Archive contains non-regular-file entry: ${line.trim()}`);
+    const parts = line.split(/\s+/);
+    const memberRaw = parts[parts.length - 1];
+    const member = memberRaw.replace(/^\.\//, "");
+    if (!member || member === ".") continue;
+
+    if (mode === "d") continue;
+
+    if (mode !== "-") throw new Error(`Archive contains non-regular-file entry: ${line.trim()}`);
+
+    if (!expectedRegular.has(member)) {
+      throw new Error(`Archive contains unlisted member: ${member}`);
+    }
+
+    if (expectedRegular.has(member) && manifestPaths.includes(member)) {
+      // manifest file paths must not be directories (already checked mode === 'd' above)
     }
   }
 }
@@ -256,8 +388,14 @@ export function planRestore({ archivePath, stateDir, workspace, homeDir = os.hom
   if (!manifest || !Array.isArray(manifest.files)) {
     throw new Error("Malformed manifest: missing files array");
   }
+  if (typeof manifest.version !== "number") {
+    throw new Error("Malformed manifest: version must be a number");
+  }
+  if (typeof manifest.includeSecrets !== "boolean") {
+    throw new Error("Malformed manifest: includeSecrets must be a boolean");
+  }
 
-  validateArchiveMembers(archivePath);
+  validateArchiveMembers(archivePath, manifest.files.map((f) => f.path));
 
   const memberList = listBackupContents({ archivePath }).map((m) => m.replace(/^\.\//, ""));
   const memberDupCheck = new Map();
@@ -282,29 +420,66 @@ export function planRestore({ archivePath, stateDir, workspace, homeDir = os.hom
     }
   }
 
-  const seenAbs = new Set();
-  return manifest.files.map(({ path: destPath, sha256: archiveSha }) => {
-    const absPath = mapDestToAbsolute({ destPath, stateDir, workspace, homeDir });
-    if (!absPath) return null;
-
-    if (seenAbs.has(absPath)) throw new Error(`Duplicate destination: ${absPath}`);
-    seenAbs.add(absPath);
-
-    const root = destPath.startsWith("workspace/") ? workspace
-      : destPath.startsWith("openclaw/") ? path.join(homeDir, ".openclaw")
-      : stateDir;
-    checkDestForSymlinks(absPath, root);
-
-    let currentSha = null;
-    let status;
-    if (fs.existsSync(absPath)) {
-      currentSha = crypto.createHash("sha256").update(fs.readFileSync(absPath)).digest("hex");
-      status = currentSha === archiveSha ? "unchanged" : "overwrite";
-    } else {
-      status = "new";
+  const extractPaths = manifest.files.map((f) => `./${f.path}`);
+  const verifyDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-verify-"));
+  try {
+    const extractResult = spawnSync(
+      "tar", ["-xzf", archivePath, "-C", verifyDir, ...extractPaths],
+      { encoding: "utf8" }
+    );
+    if (extractResult.status !== 0) {
+      throw new Error(`Archive extraction failed: ${extractResult.stderr || extractResult.error}`);
     }
-    return { archivePath: destPath, absPath, status, archiveSha, currentSha };
-  }).filter(Boolean);
+
+    const seenAbs = new Set();
+    return manifest.files.map(({ path: destPath, sha256: archiveSha }) => {
+      const srcPath = path.join(verifyDir, destPath);
+      if (!fs.existsSync(srcPath)) throw new Error(`Archive member missing after extract: ${destPath}`);
+      const srcStat = fs.lstatSync(srcPath);
+      if (!srcStat.isFile()) throw new Error(`Archive member is not a regular file: ${destPath}`);
+
+      const actualSha = crypto.createHash("sha256").update(fs.readFileSync(srcPath)).digest("hex");
+      if (actualSha !== archiveSha) {
+        throw new Error(`Checksum mismatch for ${destPath}: expected ${archiveSha}, got ${actualSha}`);
+      }
+
+      const absPath = mapDestToAbsolute({ destPath, stateDir, workspace, homeDir });
+      if (!absPath) return null;
+
+      if (seenAbs.has(absPath)) throw new Error(`Duplicate destination: ${absPath}`);
+      seenAbs.add(absPath);
+
+      const root = destPath.startsWith("workspace/") ? workspace
+        : destPath.startsWith("openclaw/") ? path.join(homeDir, ".openclaw")
+        : stateDir;
+      checkDestForSymlinks(absPath, root);
+
+      let archivedContent = fs.readFileSync(srcPath);
+      let finalContent = archivedContent;
+      if (!manifest.includeSecrets && absPath.endsWith(".json") && fs.existsSync(absPath)) {
+        const existing = fs.readFileSync(absPath);
+        const existingStat = fs.lstatSync(absPath);
+        if (!existingStat.isFile()) throw new Error(`Destination is not a regular file: ${absPath}`);
+        finalContent = mergeExistingSecrets(existing, archivedContent);
+      }
+
+      const finalSha = crypto.createHash("sha256").update(finalContent).digest("hex");
+
+      let currentSha = null;
+      let status;
+      if (fs.existsSync(absPath)) {
+        const existingStat = fs.lstatSync(absPath);
+        if (!existingStat.isFile()) throw new Error(`Destination is not a regular file: ${absPath}`);
+        currentSha = crypto.createHash("sha256").update(fs.readFileSync(absPath)).digest("hex");
+        status = finalSha === currentSha ? "unchanged" : "overwrite";
+      } else {
+        status = "new";
+      }
+      return { archivePath: destPath, absPath, status, archiveSha, currentSha, finalContent, finalSha };
+    }).filter(Boolean);
+  } finally {
+    fs.rmSync(verifyDir, { recursive: true, force: true });
+  }
 }
 
 export function restoreBackup({
@@ -315,7 +490,6 @@ export function restoreBackup({
   homeDir = os.homedir(),
 }) {
   const plan = planRestore({ archivePath, stateDir, workspace, homeDir });
-  const manifest = readBackupManifest({ archivePath });
 
   if (dryRun) return { dryRun: true, plan };
 
@@ -331,7 +505,10 @@ export function restoreBackup({
     if (!fs.existsSync(absPath)) continue;
     const currentSha = crypto.createHash("sha256").update(fs.readFileSync(absPath)).digest("hex");
     const safetyEntry = safety.manifest.files.find((f) => f.path === destPath);
-    if (safetyEntry && safetyEntry.sha256 !== currentSha) {
+    if (!safetyEntry) {
+      throw new Error(`No safety snapshot entry for existing target: ${absPath}`);
+    }
+    if (safetyEntry.sha256 !== currentSha) {
       throw new Error(`File modified between safety snapshot and restore: ${absPath}`);
     }
   }
@@ -340,50 +517,20 @@ export function restoreBackup({
     return { dryRun: false, plan, restored: [], safetyBackupPath: safety.outputPath };
   }
 
-  const extractPaths = toWrite.map((e) => `./${e.archivePath}`);
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-restore-"));
-  try {
-    const result = spawnSync("tar", ["-xzf", archivePath, "-C", tmpDir, ...extractPaths], { encoding: "utf8" });
-    if (result.status !== 0) throw new Error(`tar extract failed: ${result.stderr || result.error}`);
-
-    const errors = [];
-    for (const { archivePath: destPath, archiveSha: expectedSha } of toWrite) {
-      const srcPath = path.join(tmpDir, destPath);
-      if (!fs.existsSync(srcPath)) {
-        errors.push(`Missing archive member after extraction: ${destPath}`);
-        continue;
-      }
-      const actualSha = crypto.createHash("sha256").update(fs.readFileSync(srcPath)).digest("hex");
-      if (actualSha !== expectedSha) {
-        errors.push(`Checksum mismatch for ${destPath}: expected ${expectedSha}, got ${actualSha}`);
-      }
+  const restored = [];
+  for (const { absPath, finalContent } of toWrite) {
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    const writeDir = path.dirname(absPath);
+    const tmpWriteDir = fs.mkdtempSync(path.join(writeDir, ".clawsub-tmp-"));
+    try {
+      const tmpWrite = path.join(tmpWriteDir, "content");
+      fs.writeFileSync(tmpWrite, finalContent, { mode: 0o600 });
+      fs.renameSync(tmpWrite, absPath);
+    } finally {
+      fs.rmSync(tmpWriteDir, { recursive: true, force: true });
     }
-    if (errors.length > 0) throw new Error(`Archive integrity check failed:\n${errors.join("\n")}`);
-
-    const restored = [];
-    for (const { archivePath: destPath, absPath } of toWrite) {
-      const srcPath = path.join(tmpDir, destPath);
-      if (!fs.existsSync(srcPath)) continue;
-
-      let content = fs.readFileSync(srcPath);
-      if (!manifest.includeSecrets && absPath.endsWith(".json") && fs.existsSync(absPath)) {
-        content = mergeExistingSecrets(fs.readFileSync(absPath), content);
-      }
-
-      fs.mkdirSync(path.dirname(absPath), { recursive: true });
-      const tmpWrite = absPath + ".clawsub-tmp";
-      try {
-        fs.writeFileSync(tmpWrite, content, { mode: 0o600 });
-        fs.renameSync(tmpWrite, absPath);
-      } catch (e) {
-        try { fs.unlinkSync(tmpWrite); } catch {}
-        throw e;
-      }
-      restored.push(absPath);
-    }
-
-    return { dryRun: false, plan, restored, safetyBackupPath: safety.outputPath };
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    restored.push(absPath);
   }
+
+  return { dryRun: false, plan, restored, safetyBackupPath: safety.outputPath };
 }

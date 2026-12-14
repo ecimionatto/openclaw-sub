@@ -299,7 +299,7 @@ test("planRestore classifies all three statuses: new, overwrite, unchanged", () 
   assert.ok(byStatus.overwrite.absPath.includes("AGENTS.md"), "overwrite entry should be AGENTS.md");
 });
 
-test("planRestore rejects duplicate archive members", () => {
+test("planRestore rejects duplicate tar archive members", () => {
   const tmp = tmpDir();
   const { stateDir, workspace, homeDir } = makeFixture(tmp);
   const outputPath = path.join(tmp, "backup.tar.gz");
@@ -309,23 +309,24 @@ test("planRestore rejects duplicate archive members", () => {
   const targetStateDir = path.join(targetTmp, ".openclaw");
   const targetWorkspace = path.join(targetTmp, "workspace");
 
-  const tamperedPath = path.join(tmp, "tampered.tar.gz");
-  const unpackDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-tamper-"));
+  const tamperedPath = path.join(tmp, "tampered-dup-member.tar.gz");
+  const unpackDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-tamper-dup-"));
   try {
     spawnSync("tar", ["-xzf", outputPath, "-C", unpackDir]);
-    const manifestPath = path.join(unpackDir, "manifest.json");
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    manifest.files.push({ ...manifest.files[0] });
-    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
-    spawnSync("tar", ["-czf", tamperedPath, "-C", unpackDir, "."]);
+    const tmpTar = path.join(tmp, "tmp.tar");
+    spawnSync("tar", ["-cf", tmpTar, "-C", unpackDir, "."]);
+    // append duplicate member using tar -r (append mode on uncompressed tar)
+    spawnSync("tar", ["-rf", tmpTar, "-C", unpackDir, "./config/clawsub-config.json"]);
+    const gzResult = spawnSync("gzip", ["-c", tmpTar], { encoding: "buffer" });
+    fs.writeFileSync(tamperedPath, gzResult.stdout);
   } finally {
     fs.rmSync(unpackDir, { recursive: true, force: true });
   }
 
   assert.throws(
     () => planRestore({ archivePath: tamperedPath, stateDir: targetStateDir, workspace: targetWorkspace, homeDir: targetTmp }),
-    /Duplicate manifest entry/,
-    "should reject duplicate manifest entries"
+    /Duplicate archive member/,
+    "should reject duplicate tar archive members"
   );
 });
 
@@ -565,4 +566,256 @@ test("CLI restore after wiping config recovers workspace and config files", () =
   assert.ok(fs.existsSync(path.join(freshStateDir, "clawsub.json")), "clawsub.json must be restored");
   assert.ok(fs.existsSync(path.join(freshWorkspace, "AGENTS.md")), "AGENTS.md must be restored");
   assert.ok(fs.existsSync(path.join(freshWorkspace, "memory", "note.md")), "memory/note.md must be restored");
+});
+
+test("CLI restore without --workspace recovers files using workspace from manifest", () => {
+  const tmp = tmpDir();
+  const { stateDir, workspace } = makeFixture(tmp);
+
+  const backupResult = spawnSync(
+    process.execPath,
+    [path.join(repoRoot, "bin", "clawsub.mjs"), "backup", "--workspace", workspace],
+    { encoding: "utf8", env: { ...process.env, CLAWSUB_HOME: stateDir, HOME: tmp } }
+  );
+  assert.strictEqual(backupResult.status, 0, `backup failed: ${backupResult.stderr}`);
+
+  const archives = fs.readdirSync(stateDir).filter((f) => f.startsWith("clawsub-backup-") && f.endsWith(".tar.gz"));
+  const archivePath = path.join(stateDir, archives[0]);
+
+  // wipe workspace and config so the CLI must read workspace from manifest
+  fs.rmSync(workspace, { recursive: true, force: true });
+  fs.unlinkSync(path.join(stateDir, "clawsub.json"));
+
+  const restoreResult = spawnSync(
+    process.execPath,
+    [path.join(repoRoot, "bin", "clawsub.mjs"), "restore", archivePath, "--yes"],
+    { encoding: "utf8", env: { ...process.env, CLAWSUB_HOME: stateDir, HOME: tmp } }
+  );
+  assert.strictEqual(restoreResult.status, 0, `restore without --workspace failed:\nstdout: ${restoreResult.stdout}\nstderr: ${restoreResult.stderr}`);
+
+  assert.ok(fs.existsSync(path.join(stateDir, "clawsub.json")), "clawsub.json must be restored");
+  assert.ok(fs.existsSync(path.join(workspace, "AGENTS.md")), "AGENTS.md must be restored from manifest workspace");
+  assert.ok(fs.existsSync(path.join(workspace, "memory", "note.md")), "memory/note.md must be restored from manifest workspace");
+  const agentsContent = fs.readFileSync(path.join(workspace, "AGENTS.md"), "utf8");
+  assert.ok(agentsContent.includes("Agents"), "AGENTS.md content must match original");
+});
+
+test("createBackup redacts .env secrets in workspace subdirectories", () => {
+  const tmp = tmpDir();
+  const { stateDir, workspace, homeDir } = makeFixture(tmp);
+
+  const skillsDir = path.join(workspace, "skills", "example");
+  fs.mkdirSync(skillsDir, { recursive: true });
+  fs.writeFileSync(path.join(skillsDir, ".env"), "NODE_ENV=test\nAPI_KEY=super-secret-token\nFOO=bar\n");
+
+  const outputPath = path.join(tmp, "backup-env.tar.gz");
+  createBackup({ stateDir, workspace, outputPath, homeDir, includeSecrets: false });
+
+  const contents = listBackupContents({ archivePath: outputPath });
+  const hasEnv = contents.some((c) => c.includes("skills/example/.env"));
+  if (hasEnv) {
+    const extract = spawnSync("tar", ["-xOf", outputPath, "./workspace/skills/example/.env"], { encoding: "utf8" });
+    assert.ok(!extract.stdout.includes("super-secret-token"), ".env API_KEY value must be redacted");
+    assert.ok(extract.stdout.includes("[REDACTED]"), ".env API_KEY must show [REDACTED]");
+    assert.ok(extract.stdout.includes("NODE_ENV=test"), "non-secret .env vars must be preserved");
+  }
+});
+
+test("createBackup excludes hard links into provider cred dirs even with --include-secrets", () => {
+  const tmp = tmpDir();
+  const { stateDir, workspace, homeDir } = makeFixture(tmp);
+
+  const credPath = path.join(homeDir, ".claude");
+  fs.mkdirSync(credPath, { recursive: true });
+  const secretFile = path.join(credPath, "token-file");
+  fs.writeFileSync(secretFile, "super-secret-credential\n");
+
+  // create hard link at a supported AGENT_FILES path pointing to same inode
+  fs.unlinkSync(path.join(workspace, "AGENTS.md"));
+  fs.linkSync(secretFile, path.join(workspace, "AGENTS.md"));
+
+  const outputPath = path.join(tmp, "backup-hardlink.tar.gz");
+  createBackup({ stateDir, workspace, outputPath, homeDir, includeSecrets: true });
+
+  const archiveStr = spawnSync("tar", ["-xOf", outputPath, "./workspace/AGENTS.md"], { encoding: "utf8" });
+  assert.ok(archiveStr.status !== 0 || !archiveStr.stdout.includes("super-secret-credential"),
+    "hard-linked cred file must not appear in backup");
+});
+
+test("createBackup 0600 on archive under permissive umask", () => {
+  const tmp = tmpDir();
+  const { stateDir, workspace, homeDir } = makeFixture(tmp);
+  const outputPath = path.join(tmp, "backup-umask.tar.gz");
+
+  const prevUmask = process.umask(0o000);
+  try {
+    createBackup({ stateDir, workspace, outputPath, homeDir });
+  } finally {
+    process.umask(prevUmask);
+  }
+
+  const stat = fs.statSync(outputPath);
+  assert.strictEqual(stat.mode & 0o777, 0o600, "archive must be 0600 even under permissive umask");
+});
+
+test("planRestore rejects manifest with non-number version", () => {
+  const tmp = tmpDir();
+  const { stateDir, workspace, homeDir } = makeFixture(tmp);
+  const outputPath = path.join(tmp, "backup.tar.gz");
+  createBackup({ stateDir, workspace, outputPath, homeDir });
+
+  const targetTmp = tmpDir();
+  const tamperedPath = path.join(tmp, "tampered-ver.tar.gz");
+  const unpackDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-tamper-ver-"));
+  try {
+    spawnSync("tar", ["-xzf", outputPath, "-C", unpackDir]);
+    const manifestPath = path.join(unpackDir, "manifest.json");
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    manifest.version = "1";
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+    spawnSync("tar", ["-czf", tamperedPath, "-C", unpackDir, "."]);
+  } finally {
+    fs.rmSync(unpackDir, { recursive: true, force: true });
+  }
+
+  assert.throws(
+    () => planRestore({ archivePath: tamperedPath, stateDir: path.join(targetTmp, ".openclaw"), workspace: path.join(targetTmp, "workspace"), homeDir: targetTmp }),
+    /version must be a number/,
+    "should reject non-number version"
+  );
+});
+
+test("planRestore rejects manifest with non-boolean includeSecrets", () => {
+  const tmp = tmpDir();
+  const { stateDir, workspace, homeDir } = makeFixture(tmp);
+  const outputPath = path.join(tmp, "backup.tar.gz");
+  createBackup({ stateDir, workspace, outputPath, homeDir });
+
+  const targetTmp = tmpDir();
+  const tamperedPath = path.join(tmp, "tampered-inc.tar.gz");
+  const unpackDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-tamper-inc-"));
+  try {
+    spawnSync("tar", ["-xzf", outputPath, "-C", unpackDir]);
+    const manifestPath = path.join(unpackDir, "manifest.json");
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    manifest.includeSecrets = "false";
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+    spawnSync("tar", ["-czf", tamperedPath, "-C", unpackDir, "."]);
+  } finally {
+    fs.rmSync(unpackDir, { recursive: true, force: true });
+  }
+
+  assert.throws(
+    () => planRestore({ archivePath: tamperedPath, stateDir: path.join(targetTmp, ".openclaw"), workspace: path.join(targetTmp, "workspace"), homeDir: targetTmp }),
+    /includeSecrets must be a boolean/,
+    "should reject non-boolean includeSecrets"
+  );
+});
+
+test("planRestore rejects corrupt archive payload (hash mismatch)", () => {
+  const tmp = tmpDir();
+  const { stateDir, workspace, homeDir } = makeFixture(tmp);
+  const outputPath = path.join(tmp, "backup.tar.gz");
+  createBackup({ stateDir, workspace, outputPath, homeDir });
+
+  const targetTmp = tmpDir();
+  const tamperedPath = path.join(tmp, "tampered-corrupt.tar.gz");
+  const unpackDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-tamper-corrupt-"));
+  try {
+    spawnSync("tar", ["-xzf", outputPath, "-C", unpackDir]);
+    // corrupt a file's bytes without updating manifest hash
+    const cfgPath = path.join(unpackDir, "config", "clawsub-config.json");
+    fs.writeFileSync(cfgPath, '{"corrupted":true}\n');
+    spawnSync("tar", ["-czf", tamperedPath, "-C", unpackDir, "."]);
+  } finally {
+    fs.rmSync(unpackDir, { recursive: true, force: true });
+  }
+
+  assert.throws(
+    () => planRestore({ archivePath: tamperedPath, stateDir: path.join(targetTmp, ".openclaw"), workspace: path.join(targetTmp, "workspace"), homeDir: targetTmp }),
+    /Checksum mismatch/,
+    "should reject archive with corrupt payload"
+  );
+});
+
+test("planRestore validates payload hashes even in dry-run path", () => {
+  const tmp = tmpDir();
+  const { stateDir, workspace, homeDir } = makeFixture(tmp);
+  const outputPath = path.join(tmp, "backup.tar.gz");
+  createBackup({ stateDir, workspace, outputPath, homeDir });
+
+  const targetTmp = tmpDir();
+  const tamperedPath = path.join(tmp, "tampered-dryrun.tar.gz");
+  const unpackDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-tamper-dryrun-"));
+  try {
+    spawnSync("tar", ["-xzf", outputPath, "-C", unpackDir]);
+    const cfgPath = path.join(unpackDir, "config", "clawsub-config.json");
+    fs.writeFileSync(cfgPath, '{"corrupted":true}\n');
+    spawnSync("tar", ["-czf", tamperedPath, "-C", unpackDir, "."]);
+  } finally {
+    fs.rmSync(unpackDir, { recursive: true, force: true });
+  }
+
+  // dry-run must also reject corrupt archive (planRestore is called by restoreBackup)
+  assert.throws(
+    () => restoreBackup({ archivePath: tamperedPath, stateDir: path.join(targetTmp, ".openclaw"), workspace: path.join(targetTmp, "workspace"), dryRun: true, homeDir: targetTmp }),
+    /Checksum mismatch/,
+    "dry-run must reject corrupt archive payload"
+  );
+});
+
+test("restoreBackup preserves existing secrets inside arrays", () => {
+  const tmp = tmpDir();
+  const { stateDir, workspace, homeDir } = makeFixture(tmp);
+
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"], providers: [{ name: "claude", token: "arr-secret" }] }, null, 2)
+  );
+  const outputPath = path.join(tmp, "backup-arr.tar.gz");
+  createBackup({ stateDir, workspace, outputPath, homeDir, includeSecrets: false });
+
+  const targetTmp = tmpDir();
+  const targetStateDir = path.join(targetTmp, ".openclaw");
+  const targetWorkspace = path.join(targetTmp, "workspace");
+  fs.mkdirSync(targetStateDir, { recursive: true });
+  fs.mkdirSync(targetWorkspace, { recursive: true });
+  fs.writeFileSync(
+    path.join(targetStateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"], providers: [{ name: "claude", token: "real-arr-secret" }] }, null, 2)
+  );
+
+  restoreBackup({ archivePath: outputPath, stateDir: targetStateDir, workspace: targetWorkspace, homeDir: targetTmp });
+
+  const restored = JSON.parse(fs.readFileSync(path.join(targetStateDir, "clawsub.json"), "utf8"));
+  assert.ok(Array.isArray(restored.providers), "providers must be an array");
+  assert.strictEqual(restored.providers[0].token, "real-arr-secret", "token inside array must be preserved");
+});
+
+test("restoreBackup preserves existing secrets under parent absent from backup", () => {
+  const tmp = tmpDir();
+  const { stateDir, workspace, homeDir } = makeFixture(tmp);
+
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"] }, null, 2)
+  );
+  const outputPath = path.join(tmp, "backup-absent.tar.gz");
+  createBackup({ stateDir, workspace, outputPath, homeDir, includeSecrets: false });
+
+  const targetTmp = tmpDir();
+  const targetStateDir = path.join(targetTmp, ".openclaw");
+  const targetWorkspace = path.join(targetTmp, "workspace");
+  fs.mkdirSync(targetStateDir, { recursive: true });
+  fs.mkdirSync(targetWorkspace, { recursive: true });
+  fs.writeFileSync(
+    path.join(targetStateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"], extra: { token: "extra-secret" } }, null, 2)
+  );
+
+  restoreBackup({ archivePath: outputPath, stateDir: targetStateDir, workspace: targetWorkspace, homeDir: targetTmp });
+
+  const restored = JSON.parse(fs.readFileSync(path.join(targetStateDir, "clawsub.json"), "utf8"));
+  assert.ok(restored.extra, "parent key absent from backup must be preserved if it contains secrets");
+  assert.strictEqual(restored.extra.token, "extra-secret", "secret under absent parent must be preserved");
 });

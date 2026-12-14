@@ -11,6 +11,7 @@ import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import {
   formatShortStatus,
+  getConfigPath,
   getDefaultStateDir,
   getProviderCooldown,
   loadConfig,
@@ -642,7 +643,9 @@ function cmdRestore(archivePath, flags) {
     process.exit(1);
   }
   const stateDir = getDefaultStateDir();
-  const config = (() => { try { return loadConfig(stateDir); } catch { return {}; } })();
+  const config = fs.existsSync(getConfigPath(stateDir))
+    ? (() => { try { return loadConfig(stateDir); } catch { return {}; } })()
+    : {};
   let workspace = flags.workspace || config.workspace;
   if (!workspace) {
     try {
