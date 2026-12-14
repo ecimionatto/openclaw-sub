@@ -457,7 +457,7 @@ test("patchSessionCatalogNative: stateful gateway — applies patch, stale hash 
       plugins: {
         entries: {
           anthropic: { config: { sessionCatalog: { enabled: true }, apiKey: "sk-test" } },
-          codex: { config: { sessionCatalog: { enabled: true } } },
+          codex: { config: { sessionCatalog: {} } },
           gemini: { config: { model: "gemini-pro" } },
           unrelated: { config: { keepMe: "yes" } },
         },
@@ -492,7 +492,7 @@ test("patchSessionCatalogNative: stateful gateway — applies patch, stale hash 
   assert.equal(state.resolved.plugins.entries.anthropic.config.sessionCatalog.enabled, false, "anthropic patched");
   assert.equal(state.resolved.plugins.entries.anthropic.config.apiKey, "sk-test", "anthropic sibling apiKey preserved");
   assert.equal(state.resolved.plugins.entries.unrelated.config.keepMe, "yes", "unrelated provider untouched");
-  assert.ok(!("enabled" in (state.resolved.plugins.entries.gemini.config.sessionCatalog ?? {})), "gemini enabled key absent");
+  assert.ok(!("enabled" in (state.resolved.plugins.entries.codex.config.sessionCatalog ?? {})), "codex sessionCatalog.enabled absent");
 
   const staleState = {
     hash: "v1",
@@ -509,11 +509,19 @@ test("patchSessionCatalogNative: stateful gateway — applies patch, stale hash 
   const staleSpawn = (bin, args) => {
     if (args[2] === "config.get") {
       staleGetCount++;
-      return { status: 0, stdout: JSON.stringify({ hash: staleState.hash, resolved: staleState.resolved }), stderr: "", error: null };
+      const returnedHash = staleState.hash;
+      staleState.hash = "v2";
+      return { status: 0, stdout: JSON.stringify({ hash: returnedHash, resolved: staleState.resolved }), stderr: "", error: null };
     }
-    const params = JSON.parse(args[args.indexOf("--params") + 1]);
+    assert.ok(args.includes("--params"), "patch must pass --params");
+    const paramIdx = args.indexOf("--params");
+    const params = JSON.parse(args[paramIdx + 1]);
+    assert.equal(typeof params.raw, "string", "raw must be a JSON string");
     assert.equal(params.baseHash, "v1", "stale attempt uses fetched hash");
-    return { status: 1, stdout: "", stderr: "stale revision: expected v2 got v1", error: null };
+    if (params.baseHash !== staleState.hash) {
+      return { status: 1, stdout: "", stderr: "config changed since last load; re-run config.get and retry", error: null };
+    }
+    return { status: 0, stdout: JSON.stringify({ success: true }), stderr: "", error: null };
   };
   const staleResult = patchSessionCatalogNative({ _spawnSync: staleSpawn });
   assert.equal(staleResult.result, "conflict", "stale hash returns conflict");

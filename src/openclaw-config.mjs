@@ -404,12 +404,12 @@ export function patchSessionCatalogNative(opts = {}) {
   if (patchResult.error?.code === "ETIMEDOUT") return { result: "timeout" };
 
   if (patchResult.status !== 0 || patchResult.error) {
-    if (/stale.revision/i.test(patchResult.stderr || "")) return { result: "conflict" };
+    if (/config changed since last load/i.test(patchResult.stderr || "")) return { result: "conflict" };
     let patchParsed;
     try { patchParsed = JSON.parse(patchResult.stdout); } catch {}
     if (
       patchParsed?.error?.code === "INVALID_REQUEST" &&
-      /stale/i.test(patchParsed.error.message || "")
+      /(config changed since last load|stale revision)/i.test(patchParsed.error.message || "")
     ) return { result: "conflict" };
     return { result: "unsupported" };
   }
