@@ -24,6 +24,15 @@ const HARD_GATE_STDERR_ON_SUCCESS = [
   /invalid[_\s-]?api[_\s-]?key/i,
 ];
 
+// Exact recognized provider error codes — matched case-insensitively in structured failure records only
+const KNOWN_PROVIDER_FAILURE_CODES = new Set([
+  "model_not_found",
+  "auth_expired",
+  "authentication_required",
+  "invalid_api_key",
+  "unauthorized",
+]);
+
 // Baselines for cost-normalized scoring
 const ZERO_COST_BASELINE_USD = 0.05;   // local ≈ $0.05/run paid equivalent (ensures 1/5 local never beats 5/5 paid at ≤$0.051)
 const UNKNOWN_COST_BASELINE_USD = 1e9; // unknown pricing → quality-only tier, always ranks below any known-cost model
@@ -77,7 +86,9 @@ export function validateModels(models) {
     const rawPrefix = m.id.split("/")[0]; // exact case — no toLowerCase
     const suffixParts = m.id.split("/").slice(1);
     if (/\s/.test(m.id)) throw new Error(`model ${m.id}: id must not contain whitespace`);
+    if (m.id.includes("\0")) throw new Error(`model ${m.id}: id must not contain NUL bytes`);
     if (suffixParts.length === 0 || suffixParts.some((s) => s === "" || s.trim() === "")) throw new Error(`model ${m.id}: model suffix after '/' cannot be empty or contain empty segments`);
+    if (suffixParts.some((s) => !/^[a-zA-Z0-9._-]+$/.test(s))) throw new Error(`model ${m.id}: model suffix segments must contain only alphanumeric, dot, hyphen, or underscore characters`);
     if (!VALID_RAW_PREFIXES.has(rawPrefix)) throw new Error(`model ${m.id}: unrecognized provider prefix "${rawPrefix}" — use one of: ${[...VALID_RAW_PREFIXES].join(", ")}`);
     if (!m.provider || typeof m.provider !== "string") throw new Error(`model ${m.id}: missing provider`);
     const normalizedProv = normalizeProvider(m.provider);
@@ -131,35 +142,51 @@ export function isHardGated(text) {
   return HARD_GATE_PATTERNS.some((re) => re.test(String(text || "")));
 }
 
-// Detect structured provider failure records emitted on stdout (e.g. {"error":"model_not_found"})
-function isStructuredProviderFailure(text) {
+// Extract exact error code from a recognized provider failure record (e.g. {"error":"auth_expired"}).
+// Returns the matched code string from KNOWN_PROVIDER_FAILURE_CODES, or null if not a recognized record.
+// Checks parsed.error (string or object with .code) then parsed.failure (string).
+// Does NOT match substrings — only exact known codes so benign messages like "recovered from auth_expired" are not gated.
+function extractStructuredFailureCode(text) {
   const t = String(text || "").trim();
-  if (!t.startsWith("{")) return false;
+  if (!t.startsWith("{")) return null;
   try {
     const parsed = JSON.parse(t);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-    // Check "error" field: string or nested object with code/message
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     if (Object.hasOwn(parsed, "error")) {
       const e = parsed.error;
-      if (typeof e === "string" && HARD_GATE_PATTERNS.some((re) => re.test(e))) return true;
+      if (typeof e === "string") {
+        const norm = e.toLowerCase().replace(/[-\s]/g, "_");
+        if (KNOWN_PROVIDER_FAILURE_CODES.has(norm)) return norm;
+      }
       if (e && typeof e === "object" && !Array.isArray(e)) {
-        const code = typeof e.code === "string" ? e.code : "";
-        const msg = typeof e.message === "string" ? e.message : "";
-        if (HARD_GATE_PATTERNS.some((re) => re.test(code) || re.test(msg))) return true;
+        const code = typeof e.code === "string" ? e.code.toLowerCase().replace(/[-\s]/g, "_") : "";
+        if (code && KNOWN_PROVIDER_FAILURE_CODES.has(code)) return code;
       }
     }
-    const failure = parsed.failure;
-    if (typeof failure === "string" && HARD_GATE_PATTERNS.some((re) => re.test(failure))) return true;
-    // Top-level `code` field alone is not a provider failure indicator — it could be a valid answer
-    return false;
+    if (Object.hasOwn(parsed, "failure")) {
+      const f = parsed.failure;
+      if (typeof f === "string") {
+        const norm = f.toLowerCase().replace(/[-\s]/g, "_");
+        if (KNOWN_PROVIDER_FAILURE_CODES.has(norm)) return norm;
+      }
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-// Classify provider failure without exposing raw credentials or response content
+// Detect structured provider failure records emitted on stdout/stderr
+function isStructuredProviderFailure(text) {
+  return extractStructuredFailureCode(text) !== null;
+}
+
+// Classify provider failure without exposing raw credentials or response content.
+// Derives reason from matched error record first to avoid multi-field ambiguity.
 function classifyFailure(text) {
   const t = String(text || "");
+  const structuredCode = extractStructuredFailureCode(t);
+  if (structuredCode) return structuredCode;
   if (/model[_\s-]?not[_\s-]?found/i.test(t)) return "model_not_found";
   if (/auth[_\s-]?expired|authentication[_\s-]?required|invalid[_\s-]?api[_\s-]?key|unauthorized/i.test(t)) return "auth_failed";
   if (/timed?\s*out/i.test(t)) return "timeout";
@@ -195,7 +222,8 @@ export function computeScore(rubricPassRate, estimatedCostUsd, latencyMs) {
 
 export function scoreModels(models, cases, { runner } = {}) {
   if (!runner) throw new Error("runner is required");
-  return models.map((model) => {
+  return models.map((rawModel) => {
+    const model = { ...rawModel, provider: normalizeProvider(rawModel.provider) };
     let passedCases = 0;
     let totalCases = 0;
     let totalLatencyMs = 0;

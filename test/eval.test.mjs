@@ -1525,3 +1525,98 @@ test("scoreModels: {\"code\":\"unauthorized\"} as valid stdout answer not hard-g
   assert.equal(scored[0].available, true, 'valid JSON answer {"code":"unauthorized"} must not be hard-gated as a provider failure');
   assert.equal(scored[0].rubricPassRate, 1, "answer must pass rubric");
 });
+
+test("validateModels: NUL byte in model id rejected", () => {
+  assert.throws(
+    () => validateModels([{ id: "claude/son\u0000net", provider: "claude" }]),
+    /NUL/,
+    "NUL byte in model id must be rejected"
+  );
+});
+
+test("validateModels: invalid chars in suffix rejected", () => {
+  assert.throws(
+    () => validateModels([{ id: "claude/son net", provider: "claude" }]),
+    /whitespace/,
+    "whitespace in model id must be rejected"
+  );
+  assert.throws(
+    () => validateModels([{ id: "claude/son!net", provider: "claude" }]),
+    /alphanumeric/,
+    "special chars in suffix must be rejected"
+  );
+});
+
+test("scoreModels: provider stdout {'error':'recovered from auth_expired'} does not hard-gate if rubric passes", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "explain auth flow", rubric: ["recovered", "auth_expired"], assertion: "contains" }];
+  const runner = () => ({
+    output: '{"message":"recovered from auth_expired","status":"ok"}',
+    error: "",
+    exitCode: 0,
+    timedOut: false,
+    latencyMs: 100,
+  });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, true, "output with error substring but not exact error code must not hard-gate");
+  assert.equal(scored[0].rubricPassRate, 1, "valid answer satisfying rubric must pass");
+});
+
+test("scoreModels: {'error':{'code':'auth_expired'},'note':'model_not_found'} reports auth_expired not model_not_found", () => {
+  const models = [{ id: "claude/sonnet", provider: "claude" }];
+  const cases = [{ id: "c1", prompt: "hello", rubric: ["hi"], assertion: "contains" }];
+  const runner = () => ({
+    output: '{"error":{"code":"auth_expired"},"note":"model_not_found"}',
+    error: "",
+    exitCode: 0,
+    timedOut: false,
+    latencyMs: 100,
+  });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].available, false, "structured provider failure must be detected");
+  assert.ok(scored[0].hardGateReason.includes("auth_expired"), `must report auth_expired, got: ${scored[0].hardGateReason}`);
+  assert.ok(!scored[0].hardGateReason.includes("model_not_found"), `must NOT derive reason from note field, got: ${scored[0].hardGateReason}`);
+});
+
+test("scoreModels: provider alias in input canonicalized before pricing and quota", () => {
+  const models = [
+    { id: "claude/sonnet", provider: "claude-typo" },
+    { id: "claude/haiku", provider: "claude" },
+  ];
+  const cases = [{ id: "c1", prompt: "hello", rubric: ["hi"], assertion: "contains" }];
+  const runner = (model) => ({ output: "hi", error: "", exitCode: 0, timedOut: false, latencyMs: 50 });
+  const scored = scoreModels(models, cases, { runner });
+  assert.equal(scored[0].provider, "claude", "claude-typo must be canonicalized to claude");
+  assert.equal(scored[1].provider, "claude", "claude must stay claude");
+  assert.ok(scored[0].available, "canonicalized model must be scored");
+  assert.ok(scored[0].estimatedCostUsd !== null, "canonicalized provider must find pricing");
+  const rec = recommendChain(scored);
+  const usedPools = new Set([rec.primary?.provider, ...rec.fallbacks.map((f) => f.provider)]);
+  assert.equal(usedPools.size, 1, "both claude models share one quota pool — only one should appear in chain");
+});
+
+test("CLI eval: two candidates on same provider each get their own model suffix", { skip: process.platform === "win32" }, (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-two-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true }));
+  const binDir = path.join(tmpDir, "bin");
+  fs.mkdirSync(binDir);
+  const invocFile = path.join(tmpDir, "invocations.txt");
+  fs.writeFileSync(invocFile, "");
+  fs.writeFileSync(
+    path.join(binDir, "claude"),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> '${invocFile}'\necho 'error'\n`,
+    { mode: 0o755 }
+  );
+  const casesFile = path.join(tmpDir, "cases.json");
+  fs.writeFileSync(casesFile, JSON.stringify([{ id: "t1", prompt: "classify", assertion: "exact", rubric: ["error"] }]));
+  const r = spawnSync("node", [BIN, "eval", "--models", "claude/sonnet,claude/haiku", "--cases", casesFile], {
+    encoding: "utf8", env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, HOME: tmpDir },
+  });
+  assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+  const invocations = fs.readFileSync(invocFile, "utf8").split("\n").filter(Boolean);
+  assert.equal(invocations.length, 2, `two invocations for two candidates, got: ${invocations.length}`);
+  const hasSonnet = invocations.some((line) => line.includes("sonnet"));
+  const hasHaiku = invocations.some((line) => line.includes("haiku"));
+  assert.ok(hasSonnet, `first candidate must pass 'sonnet' as model flag, invocations: ${JSON.stringify(invocations)}`);
+  assert.ok(hasHaiku, `second candidate must pass 'haiku' as model flag, invocations: ${JSON.stringify(invocations)}`);
+});
