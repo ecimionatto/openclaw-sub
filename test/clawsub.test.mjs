@@ -4831,3 +4831,62 @@ test("baton handoff: empty buffer with valid counter — eviction-only handoff s
   const turnMatches = [...injected.header.matchAll(/\[Turn #\d+/g)];
   assert.equal(turnMatches.length, 0, "no turns shown in body");
 });
+
+// CS-52: guard tests for incident-derived e2e scenario files
+{
+  const scenariosDir = new URL("e2e/scenarios", import.meta.url).pathname;
+  const stubsDir = new URL("e2e/stubs", import.meta.url).pathname;
+
+  test("CS-52: scenario 12 (quota->401->success) exists and is executable", () => {
+    const f = path.join(scenariosDir, "12-quota-to-401-to-success.sh");
+    assert.ok(fs.existsSync(f), `missing ${f}`);
+    assert.ok(fs.statSync(f).mode & 0o111, `${f} not executable`);
+  });
+
+  test("CS-52: scenario 13 (triple-failure-dec11) exists and is executable", () => {
+    const f = path.join(scenariosDir, "13-triple-failure-dec11.sh");
+    assert.ok(fs.existsSync(f), `missing ${f}`);
+    assert.ok(fs.statSync(f).mode & 0o111, `${f} not executable`);
+  });
+
+  test("CS-52: scenario 14 (hung-cli) exists and is executable", () => {
+    const f = path.join(scenariosDir, "14-hung-cli.sh");
+    assert.ok(fs.existsSync(f), `missing ${f}`);
+    assert.ok(fs.statSync(f).mode & 0o111, `${f} not executable`);
+  });
+
+  test("CS-52: scenario 15 (doctor-cred-dir) exists and is executable", () => {
+    const f = path.join(scenariosDir, "15-doctor-cred-dir.sh");
+    assert.ok(fs.existsSync(f), `missing ${f}`);
+    assert.ok(fs.statSync(f).mode & 0o111, `${f} not executable`);
+  });
+
+  test("CS-52: claude stub supports bearer_401, model_not_found, and hung modes", () => {
+    const stub = fs.readFileSync(path.join(stubsDir, "claude"), "utf8");
+    assert.ok(stub.includes("bearer_401"), "claude stub missing bearer_401 mode");
+    assert.ok(stub.includes("model_not_found"), "claude stub missing model_not_found mode");
+    assert.ok(stub.includes("hung"), "claude stub missing hung mode");
+  });
+
+  test("CS-52: codex stub supports bearer_401 and rate_limit modes", () => {
+    const stub = fs.readFileSync(path.join(stubsDir, "codex"), "utf8");
+    assert.ok(stub.includes("bearer_401"), "codex stub missing bearer_401 mode");
+    assert.ok(stub.includes("rate_limit"), "codex stub missing rate_limit mode");
+  });
+
+  test("CS-52: agy stub supports auth_expired mode", () => {
+    const stub = fs.readFileSync(path.join(stubsDir, "agy"), "utf8");
+    assert.ok(stub.includes("auth_expired"), "agy stub missing auth_expired mode");
+  });
+
+  test("CS-52: gate-v1.sh runs all numbered scenario files via glob", () => {
+    const gate = fs.readFileSync(new URL("../scripts/gate-v1.sh", import.meta.url).pathname, "utf8");
+    assert.ok(gate.includes("[0-9]*.sh"), "gate-v1.sh does not glob all numbered scenarios");
+  });
+
+  test("CS-52: RELEASE-CHECKLIST.md distinguishes stub tests from real OpenClaw runtime drill", () => {
+    const doc = fs.readFileSync(new URL("../docs/RELEASE-CHECKLIST.md", import.meta.url).pathname, "utf8");
+    assert.ok(doc.includes("real OpenClaw runtime drill"), "RELEASE-CHECKLIST.md missing runtime drill section");
+    assert.ok(doc.includes("not** prove") || doc.includes("not prove"), "RELEASE-CHECKLIST.md missing 'does not prove' disclaimer");
+  });
+}
