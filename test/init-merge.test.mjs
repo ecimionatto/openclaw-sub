@@ -505,21 +505,28 @@ test("patchSessionCatalogNative: stateful gateway — applies patch, stale hash 
       },
     },
   };
-  let staleGetCount = 0;
   const staleSpawn = (bin, args) => {
     if (args[2] === "config.get") {
-      staleGetCount++;
+      assert.deepStrictEqual(args, ["gateway", "call", "config.get", "--json"], "config.get full args");
       const returnedHash = staleState.hash;
       staleState.hash = "v2";
       return { status: 0, stdout: JSON.stringify({ hash: returnedHash, resolved: staleState.resolved }), stderr: "", error: null };
     }
-    assert.ok(args.includes("--params"), "patch must pass --params");
+    assert.deepStrictEqual(args.slice(0, 4), ["gateway", "call", "config.patch", "--json"], "patch base args");
     const paramIdx = args.indexOf("--params");
+    assert.ok(paramIdx !== -1, "patch must pass --params");
+    assert.equal(args.filter((a) => a === "--params").length, 1, "exactly one --params");
     const params = JSON.parse(args[paramIdx + 1]);
     assert.equal(typeof params.raw, "string", "raw must be a JSON string");
+    assert.equal(typeof params.baseHash, "string", "baseHash must be a string");
     assert.equal(params.baseHash, "v1", "stale attempt uses fetched hash");
     if (params.baseHash !== staleState.hash) {
       return { status: 1, stdout: "", stderr: "config changed since last load; re-run config.get and retry", error: null };
+    }
+    const rawObj = JSON.parse(params.raw);
+    staleState.hash = "v3";
+    for (const [id, val] of Object.entries(rawObj.plugins.entries)) {
+      staleState.resolved.plugins.entries[id] = deepMerge(staleState.resolved.plugins.entries[id], val);
     }
     return { status: 0, stdout: JSON.stringify({ success: true }), stderr: "", error: null };
   };
