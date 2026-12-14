@@ -1,6 +1,5 @@
 // API pricing per 1M tokens (input / output) — what the user would pay without clawsub.
 // All `claude` turns use Opus pricing (conservative upper-bound; actual model may be cheaper).
-// Unknown provider IDs fall back to GPT/Codex pricing (may overestimate for cheaper models).
 export const PROVIDER_PRICING = {
   claude:  { inputPerM: 15,   outputPerM: 75,  label: "Claude Opus API (est.)" },
   codex:   { inputPerM: 3,    outputPerM: 15,  label: "OpenAI GPT/Codex API" },
@@ -11,10 +10,12 @@ export const PROVIDER_PRICING = {
 
 const CHARS_PER_TOKEN = 4;
 
+const KNOWN_PROVIDERS = new Set(Object.keys(PROVIDER_PRICING));
+
 /**
  * @param {{ providers: Record<string, { turnCount: number, promptChars: number, responseChars: number }>, firstRecordedAt: string | null, lastRecordedAt: string | null }} savingsStats
  * @param {{ now?: Date }} [opts]
- * @returns {{ totalSavedUsd: number, byProvider: object[], dailyAvgUsd: number, monthlyProjectionUsd: number, daysTracked: number, turnsTracked: number }}
+ * @returns {{ totalSavedUsd: number, byProvider: object[], dailyAvgUsd: number, monthlyProjectionUsd: number, daysTracked: number, turnsTracked: number, provenance: object }}
  */
 export function computeSavings(savingsStats, { now = new Date() } = {}) {
   const { providers = {}, firstRecordedAt } = savingsStats || {};
@@ -24,14 +25,29 @@ export function computeSavings(savingsStats, { now = new Date() } = {}) {
   const byProvider = [];
 
   for (const [id, stats] of Object.entries(providers)) {
-    const pricing = PROVIDER_PRICING[id] || PROVIDER_PRICING.codex;
+    const pricingKnown = KNOWN_PROVIDERS.has(id);
+    turnsTracked += stats.turnCount || 0;
+
+    if (!pricingKnown) {
+      byProvider.push({
+        provider: id,
+        label: "unknown provider",
+        turnCount: stats.turnCount || 0,
+        inputTokens: Math.round((stats.promptChars || 0) / CHARS_PER_TOKEN),
+        outputTokens: Math.round((stats.responseChars || 0) / CHARS_PER_TOKEN),
+        savedUsd: null,
+        pricingKnown: false,
+      });
+      continue;
+    }
+
+    const pricing = PROVIDER_PRICING[id];
     const inputTokens = (stats.promptChars || 0) / CHARS_PER_TOKEN;
     const outputTokens = (stats.responseChars || 0) / CHARS_PER_TOKEN;
     const savedUsd =
       (inputTokens / 1_000_000) * pricing.inputPerM +
       (outputTokens / 1_000_000) * pricing.outputPerM;
     totalSavedUsd += savedUsd;
-    turnsTracked += stats.turnCount || 0;
     byProvider.push({
       provider: id,
       label: pricing.label,
@@ -39,6 +55,7 @@ export function computeSavings(savingsStats, { now = new Date() } = {}) {
       inputTokens: Math.round(inputTokens),
       outputTokens: Math.round(outputTokens),
       savedUsd: Math.round(savedUsd * 10000) / 10000,
+      pricingKnown: true,
     });
   }
 
@@ -58,5 +75,13 @@ export function computeSavings(savingsStats, { now = new Date() } = {}) {
     dailyAvgUsd: Math.round(dailyAvgUsd * 10000) / 10000,
     monthlyProjectionUsd: Math.round(monthlyProjectionUsd * 100) / 100,
     turnsTracked,
+    provenance: {
+      tokenHeuristic: "chars/4",
+      charsPerToken: CHARS_PER_TOKEN,
+      pricingRates: Object.fromEntries(
+        Object.entries(PROVIDER_PRICING).map(([k, v]) => [k, { inputPerM: v.inputPerM, outputPerM: v.outputPerM }])
+      ),
+      disclaimer: "estimated API-equivalent cost; subscription fees and cache/tool overhead excluded",
+    },
   };
 }

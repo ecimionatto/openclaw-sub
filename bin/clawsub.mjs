@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import {
+  compactBatonSession,
   getSessionBaton,
   loadBatonStore,
   saveBatonStore,
@@ -44,8 +45,8 @@ Usage:
   clawsub install-skill [--workspace <path>] [--global]
   clawsub version [--json]
   clawsub status [--short] [--json]
-  clawsub baton [--session <key>] [--clear] [--json]
-  clawsub doctor [--json]
+  clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
+  clawsub doctor [--json] [--probe]
   clawsub savings [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
   clawsub eval replay --task <id> [--tasks-dir <dir>] [--json] --dry-run
@@ -166,7 +167,7 @@ function cmdInit(flags) {
   const inspected = chainProviderIds.map((id) => inspectProvider(id));
   for (const p of inspected) {
     const binBadge = p.installed ? "✓" : "✗";
-    const authBadge = p.authenticated ? "logged in" : "needs login";
+    const authBadge = p.configured ? "configured" : "needs login";
     console.log(
       `  ${binBadge} ${p.id.padEnd(7)} (${p.name}) — ${
         p.installed ? `${p.version} · ${authBadge}` : `missing (install: ${p.installHint})`
@@ -174,7 +175,7 @@ function cmdInit(flags) {
     );
   }
 
-  const readyCount = inspected.filter((p) => p.installed && p.authenticated).length;
+  const readyCount = inspected.filter((p) => p.installed && p.configured).length;
   if (readyCount === 1 && !chainProviderIds.includes("agy") && !chainProviderIds.includes("ollama")) {
     console.log(
       "\n  💡 Tip: You have 1 paid subscription CLI configured. Add `agy` (Google Gemini/Antigravity free tier) or `ollama` via `--chain claude,agy` for automatic $0 failover when your 5-hour quota window hits."
@@ -402,12 +403,12 @@ function cmdStatus(flags) {
       subscription: info.subscription,
       version: info.version,
       installed: info.installed,
-      authenticated: info.authenticated,
+      configured: info.configured,
       status: pState.status === "auth_expired"
         ? "auth_expired"
         : cd.coolingDown
         ? `cooling_down (resets ${cd.until}, ~${cd.remainingMinutes}m)`
-        : info.installed && info.authenticated
+        : info.installed && info.configured
         ? "ready"
         : "not_ready",
       loginHint: pState.status === "auth_expired" ? (PROVIDERS[id]?.loginHint ?? null) : null,
@@ -477,7 +478,7 @@ function cmdDoctor(flags) {
     )
   );
 
-  const report = runDoctor({ stateDir });
+  const report = runDoctor({ stateDir, probe: Boolean(flags.probe) });
 
   // Downgrade only the missing-binary case for optional providers
   const optionalNotInstalled = new Set(
@@ -515,10 +516,15 @@ function cmdDoctor(flags) {
     if (!p.installed && isOptional) {
       console.log(`Provider [${p.id}]${optTag}: ℹ not installed — optional CLI, skipped automatically`);
     } else {
+      const authLabel = p.probe
+        ? p.probe.status === "success"
+          ? "✓ authenticated (verified)"
+          : `✗ probe: ${p.probe.status}`
+        : p.configured
+        ? "configured (unverified)"
+        : "✗ not configured";
       console.log(
-        `Provider [${p.id}]${optTag}: ${p.installed ? `✓ ${p.version}` : "✗ missing"} · ${
-          p.authenticated ? "✓ authenticated" : "✗ not logged in"
-        } · ${p.headlessSafe ? "✓ headless-safe" : "⚠ check headless settings"}`
+        `Provider [${p.id}]${optTag}: ${p.installed ? `✓ ${p.version}` : "✗ missing"} · ${authLabel} · ${p.headlessSafe ? "✓ headless-safe" : "⚠ check headless settings"}`
       );
     }
   }
@@ -572,8 +578,8 @@ function cmdTest(flags) {
     const id = chain[i];
     const token = i === 0 ? `${id.toUpperCase()}_DIRECT_OK` : `${id.toUpperCase()}_FALLBACK_OK`;
     const info = inspectProvider(id);
-    if (!info.installed || !info.authenticated) {
-      console.log(`  ⚠ [${id}] skipped (${!info.installed ? "not installed" : "not logged in"})`);
+    if (!info.installed || !info.configured) {
+      console.log(`  ⚠ [${id}] skipped (${!info.installed ? "not installed" : "not configured"})`);
       continue;
     }
     const res = routePrompt(`reply with exactly: ${token}`, {
@@ -642,14 +648,28 @@ function cmdSavings(flags) {
   }
   console.log(`Total Turns Routed:  ${result.turnsTracked}`);
   console.log(`Days Tracked:        ${result.daysTracked}`);
-  console.log(`Total API Cost Saved: $${result.totalSavedUsd.toFixed(4)}`);
-  console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
-  console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
+  const pricedCount = result.byProvider.filter((p) => p.pricingKnown).length;
+  const unpricedCount = result.byProvider.filter((p) => !p.pricingKnown).length;
+  if (pricedCount === 0) {
+    console.log(`Est. API-Equiv. Cost: unavailable (no pricing data for tracked providers)`);
+  } else if (unpricedCount > 0) {
+    console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (priced providers only; subscription fees & cache overhead excluded)`);
+  } else {
+    console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (subscription fees & cache overhead excluded)`);
+  }
+  if (pricedCount === 0) {
+    console.log(`Daily Average:        unavailable`);
+    console.log(`Monthly Projection:   unavailable\n`);
+  } else {
+    console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
+    console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
+  }
   console.log("By Provider:");
   for (const p of result.byProvider) {
+    const savedStr = p.savedUsd !== null ? `$${p.savedUsd.toFixed(4)} est. API-equiv.` : "pricing unknown";
     console.log(
       `  • ${p.provider.padEnd(8)} (${p.label}): ${p.turnCount} turns, ` +
-        `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens → $${p.savedUsd.toFixed(4)} saved`
+        `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens → ${savedStr}`
     );
   }
 }
@@ -699,6 +719,31 @@ function cmdBaton(flags) {
     delete store.sessions[sessionKey];
     saveBatonStore(store, stateDir);
     console.log(`✓ Cleared shared session baton for session '${sessionKey}'`);
+    return;
+  }
+
+  if (flags.compact) {
+    let maxTurns = 2;
+    if (flags["max-turns"] !== undefined) {
+      const raw = String(flags["max-turns"]);
+      if (!/^\d+$/.test(raw)) {
+        console.error(`Error: --max-turns must be a positive integer, got: '${raw}'`);
+        process.exit(1);
+      }
+      maxTurns = Number(raw);
+      if (maxTurns < 1) {
+        console.error(`Error: --max-turns must be >= 1, got: ${maxTurns}`);
+        process.exit(1);
+      }
+    }
+    const result = compactBatonSession(sessionKey, { maxTurns, stateDir });
+    if (flags.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(
+        `✓ Compacted session '${sessionKey}': ${result.compacted} turns condensed, ${result.kept} turns kept`
+      );
+    }
     return;
   }
 
@@ -855,6 +900,13 @@ function main() {
       for (const h of res.authExpiredHints) {
         const nativeCmd = h.loginHint ? ` run \`${h.loginHint}\` then` : "";
         process.stderr.write(`warning: [auth_expired] ${h.provider} —${nativeCmd} run \`${h.remediation}\`\n`);
+      }
+    }
+    if (res.attempts?.length) {
+      for (const a of res.attempts) {
+        if (a.status === "timed_out") {
+          process.stderr.write(`warning: [timed_out] ${a.key} timed out after ${a.latencyMs ?? "?"}ms (limit ${a.timeoutMs ?? "?"}ms)\n`);
+        }
       }
     }
     console.log(res.output);
