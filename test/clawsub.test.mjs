@@ -20,10 +20,13 @@ import {
   isAuthError,
   isHeartbeatPrompt,
   isQuotaError,
+  parseRetryAfterValue,
   loadState,
   loopInit,
   parseResetTime,
   PROVIDER_PRICING,
+  probeProvider,
+  PROVIDERS,
   recordTurnSavings,
   recordVersionSnapshot,
   routePrompt,
@@ -31,6 +34,8 @@ import {
   saveState,
 } from "../src/index.mjs";
 import {
+  buildSessionHandoffHeader,
+  injectSessionBaton,
   loadBatonStore,
   recordCompletedTurn,
   recordMidTurnCreditExhaustion,
@@ -39,7 +44,8 @@ import {
   compactBatonSession,
 } from "../src/baton.mjs";
 import { inspectOpenClawJson } from "../src/openclaw-config.mjs";
-import { generateSystemdService, installSystemdService, resolvePATHDirs } from "../src/ubuntu-systemd.mjs";
+import { inspectProvider } from "../src/providers.mjs";
+import { generateSystemdService, installSystemdService, resolvePATHDirs, resolveConfigRoot } from "../src/ubuntu-systemd.mjs";
 import pluginEntry, { buildAgyCliBackend, parseAgyJsonlEvent, parseGeminiJsonlEvent, parseJSONL, resolveAgyCommand } from "../src/plugin.mjs";
 
 test("isQuotaError detects Claude 5-hour/weekly limits, Codex 429s, and Gemini ResourceExhausted", () => {
@@ -93,6 +99,174 @@ test("computeCooldownUntil adds safety buffer to parsed reset time or falls back
     defaultMinutes: 60,
   });
   assert.equal(fallback.getTime() - now.getTime(), 60 * 60_000);
+});
+
+test("parseRetryAfterValue: seconds format", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const result = parseRetryAfterValue("120", now);
+  assert.ok(result instanceof Date, "should return a Date");
+  assert.equal(result.getTime() - now.getTime(), 120_000, "should be 120 seconds later");
+});
+
+test("parseRetryAfterValue: zero or negative seconds returns null", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  assert.equal(parseRetryAfterValue("0", now), null, "0 seconds should be null");
+  assert.equal(parseRetryAfterValue("-1", now), null, "negative should be null");
+});
+
+test("parseRetryAfterValue: HTTP-date format future", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const future = new Date("2026-12-07T12:00:00.000Z");
+  const result = parseRetryAfterValue(future.toUTCString(), now);
+  assert.ok(result instanceof Date, "should return a Date");
+  assert.equal(result.getTime(), future.getTime());
+});
+
+test("parseRetryAfterValue: HTTP-date in the past returns null", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const past = new Date("2026-12-06T10:00:00.000Z");
+  assert.equal(parseRetryAfterValue(past.toUTCString(), now), null);
+});
+
+test("parseRetryAfterValue: malformed value returns null", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  assert.equal(parseRetryAfterValue("not-a-date", now), null);
+  assert.equal(parseRetryAfterValue("", now), null);
+  assert.equal(parseRetryAfterValue(null, now), null);
+  assert.equal(parseRetryAfterValue("1.5", now), null, "decimal seconds rejected");
+  assert.equal(parseRetryAfterValue("2030-01-01", now), null, "ISO date rejected");
+  assert.equal(parseRetryAfterValue("2030-01-01T10:00:00Z", now), null, "ISO timestamp rejected");
+});
+
+test("parseRetryAfterValue: asctime HTTP-date parsed as GMT regardless of host timezone", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const result = parseRetryAfterValue("Mon Dec  7 12:00:00 2026", now);
+  assert.ok(result instanceof Date, "asctime should parse to a Date");
+  assert.equal(result.getTime(), new Date("2026-12-07T12:00:00Z").getTime(), "asctime parsed in UTC/GMT");
+});
+
+test("computeCooldownUntil: Retry-After seconds in quota output returns hint provenance", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 Too Many Requests\nRetry-After: 120\nPlease wait.";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.ok(result instanceof Date, "should return a Date");
+  assert.equal(result.provenance, "hint");
+  const expectedMs = now.getTime() + (120 + 5 * 60) * 1_000;
+  assert.equal(result.getTime(), expectedMs, "should be 120s + 5min buffer");
+});
+
+test("computeCooldownUntil: absent Retry-After falls back to default provenance", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 rate_limit_error";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default");
+  assert.equal(result.getTime() - now.getTime(), 60 * 60_000);
+});
+
+test("computeCooldownUntil: invalid Retry-After falls back to default", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 Too Many Requests\nRetry-After: garbage-value";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default");
+});
+
+test("computeCooldownUntil: Retry-After HTTP-date in quota output returns hint provenance", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const future = new Date("2026-12-07T12:00:00.000Z");
+  const output = `HTTP 429 Too Many Requests\nRetry-After: ${future.toUTCString()}`;
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "hint");
+  assert.equal(result.getTime(), future.getTime() + 5 * 60_000);
+});
+
+test("computeCooldownUntil: past Retry-After HTTP-date falls back to default", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const past = new Date("2026-12-06T10:00:00.000Z");
+  const output = `HTTP 429 Too Many Requests\nRetry-After: ${past.toUTCString()}`;
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default");
+});
+
+test("computeCooldownUntil: parsed reset time has provenance 'parsed'", () => {
+  const now = new Date(2026, 10, 25, 16, 0);
+  const result = computeCooldownUntil("resets 6:50pm", { now, bufferMinutes: 5 });
+  assert.equal(result.provenance, "parsed");
+});
+
+test("computeCooldownUntil: Retry-After in auth failure output is ignored (isQuotaError gate)", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "authentication failed: invalid credentials\nRetry-After: 120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "auth failure should not use hint provenance");
+  assert.equal(result.getTime(), now.getTime() + 60 * 60_000);
+});
+
+test("computeCooldownUntil: Retry-After in generic error output is ignored (isQuotaError gate)", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "Error: command exited with code 1\nRetry-After: 120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "generic error should not use hint provenance");
+});
+
+test("computeCooldownUntil: empty Retry-After line does not cross into next line's value", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 rate_limit_error\nRetry-After:\n120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "empty header value must not use next line as value");
+});
+
+test("computeCooldownUntil: prefixed X-Foo-Retry-After header is not matched", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const output = "HTTP 429 rate_limit_error\nX-Foo-Retry-After: 120";
+  const result = computeCooldownUntil(output, { now, bufferMinutes: 5, defaultMinutes: 60 });
+  assert.equal(result.provenance, "default", "prefixed header must not match Retry-After");
+});
+
+test("routePrompt: quota_exhausted without Retry-After has provenance 'default'", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const state = { providers: {} };
+  const config = { chain: ["claude"], workspace: "/tmp", quietWindows: [] };
+  let ran = false;
+  const result = routePrompt("hello", {
+    now,
+    state,
+    config,
+    runner: () => {
+      ran = true;
+      return { stdout: "HTTP 429 rate_limit_error", stderr: "", exitCode: 1, latencyMs: 10 };
+    },
+    detectBinary: () => ({ installed: true }),
+  });
+  assert.ok(ran, "runner should have been called");
+  const attempt = result.attempts.find(a => a.status === "quota_exhausted");
+  assert.ok(attempt, "should have a quota_exhausted attempt");
+  assert.equal(attempt.cooldownProvenance, "default",
+    `header-less quota output should use default provenance, got: ${attempt.cooldownProvenance}`);
+});
+
+test("routePrompt: quota_exhausted with Retry-After: 120 has provenance 'hint' and exact cooldownUntil", () => {
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const state = { providers: {} };
+  const config = { chain: ["claude"], workspace: "/tmp", quietWindows: [] };
+  const result = routePrompt("hello", {
+    now,
+    state,
+    config,
+    runner: () => ({
+      stdout: "HTTP 429 rate_limit_error\nRetry-After: 120",
+      stderr: "",
+      exitCode: 1,
+      latencyMs: 10,
+    }),
+    detectBinary: () => ({ installed: true }),
+  });
+  const attempt = result.attempts.find(a => a.status === "quota_exhausted");
+  assert.ok(attempt, "should have a quota_exhausted attempt");
+  assert.equal(attempt.cooldownProvenance, "hint",
+    `Retry-After: 120 quota output should use hint provenance, got: ${attempt.cooldownProvenance}`);
+  const expectedMs = now.getTime() + (120 + 5 * 60) * 1_000;
+  assert.equal(new Date(attempt.cooldownUntil).getTime(), expectedMs,
+    "cooldownUntil should be now + 120s + 5min buffer");
 });
 
 test("isQuotaError table: session/model/weekly limits, curly apostrophe, Request rejected (429)", () => {
@@ -373,6 +547,36 @@ test("routePrompt pauses heartbeats during quota reservation windows and when al
   assert.match(resUserCooldown.output, /Earliest reset: claude/);
 });
 
+test("routePrompt: hung primary times out -> timed_out in attempts, failover succeeds", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-timeout-"));
+  const now = new Date(2026, 10, 25, 16, 0);
+  const config = {
+    chain: ["claude", "codex"],
+    perAttemptTimeoutMs: 500,
+    workspace: tmpDir,
+    defaultCooldownMinutes: 60,
+    cooldownBufferMinutes: 5,
+    quietWindows: [],
+    quotaReservationWindows: [],
+  };
+  const state = { providers: {} };
+
+  const mockRunner = ({ command }) => {
+    if (command === "claude") {
+      return { exitCode: null, stdout: "", stderr: "", timedOut: true, latencyMs: 500 };
+    }
+    return { exitCode: 0, stdout: "CODEX_FALLBACK_OK", stderr: "", latencyMs: 100 };
+  };
+
+  const res = routePrompt("hello", { stateDir: tmpDir, config, state, runner: mockRunner, now });
+  assert.equal(res.ok, true, "succeeds via codex after claude times out");
+  assert.equal(res.output, "CODEX_FALLBACK_OK");
+  const timedOutAttempt = res.attempts.find(a => a.status === "timed_out");
+  assert.ok(timedOutAttempt, "attempts should include a timed_out entry");
+  assert.equal(timedOutAttempt.provider, "claude");
+  assert.equal(timedOutAttempt.timeoutMs, 500);
+});
+
 test("findActiveTimeWindow handles daytime and overnight windows", () => {
   assert.equal(
     findActiveTimeWindow(["23:00-08:00"], new Date(2026, 10, 25, 23, 30)),
@@ -600,6 +804,188 @@ test("inspectOpenClawJson reports missing agy-cli plugin path when absent from l
   );
 });
 
+test("inspectOpenClawJson: native plugins.entries[\"openclaw-sub\"] clears missing-plugin issue", () => {
+  const cfg = { plugins: { entries: { "openclaw-sub": { enabled: true } } } };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    !res.issues.some((i) => i.includes("openclaw-sub plugin not found")),
+    "No missing-plugin issue when plugins.entries[\"openclaw-sub\"] is present and enabled"
+  );
+});
+
+test("inspectOpenClawJson: plugins.load.paths with openclaw-sub path clears missing-plugin issue", () => {
+  const cfg = { plugins: { load: { paths: ["/usr/local/lib/openclaw-sub/index.js"] } } };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    !res.issues.some((i) => i.includes("openclaw-sub plugin not found")),
+    "No missing-plugin issue when load.paths includes openclaw-sub"
+  );
+});
+
+test("inspectOpenClawJson: agents.defaults.cliBackends [agy-cli] clears missing-plugin issue", () => {
+  const cfg = { agents: { defaults: { cliBackends: ["agy-cli"] } } };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    !res.issues.some((i) => i.includes("openclaw-sub plugin not found")),
+    "No missing-plugin issue when agents.defaults.cliBackends includes agy-cli"
+  );
+});
+
+test("inspectOpenClawJson: agents.defaults.cliBackends {\"agy-cli\": {}} (object form) clears missing-plugin issue", () => {
+  const cfg = { agents: { defaults: { cliBackends: { "agy-cli": { enabled: true } } } } };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    !res.issues.some((i) => i.includes("openclaw-sub plugin not found")),
+    "No missing-plugin issue when agents.defaults.cliBackends is an object with agy-cli key"
+  );
+});
+
+test("inspectOpenClawJson: plugins.deny blocking active plugin (agy-cli via load path) reports issue", () => {
+  const cfg = {
+    plugins: {
+      load: { paths: ["/usr/local/lib/agy-cli/entry.js"] },
+      deny: ["agy-cli"],
+    },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    res.issues.some((i) => /plugins\.deny.*agy-cli/.test(i)),
+    "Should report deny issue when agy-cli is the active plugin and is in plugins.deny"
+  );
+  assert.ok(
+    res.recommendations.some((r) => r.includes("agy-cli") && r.includes("plugins.deny")),
+    "Should recommend removing agy-cli from plugins.deny"
+  );
+});
+
+test("inspectOpenClawJson: plugins.deny with agy-cli does not block native openclaw-sub install", () => {
+  const cfg = {
+    plugins: {
+      entries: { "openclaw-sub": { enabled: true } },
+      deny: ["agy-cli"],
+    },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    !res.issues.some((i) => /plugins\.deny/.test(i)),
+    "Should NOT report deny issue when agy-cli is denied but active plugin is openclaw-sub"
+  );
+});
+
+test("inspectOpenClawJson: plugins.deny does not fire for inline-only configuration", () => {
+  const cfg = {
+    agents: { defaults: { cliBackends: ["agy-cli"] } },
+    plugins: { deny: ["openclaw-sub"] },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    !res.issues.some((i) => /plugins\.deny/.test(i)),
+    "Should NOT report deny issue for inline-only config with no plugin entries or load paths"
+  );
+});
+
+test("inspectOpenClawJson: non-empty plugins.allow omitting active agy-cli plugin reports issue with agy-cli ID", () => {
+  const cfg = {
+    plugins: {
+      load: { paths: ["/usr/local/lib/agy-cli/entry.js"] },
+      allow: ["some-other-plugin"],
+    },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    res.issues.some((i) => /plugins\.allow.*omits/.test(i)),
+    "Should report allow-omission issue when plugins.allow is non-empty and misses the active plugin"
+  );
+  assert.ok(
+    res.recommendations.some((r) => r.includes("agy-cli") && r.includes("plugins.allow")),
+    "Recommendation should reference the active plugin ID (agy-cli)"
+  );
+});
+
+test("inspectOpenClawJson: allow [\"agy-cli\"] does not suppress openclaw-sub native install warning", () => {
+  const cfg = {
+    plugins: {
+      entries: { "openclaw-sub": { enabled: true } },
+      allow: ["agy-cli"],
+    },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    res.issues.some((i) => /plugins\.allow.*omits.*openclaw-sub/.test(i)),
+    "Should report allow-omission for openclaw-sub when allow only contains agy-cli"
+  );
+  assert.ok(
+    res.recommendations.some((r) => r.includes("openclaw-sub") && r.includes("plugins.allow")),
+    "Recommendation should reference openclaw-sub"
+  );
+});
+
+test("inspectOpenClawJson: plugins.allow check is skipped for inline-only configuration", () => {
+  const cfg = {
+    agents: { defaults: { cliBackends: ["agy-cli"] } },
+    plugins: { allow: ["some-other-plugin"] },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    !res.issues.some((i) => /plugins\.allow/.test(i)),
+    "Should NOT report allow issue for inline-only config"
+  );
+});
+
+test("inspectOpenClawJson: plugins.entries.openclaw-sub.enabled false reports disabled issue", () => {
+  const cfg = { plugins: { entries: { "openclaw-sub": { enabled: false } } } };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    res.issues.some((i) => /plugins\.entries\.openclaw-sub\.enabled.*false/.test(i)),
+    "Should report disabled issue when plugins.entries.openclaw-sub.enabled is false"
+  );
+  assert.ok(
+    res.recommendations.some((r) => r.includes("plugins.entries.openclaw-sub.enabled = true")),
+    "Recommendation must direct the user to set plugins.entries.openclaw-sub.enabled = true"
+  );
+  assert.ok(
+    res.issues.some((i) => i.includes("openclaw-sub plugin not found")),
+    "Should also report missing-plugin issue since disabled entry does not count as detected"
+  );
+});
+
+test("inspectOpenClawJson: plugins.entries.agy-cli.enabled false reports agy-cli disabled recommendation", () => {
+  const cfg = {
+    plugins: {
+      load: { paths: ["/usr/local/lib/agy-cli/entry.js"] },
+      entries: { "agy-cli": { enabled: false } },
+    },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    res.issues.some((i) => /plugins\.entries\.agy-cli\.enabled.*false/.test(i)),
+    "Should report disabled issue for agy-cli"
+  );
+  assert.ok(
+    res.recommendations.some((r) => r.includes("plugins.entries.agy-cli.enabled = true")),
+    "Recommendation must direct the user to set plugins.entries.agy-cli.enabled = true"
+  );
+});
+
+test("inspectOpenClawJson: mixed config — openclaw-sub entry disabled + agy-cli load path + deny agy-cli reports deny for agy-cli", () => {
+  const cfg = {
+    plugins: {
+      entries: { "openclaw-sub": { enabled: false } },
+      load: { paths: ["/usr/local/lib/agy-cli/entry.js"] },
+      deny: ["agy-cli"],
+    },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    res.issues.some((i) => /plugins\.deny.*agy-cli/.test(i)),
+    "Should report deny issue for agy-cli even when openclaw-sub entry takes precedence"
+  );
+  assert.ok(
+    res.recommendations.some((r) => r.includes("agy-cli") && r.includes("plugins.deny")),
+    "Recommendation must reference agy-cli and plugins.deny"
+  );
+});
+
 test("generateSystemdService produces a drop-in conf with [Service] Environment=PATH", () => {
   const fakeRunner = (cmd) => { throw new Error(`not found: ${cmd}`); };
   const result = generateSystemdService({ nodeBinDir: "/usr/local/bin", checkGateway: false, runner: fakeRunner });
@@ -675,6 +1061,240 @@ test("generateSystemdService detects legacy openclaw-sub.service", () => {
   assert.match(result.legacyServicePath, /openclaw-sub\.service$/);
 });
 
+test("resolveConfigRoot returns xdgConfigHome when absolute", () => {
+  assert.equal(resolveConfigRoot("/home/user", "/custom/xdg/config"), "/custom/xdg/config");
+});
+
+test("resolveConfigRoot falls back to ~/.config when xdgConfigHome is empty", () => {
+  assert.equal(resolveConfigRoot("/home/user", ""), "/home/user/.config");
+});
+
+test("resolveConfigRoot falls back to ~/.config when xdgConfigHome is undefined", () => {
+  assert.equal(resolveConfigRoot("/home/user", undefined), "/home/user/.config");
+});
+
+test("resolveConfigRoot falls back to ~/.config when xdgConfigHome is relative", () => {
+  assert.equal(resolveConfigRoot("/home/user", "relative/path"), "/home/user/.config");
+});
+
+test("generateSystemdService uses xdgConfigHome for all paths when set", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-cfg-"));
+  const xdgDir = path.join(tmpDir, "custom-config");
+  const result = generateSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    homeDir: tmpDir,
+    xdgConfigHome: xdgDir,
+    checkGateway: false,
+  });
+  assert.ok(result.suggestedPath.startsWith(xdgDir), "suggestedPath must be under xdgConfigHome");
+  assert.ok(result.gatewayServicePath.startsWith(xdgDir), "gatewayServicePath must be under xdgConfigHome");
+  assert.ok(result.legacyServicePath.startsWith(xdgDir), "legacyServicePath must be under xdgConfigHome");
+});
+
+test("generateSystemdService falls back to ~/.config when xdgConfigHome is relative", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-rel-"));
+  const result = generateSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    homeDir: tmpDir,
+    xdgConfigHome: "relative/path",
+    checkGateway: false,
+  });
+  assert.ok(result.suggestedPath.startsWith(path.join(tmpDir, ".config")), "must fall back to ~/.config for relative xdgConfigHome");
+});
+
+test("installSystemdService reads XDG_CONFIG_HOME via envGetter for path resolution", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-install-"));
+  const xdgDir = path.join(tmpDir, "xdg-config");
+  const getEnv = (k) => {
+    if (k === "XDG_CONFIG_HOME") return xdgDir;
+    if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+    return undefined;
+  };
+  const fakeRunner = (cmd) => {
+    if (/loginctl/.test(cmd)) return "Linger=yes";
+    throw new Error("not found");
+  };
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: getEnv,
+    runner: fakeRunner,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.servicePath.startsWith(xdgDir), "servicePath must be under XDG_CONFIG_HOME");
+  assert.equal(fs.existsSync(result.servicePath), false, "dry-run must not write the file");
+});
+
+test("installSystemdService with XDG_CONFIG_HOME writes to XDG dir when not dry-run", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-write-"));
+  const xdgDir = path.join(tmpDir, "xdg-config");
+  const getEnv = (k) => {
+    if (k === "XDG_CONFIG_HOME") return xdgDir;
+    if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+    return undefined;
+  };
+  const fakeRunner = (cmd) => {
+    if (/loginctl/.test(cmd)) return "Linger=yes";
+    throw new Error("not found");
+  };
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: false,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: getEnv,
+    runner: fakeRunner,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.servicePath.startsWith(xdgDir), "servicePath must be under XDG_CONFIG_HOME");
+  assert.equal(fs.existsSync(result.servicePath), true, "file must be written under XDG_CONFIG_HOME");
+});
+
+test("installSystemdService with legacy service detects it under XDG_CONFIG_HOME", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-legacy-"));
+  const xdgDir = path.join(tmpDir, "xdg-config");
+  const legacyDir = path.join(xdgDir, "systemd", "user");
+  fs.mkdirSync(legacyDir, { recursive: true });
+  fs.writeFileSync(path.join(legacyDir, "openclaw-sub.service"), "[Unit]\nDescription=old\n");
+  const getEnv = (k) => {
+    if (k === "XDG_CONFIG_HOME") return xdgDir;
+    if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+    return undefined;
+  };
+  const fakeRunner = (cmd) => {
+    if (/loginctl/.test(cmd)) return "Linger=yes";
+    throw new Error("not found");
+  };
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: getEnv,
+    runner: fakeRunner,
+  });
+  assert.equal(result.legacyServiceExists, true, "must detect legacy service under XDG_CONFIG_HOME");
+  assert.ok(result.legacyServicePath.startsWith(xdgDir));
+});
+
+test("generateSystemdService checkGateway:true finds gateway under XDG_CONFIG_HOME", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-gw-found-"));
+  const xdgDir = path.join(tmpDir, "custom-config");
+  const gatewayDir = path.join(xdgDir, "systemd", "user");
+  fs.mkdirSync(gatewayDir, { recursive: true });
+  fs.writeFileSync(path.join(gatewayDir, "openclaw-gateway.service"), "[Unit]\nDescription=gateway\n");
+  const result = generateSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    homeDir: tmpDir,
+    xdgConfigHome: xdgDir,
+    checkGateway: true,
+  });
+  assert.equal(result.gatewayServiceMissing, false, "gateway found under XDG_CONFIG_HOME must not be missing");
+});
+
+test("generateSystemdService checkGateway:true reports missing when gateway only under HOME/.config", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-gw-miss-"));
+  const xdgDir = path.join(tmpDir, "custom-config");
+  const homeConfigDir = path.join(tmpDir, ".config", "systemd", "user");
+  fs.mkdirSync(homeConfigDir, { recursive: true });
+  fs.writeFileSync(path.join(homeConfigDir, "openclaw-gateway.service"), "[Unit]\nDescription=gateway\n");
+  const result = generateSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    homeDir: tmpDir,
+    xdgConfigHome: xdgDir,
+    checkGateway: true,
+  });
+  assert.equal(result.gatewayServiceMissing, true, "gateway under HOME/.config must be missing when XDG_CONFIG_HOME overrides the search path");
+});
+
+test("installSystemdService falls back to HOME/.config when XDG_CONFIG_HOME is empty", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-empty-"));
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? "" : undefined),
+  });
+  assert.ok(result.servicePath.startsWith(path.join(tmpDir, ".config")), "must fall back to HOME/.config when XDG_CONFIG_HOME is empty");
+});
+
+test("installSystemdService falls back to HOME/.config when XDG_CONFIG_HOME is relative", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-rel2-"));
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? "relative/path" : undefined),
+  });
+  assert.ok(result.servicePath.startsWith(path.join(tmpDir, ".config")), "must fall back to HOME/.config when XDG_CONFIG_HOME is relative");
+});
+
+test("installSystemdService migrate and enable run under XDG_CONFIG_HOME", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-migrate-en-"));
+  const xdgDir = path.join(tmpDir, "xdg-config");
+  const legacyDir = path.join(xdgDir, "systemd", "user");
+  fs.mkdirSync(legacyDir, { recursive: true });
+  fs.writeFileSync(path.join(legacyDir, "openclaw-sub.service"), "[Unit]\nDescription=legacy\n");
+  const called = [];
+  const fakeRunner = (cmd) => { called.push(cmd); };
+  const getEnv = (k) => {
+    if (k === "XDG_CONFIG_HOME") return xdgDir;
+    if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+    return undefined;
+  };
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: false,
+    migrate: true,
+    enable: true,
+    homeDir: tmpDir,
+    runner: fakeRunner,
+    checkGateway: false,
+    envGetter: getEnv,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.servicePath.startsWith(xdgDir), "servicePath must be under XDG_CONFIG_HOME");
+  assert.ok(called.includes("systemctl --user disable openclaw-sub"), "must disable legacy service");
+  assert.ok(called.includes("systemctl --user stop openclaw-sub"), "must stop legacy service");
+  assert.ok(called.includes("systemctl --user daemon-reload"), "must call daemon-reload");
+  assert.ok(called.includes("systemctl --user restart openclaw-gateway"), "must call restart");
+  assert.equal(result.migrateResult.disabled, true);
+  assert.equal(result.migrateResult.stopped, true);
+  assert.equal(result.enableResult.reloaded, true);
+  assert.equal(result.enableResult.restarted, true);
+});
+
+test("installSystemdService does not write to HOME/.config when XDG_CONFIG_HOME is set", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-xdg-noleak-"));
+  const xdgDir = path.join(tmpDir, "xdg-config");
+  const getEnv = (k) => {
+    if (k === "XDG_CONFIG_HOME") return xdgDir;
+    if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+    return undefined;
+  };
+  const fakeRunner = (cmd) => {
+    if (/loginctl/.test(cmd)) return "Linger=yes";
+    throw new Error("not found");
+  };
+  const result = installSystemdService({
+    nodeBinDir: "/usr/local/bin",
+    dryRun: false,
+    homeDir: tmpDir,
+    checkGateway: false,
+    envGetter: getEnv,
+    runner: fakeRunner,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.servicePath.startsWith(xdgDir), "must write under XDG_CONFIG_HOME");
+  assert.equal(fs.existsSync(result.servicePath), true, "file must exist under XDG_CONFIG_HOME");
+  const homeConfigDropIn = path.join(tmpDir, ".config", "systemd", "user", "openclaw-gateway.service.d", "clawsub.conf");
+  assert.equal(fs.existsSync(homeConfigDropIn), false, "must NOT write to HOME/.config when XDG_CONFIG_HOME is set");
+});
+
 test("install-systemd --enable exits 1 when systemctl fails", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-exit1-"));
   const fakeSystemctl = path.join(tmpDir, "systemctl");
@@ -687,7 +1307,7 @@ test("install-systemd --enable exits 1 when systemctl fails", () => {
   const result = spawnSync(
     process.execPath,
     [binPath, "install-systemd", "--enable", `--workspace=${tmpDir}`],
-    { env: { ...process.env, HOME: tmpDir, PATH: `${tmpDir}:${process.env.PATH}` }, encoding: "utf8" }
+    { env: { ...process.env, HOME: tmpDir, XDG_CONFIG_HOME: path.join(tmpDir, ".config"), PATH: `${tmpDir}:${process.env.PATH}` }, encoding: "utf8" }
   );
 
   assert.equal(result.status, 1, "exit code must be 1 when daemon-reload or restart fails");
@@ -705,6 +1325,7 @@ test("installSystemdService with enable=true calls daemon-reload and restart ope
     homeDir: tmpDir,
     runner: fakeRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? path.join(tmpDir, ".config") : undefined),
   });
 
   assert.equal(result.ok, true);
@@ -722,6 +1343,7 @@ test("installSystemdService with enable=true calls daemon-reload and restart ope
     homeDir: tmpDir,
     runner: fakeRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? path.join(tmpDir, ".config") : undefined),
   });
   assert.equal(dryResult.dryRun, true);
   assert.ok(!called.includes("systemctl --user daemon-reload"), "dry-run must not call daemon-reload");
@@ -741,6 +1363,7 @@ test("installSystemdService with enable=true reports runner failures in enableRe
     homeDir: tmpDir,
     runner: failRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? path.join(tmpDir, ".config") : undefined),
   });
 
   assert.equal(result.ok, true, "file was written, so ok should be true");
@@ -758,6 +1381,7 @@ test("installSystemdService dry-run returns drop-in content and instructions wit
     dryRun: true,
     homeDir: tmpDir,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? undefined : process.env[k]),
   });
   assert.equal(result.ok, true);
   assert.equal(result.dryRun, true);
@@ -776,6 +1400,7 @@ test("installSystemdService writes drop-in to openclaw-gateway.service.d/clawsub
     dryRun: false,
     homeDir: tmpDir,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? path.join(tmpDir, ".config") : undefined),
   });
   assert.equal(result.ok, true);
   assert.equal(result.dryRun, false);
@@ -858,6 +1483,7 @@ test("installSystemdService --migrate disables and stops legacy openclaw-sub.ser
     homeDir: tmpDir,
     runner: fakeRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? undefined : process.env[k]),
   });
 
   assert.equal(result.ok, true);
@@ -922,6 +1548,7 @@ test("installSystemdService with enable=true and migrate=true stops legacy befor
     homeDir: tmpDir,
     runner: fakeRunner,
     checkGateway: false,
+    envGetter: (k) => (k === "XDG_CONFIG_HOME" ? undefined : process.env[k]),
   });
 
   const disableIdx = callOrder.indexOf("systemctl --user disable openclaw-sub");
@@ -952,7 +1579,7 @@ test("install-systemd --migrate exits 1 when disable/stop fails", () => {
   const result = spawnSync(
     process.execPath,
     [binPath, "install-systemd", "--migrate"],
-    { env: { ...process.env, HOME: tmpDir, PATH: `${tmpDir}:${process.env.PATH}` }, encoding: "utf8" }
+    { env: { ...process.env, HOME: tmpDir, XDG_CONFIG_HOME: path.join(tmpDir, ".config"), PATH: `${tmpDir}:${process.env.PATH}` }, encoding: "utf8" }
   );
   assert.equal(result.status, 1, "exit code must be 1 when disable or stop fails");
 });
@@ -968,7 +1595,7 @@ test("install-systemd --dry-run --migrate prints legacy service path and disable
   const result = spawnSync(
     process.execPath,
     [binPath, "install-systemd", "--dry-run", "--migrate"],
-    { env: { ...process.env, HOME: tmpDir }, encoding: "utf8" }
+    { env: { ...process.env, HOME: tmpDir, XDG_CONFIG_HOME: "" }, encoding: "utf8" }
   );
   assert.ok(result.stdout.includes("openclaw-sub.service"), "must mention legacy service path");
   assert.ok(result.stdout.includes("disable openclaw-sub"), "must show disable command");
@@ -1219,6 +1846,96 @@ test("recordTurnSavings initializes savings on state without it", () => {
   assert.equal(state.savings.providers.agy.turnCount, 1);
 });
 
+test("computeSavings: provenance metadata is present in all results", () => {
+  const result = computeSavings({ providers: {}, firstRecordedAt: null, lastRecordedAt: null });
+  assert.ok(result.provenance, "provenance field must be present");
+  assert.equal(result.provenance.charsPerToken, 4, "charsPerToken heuristic must be 4");
+  assert.equal(result.provenance.tokenHeuristic, "chars/4");
+  assert.ok(typeof result.provenance.disclaimer === "string", "disclaimer must be a string");
+  assert.ok(
+    result.provenance.disclaimer.includes("estimated API-equivalent cost"),
+    "disclaimer must label output as estimated API-equivalent cost"
+  );
+  assert.ok(
+    result.provenance.disclaimer.includes("subscription fees"),
+    "disclaimer must disclose subscription fees excluded"
+  );
+  assert.ok(result.provenance.pricingRates, "pricingRates must be present in provenance");
+  assert.ok(typeof result.provenance.pricingRates.claude === "object", "claude rates must be in pricingRates");
+  assert.equal(result.provenance.pricingRates.claude.inputPerM, 15);
+  assert.equal(result.provenance.pricingRates.claude.outputPerM, 75);
+  assert.equal(result.totalSavedUsd, 0, "empty history totalSavedUsd must be 0");
+  assert.equal(result.dailyAvgUsd, 0, "empty history dailyAvgUsd must be 0");
+  assert.equal(result.monthlyProjectionUsd, 0, "empty history monthlyProjectionUsd must be 0");
+  assert.equal(result.daysTracked, 1, "empty history daysTracked must be 1");
+  assert.equal(result.turnsTracked, 0, "empty history turnsTracked must be 0");
+  assert.deepEqual(result.byProvider, []);
+});
+
+test("computeSavings: unknown provider has pricingKnown=false and savedUsd=null, not Codex fallback", () => {
+  const stats = {
+    providers: { myunknown: { turnCount: 1, promptChars: 4000, responseChars: 8000 } },
+    firstRecordedAt: "2026-11-01T00:00:00Z",
+    lastRecordedAt: "2026-11-01T00:00:00Z",
+  };
+  const result = computeSavings(stats, { now: new Date("2026-11-01T00:00:00Z") });
+  assert.equal(result.byProvider.length, 1);
+  const entry = result.byProvider[0];
+  assert.equal(entry.pricingKnown, false, "unknown provider must have pricingKnown=false");
+  assert.equal(entry.savedUsd, null, "unknown provider savedUsd must be null, not Codex estimate");
+  assert.equal(result.totalSavedUsd, 0, "unknown provider must not inflate totalSavedUsd");
+  assert.equal(result.turnsTracked, 1, "unknown provider turnCount must still be tracked");
+});
+
+test("computeSavings: known provider has pricingKnown=true", () => {
+  const stats = {
+    providers: { claude: { turnCount: 1, promptChars: 4000, responseChars: 8000 } },
+    firstRecordedAt: "2026-11-01T00:00:00Z",
+    lastRecordedAt: "2026-11-01T00:00:00Z",
+  };
+  const result = computeSavings(stats, { now: new Date("2026-11-01T00:00:00Z") });
+  assert.equal(result.byProvider[0].pricingKnown, true);
+  assert.equal(typeof result.byProvider[0].savedUsd, "number", "known provider savedUsd must be a number");
+});
+
+test("computeSavings: known-provider compatibility — fixed amounts match expected rates", () => {
+  // claude: inputTokens=1000, outputTokens=2000; savedUsd=(1000/1M)*15+(2000/1M)*75=0.015+0.15=0.165
+  const stats = {
+    providers: { claude: { turnCount: 1, promptChars: 4000, responseChars: 8000 } },
+    firstRecordedAt: "2026-11-01T00:00:00Z",
+    lastRecordedAt: "2026-11-01T00:00:00Z",
+  };
+  const result = computeSavings(stats, { now: new Date("2026-11-01T00:00:00Z") });
+  assert.equal(result.byProvider[0].inputTokens, 1000);
+  assert.equal(result.byProvider[0].outputTokens, 2000);
+  assert.equal(result.byProvider[0].savedUsd, 0.165);
+  assert.equal(result.totalSavedUsd, 0.165);
+  assert.equal(result.dailyAvgUsd, 0.165);
+  assert.equal(result.monthlyProjectionUsd, 4.95);
+  assert.equal(result.turnsTracked, 1);
+});
+
+test("computeSavings: mixed known and unknown providers only sum known into totalSavedUsd", () => {
+  const stats = {
+    providers: {
+      claude:    { turnCount: 1, promptChars: 4000, responseChars: 8000 },
+      newcliXYZ: { turnCount: 2, promptChars: 8000, responseChars: 16000 },
+    },
+    firstRecordedAt: "2026-11-01T00:00:00Z",
+    lastRecordedAt: "2026-11-01T00:00:00Z",
+  };
+  const result = computeSavings(stats, { now: new Date("2026-11-01T00:00:00Z") });
+  const claudeEntry = result.byProvider.find((p) => p.provider === "claude");
+  const unknownEntry = result.byProvider.find((p) => p.provider === "newcliXYZ");
+  assert.equal(claudeEntry.pricingKnown, true);
+  assert.equal(unknownEntry.pricingKnown, false);
+  assert.equal(unknownEntry.savedUsd, null);
+  // claude: inputTokens=1000, outputTokens=2000; savedUsd=(1000/1M)*15+(2000/1M)*75=0.165
+  assert.equal(claudeEntry.savedUsd, 0.165);
+  assert.equal(result.totalSavedUsd, 0.165, "totalSavedUsd must only include priced providers");
+  assert.equal(result.turnsTracked, 3, "turnsTracked must include turns from unknown providers");
+});
+
 test("routePrompt records savings stats on successful turn", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-savings-route-"));
   const state = { providers: {} };
@@ -1342,6 +2059,53 @@ test("cmdSavings CLI command outputs savings for both empty and populated state 
   const popJson = JSON.parse(popResult.stdout);
   assert.equal(popJson.turnsTracked, 5);
   assert.ok(popJson.totalSavedUsd > 0, "totalSavedUsd should be positive for codex turns");
+});
+
+test("cmdSavings CLI: mixed-provider history labels total as priced-providers-only", () => {
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sv-mixed-"));
+  const stateDirPath = path.join(tmpDir, ".openclaw");
+  fs.mkdirSync(stateDirPath, { recursive: true });
+  fs.writeFileSync(path.join(stateDirPath, "clawsub-state.json"), JSON.stringify({
+    providers: {},
+    savings: {
+      providers: {
+        claude:    { turnCount: 1, promptChars: 4000, responseChars: 8000 },
+        unknownXY: { turnCount: 2, promptChars: 8000, responseChars: 16000 },
+      },
+      firstRecordedAt: "2026-11-01T00:00:00Z",
+      lastRecordedAt: "2026-11-01T00:00:00Z",
+    },
+  }));
+  const result = spawnSync(process.execPath, [binPath, "savings"], {
+    env: { ...process.env, HOME: tmpDir }, encoding: "utf8",
+  });
+  assert.equal(result.status, 0, `savings failed: ${result.stderr}`);
+  assert.ok(result.stdout.includes("priced providers only"), "mixed history must label cost as priced providers only");
+  assert.ok(!result.stdout.includes("unavailable"), "mixed history must not say unavailable");
+});
+
+test("cmdSavings CLI: entirely unpriced history shows estimate unavailable", () => {
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sv-unpriced-"));
+  const stateDirPath = path.join(tmpDir, ".openclaw");
+  fs.mkdirSync(stateDirPath, { recursive: true });
+  fs.writeFileSync(path.join(stateDirPath, "clawsub-state.json"), JSON.stringify({
+    providers: {},
+    savings: {
+      providers: {
+        unknownXY: { turnCount: 3, promptChars: 12000, responseChars: 24000 },
+      },
+      firstRecordedAt: "2026-11-01T00:00:00Z",
+      lastRecordedAt: "2026-11-01T00:00:00Z",
+    },
+  }));
+  const result = spawnSync(process.execPath, [binPath, "savings"], {
+    env: { ...process.env, HOME: tmpDir }, encoding: "utf8",
+  });
+  assert.equal(result.status, 0, `savings failed: ${result.stderr}`);
+  assert.ok(result.stdout.includes("unavailable"), "entirely unpriced history must show estimate unavailable");
+  assert.ok(!result.stdout.includes("priced providers only"), "entirely unpriced must not say priced providers only");
 });
 
 test("docs/BENCHMARKS.md exists and contains required sections and workload numbers", () => {
@@ -2749,6 +3513,656 @@ test("gate-v1.sh exits 1 when a blocked scenario unexpectedly passes", () => {
   assert.strictEqual(result.status, 1, `gate should exit 1 on unexpected pass; stderr: ${result.stderr}`);
 });
 
+// CS-50: checkAuth returns `configured` (not `authenticated`) from directory existence
+test("checkAuth: claude returns configured:true when ~/.claude exists", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-auth-claude-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
+    const result = PROVIDERS.claude.checkAuth(tmpDir);
+    assert.ok("configured" in result, "checkAuth must return configured field");
+    assert.ok(!("authenticated" in result), "checkAuth must NOT return authenticated field");
+    assert.equal(result.configured, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("checkAuth: codex returns configured:false when ~/.codex absent", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-auth-codex-"));
+  try {
+    const result = PROVIDERS.codex.checkAuth(tmpDir);
+    assert.ok("configured" in result, "checkAuth must return configured field");
+    assert.equal(result.configured, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("checkAuth: agy returns configured:true when ~/.gemini exists", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-auth-agy-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".gemini"), { recursive: true });
+    const result = PROVIDERS.agy.checkAuth(tmpDir);
+    assert.ok("configured" in result, "checkAuth must return configured field");
+    assert.equal(result.configured, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("checkAuth: ollama returns configured:true unconditionally", () => {
+  const result = PROVIDERS.ollama.checkAuth();
+  assert.ok("configured" in result, "checkAuth must return configured field");
+  assert.equal(result.configured, true);
+});
+
+test("checkAuth: detail string says 'not runtime-verified' when config dir found (not 'authenticated')", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-auth-detail-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
+    const result = PROVIDERS.claude.checkAuth(tmpDir);
+    assert.ok(
+      !result.detail.toLowerCase().includes("authenticated"),
+      `detail must not claim authentication; got: ${result.detail}`
+    );
+    assert.ok(
+      result.detail.includes("not runtime-verified") || result.detail.includes("not verified"),
+      `detail must mention not runtime-verified; got: ${result.detail}`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// CS-50: probeProvider unit tests with injectable commandRunner (fixture-based, no model calls)
+test("probeProvider: success — exits 0", () => {
+  const mockRunner = () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 50, error: null });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-probe-success-"));
+  try {
+    const mockBinDir = path.join(tmpDir, "bin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+    assert.equal(result.status, "success");
+    assert.equal(result.providerId, "claude");
+    assert.ok(result.checkedAt, "checkedAt must be present");
+    assert.ok(new Date(result.checkedAt).getTime() > 0, "checkedAt must be valid ISO date");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("probeProvider: auth failure — exit 1 with 401 in stderr", () => {
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "Error: 401 Unauthorized — not logged in",
+    latencyMs: 30,
+    error: null,
+  });
+  const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "auth");
+  assert.equal(result.providerId, "claude");
+  assert.ok(result.checkedAt);
+});
+
+test("probeProvider: quota exceeded — exit 1 with quota in stderr", () => {
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "Error 429: quota exceeded, rate limit reached",
+    latencyMs: 30,
+    error: null,
+  });
+  const result = probeProvider("codex", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "quota");
+  assert.equal(result.providerId, "codex");
+  assert.ok(result.checkedAt);
+});
+
+test("probeProvider: timeout — commandRunner returns timeout error", () => {
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "",
+    latencyMs: 10000,
+    error: "spawnSync ETIMEDOUT",
+  });
+  const result = probeProvider("agy", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "timeout");
+  assert.ok(result.checkedAt);
+});
+
+test("probeProvider: unavailable — binary not on PATH", () => {
+  const mockRunner = () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 50, error: null });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-probe-unavail-"));
+  try {
+    const result = probeProvider("ollama", {
+      commandRunner: mockRunner,
+      timeoutMs: 5000,
+    });
+    // ollama always passes binary check since it has its own detectBinary call,
+    // but the mock runner exits 0 so it should be success when mock is used directly
+    // The real "unavailable" is when the binary detection fails. Test that path:
+    const origPath = process.env.PATH;
+    process.env.PATH = tmpDir;
+    try {
+      const r2 = probeProvider("ollama", { timeoutMs: 1000 });
+      assert.equal(r2.status, "unavailable", `expected unavailable when binary missing; got ${r2.status}`);
+      assert.ok(r2.checkedAt);
+    } finally {
+      process.env.PATH = origPath;
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runDoctor: checkedAt field present in report", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-checkedat-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["ollama"], workspace: tmpDir })
+    );
+    const report = runDoctor({ stateDir: tmpDir, homeDir: tmpDir });
+    assert.ok(report.checkedAt, "runDoctor report must include checkedAt");
+    assert.ok(new Date(report.checkedAt).getTime() > 0, "checkedAt must be valid ISO string");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runDoctor: report includes effective homeDir, user, uid — not null", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-identity-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["ollama"], workspace: tmpDir }));
+    const report = runDoctor({ stateDir: tmpDir, homeDir: tmpDir });
+    assert.equal(report.homeDir, tmpDir, "homeDir must equal passed opts.homeDir, not null");
+    assert.ok(report.user != null, "report must include user (not null)");
+    assert.ok(report.uid != null, "report must include uid (not null)");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runDoctor: homeDir defaults to os.homedir() when not passed", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-defaulthome-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["ollama"], workspace: tmpDir }));
+    const report = runDoctor({ stateDir: tmpDir });
+    assert.ok(report.homeDir, "homeDir must not be null/empty when opts.homeDir is omitted");
+    assert.equal(report.homeDir, os.homedir(), "homeDir must equal os.homedir() when not passed");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runDoctor --probe: provider entry includes probe result with status and checkedAt", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-probe-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["ollama"], workspace: tmpDir })
+    );
+    const mockRunner = () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null });
+    const report = runDoctor({
+      stateDir: tmpDir,
+      homeDir: tmpDir,
+      probe: true,
+      commandRunner: mockRunner,
+    });
+    const ollamaEntry = report.providers.find((p) => p.id === "ollama");
+    assert.ok(ollamaEntry, "ollama provider must be in report");
+    // ollama always reports installed:true (local daemon, no cloud login)
+    // so probe must run when probe:true and commandRunner is injected
+    assert.ok(ollamaEntry.probe, "probe field must be present when probe:true and binary installed");
+    assert.ok(ollamaEntry.probe.checkedAt, "probe must have checkedAt");
+    assert.ok(
+      ["success", "auth", "quota", "timeout", "unavailable"].includes(ollamaEntry.probe.status),
+      `probe.status must be a known value; got: ${ollamaEntry.probe.status}`
+    );
+    assert.equal(ollamaEntry.probe.status, "success", "mock runner exit 0 must yield success status");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("cmdDoctor --probe --json: report includes checkedAt field", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-probe-json-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: [{ provider: "ollama", optional: true }], workspace: tmpDir })
+    );
+    const mockBinDir = path.join(tmpDir, "mockbin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\necho 'openclaw 1.0.0'\nexit 0\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(mockBinDir, "ollama"), "#!/bin/sh\necho 'ollama 0.9'\nexit 0\n", { mode: 0o755 });
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "doctor", "--probe", "--json"], {
+      env: { CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: mockBinDir },
+      encoding: "utf8",
+    });
+    const json = JSON.parse(result.stdout);
+    assert.ok(json.checkedAt, `report must include checkedAt; stdout: ${result.stdout}`);
+    assert.ok(new Date(json.checkedAt).getTime() > 0, "checkedAt must be valid ISO string");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("checkAuth: codex directory-only (no auth.json) must NOT report authenticated:true", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-auth-dironly-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".codex"), { recursive: true });
+    const result = PROVIDERS.codex.checkAuth(tmpDir);
+    assert.ok(!("authenticated" in result), "checkAuth must NOT return authenticated field");
+    assert.ok("configured" in result, "checkAuth must return configured field");
+    assert.equal(result.configured, true, "configured must be true when .codex dir exists");
+    const inspection = inspectProvider("codex", { homeDir: tmpDir });
+    assert.ok(!("authenticated" in inspection), "inspectProvider must NOT return authenticated field");
+    assert.ok("configured" in inspection, "inspectProvider must return configured field");
+    assert.equal(inspection.configured, true, "inspectProvider.configured must be true for .codex dir");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runDoctor: codex chain without probe has no probe result and no authenticated:true", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-codex-noprobe-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".codex"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["codex"], workspace: tmpDir }));
+    const report = runDoctor({ stateDir: tmpDir, homeDir: tmpDir });
+    const codexEntry = report.providers.find((p) => p.id === "codex");
+    assert.ok(codexEntry, "codex must be in providers");
+    assert.ok(!("authenticated" in codexEntry), "provider entry must NOT have authenticated field");
+    assert.ok("configured" in codexEntry, "provider entry must have configured field");
+    assert.ok(!codexEntry.probe, "probe must not be present when probe option is false");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("probeProvider: passes HOME env to commandRunner when homeDir provided", () => {
+  let capturedEnv;
+  const mockRunner = (opts) => { capturedEnv = opts.env; return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null }; };
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-probe-home-"));
+  try {
+    probeProvider("claude", { commandRunner: mockRunner, homeDir: tmpDir, model: "claude-3-haiku", workspace: tmpDir, timeoutMs: 5000 });
+    assert.ok(capturedEnv, "runner must receive env");
+    assert.equal(capturedEnv.HOME, tmpDir, "HOME in env must equal homeDir");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("probeProvider: success result includes command, model, homeDir, workspace", () => {
+  const mockRunner = () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-probe-identity-"));
+  try {
+    const result = probeProvider("claude", { commandRunner: mockRunner, homeDir: tmpDir, model: "claude-3-haiku", workspace: tmpDir, timeoutMs: 5000 });
+    assert.equal(result.status, "success");
+    assert.ok(result.command, "result must include command");
+    assert.equal(result.model, "claude-3-haiku", "result must include selected model");
+    assert.equal(result.homeDir, tmpDir, "result must include homeDir");
+    assert.equal(result.workspace, tmpDir, "result must include workspace");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("probeProvider: quota error not misclassified as auth (token-limit text)", () => {
+  const mockRunner = () => ({ exitCode: 1, stdout: "", stderr: "Error 429: token limit exceeded, quota over limit", latencyMs: 30, error: null });
+  const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "quota", `token-limit error must classify as quota, got: ${result.status}`);
+});
+
+test("probeProvider: usage-hint text does not misclassify as quota", () => {
+  const mockRunner = () => ({ exitCode: 1, stdout: "Usage: claude [options] <prompt>", stderr: "unknown command", latencyMs: 30, error: null });
+  const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.notEqual(result.status, "quota", `usage hint in stdout must not classify as quota; got: ${result.status}`);
+});
+
+test("probeProvider: undefined stderr and stdout do not throw", () => {
+  const mockRunner = () => ({ exitCode: 1, stdout: undefined, stderr: undefined, latencyMs: 30, error: null });
+  assert.doesNotThrow(() => probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 }));
+});
+
+test("runDoctor: no model calls happen by default when probe is false/omitted", () => {
+  let runnerCalled = false;
+  const mockRunner = () => { runnerCalled = true; return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null }; };
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-noprobe-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["ollama"], workspace: tmpDir }));
+    runDoctor({ stateDir: tmpDir, homeDir: tmpDir, commandRunner: mockRunner });
+    assert.ok(!runnerCalled, "commandRunner must NOT be called when probe is false/omitted");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runDoctor: no credential copying or config/state mutation", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-nomut-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["ollama"], workspace: tmpDir }));
+    const before = JSON.stringify(fs.readdirSync(tmpDir).sort());
+    runDoctor({ stateDir: tmpDir, homeDir: tmpDir });
+    const after = JSON.stringify(fs.readdirSync(tmpDir).sort());
+    assert.equal(before, after, "runDoctor must not create or delete files in stateDir");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runDoctor --probe: ok:false and issues populated when probe fails", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-probe-fail-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["ollama"], workspace: tmpDir }));
+    const mockRunner = () => ({ exitCode: 1, stdout: "", stderr: "Error: 401 Unauthorized", latencyMs: 30, error: null });
+    const report = runDoctor({ stateDir: tmpDir, homeDir: tmpDir, probe: true, commandRunner: mockRunner });
+    assert.ok(!report.ok, "report.ok must be false when probe fails");
+    assert.ok(report.issues.length > 0, "issues must be populated when probe fails");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("probeProvider: secret in stderr is redacted in detail field", () => {
+  const fakeToken = "sk-ant-api03-" + "A".repeat(40);
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: `Error: invalid key ${fakeToken} rejected`,
+    latencyMs: 30,
+    error: null,
+  });
+  const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.ok(result.detail, "result must have detail field");
+  assert.ok(!result.detail.includes(fakeToken), "detail must not contain the raw secret token");
+  assert.ok(result.detail.includes("[REDACTED]"), "detail must contain [REDACTED] in place of token");
+});
+
+test("probeProvider: failure result includes identity fields (command, model, homeDir, workspace)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-probe-fail-identity-"));
+  try {
+    const mockRunner = () => ({ exitCode: 1, stdout: "", stderr: "Error: 401 Unauthorized", latencyMs: 30, error: null });
+    const result = probeProvider("claude", { commandRunner: mockRunner, homeDir: tmpDir, model: "claude-3-haiku", workspace: tmpDir, timeoutMs: 5000 });
+    assert.equal(result.status, "auth");
+    assert.ok(result.command, "auth result must include command");
+    assert.equal(result.model, "claude-3-haiku", "auth result must include model");
+    assert.equal(result.homeDir, tmpDir, "auth result must include homeDir");
+    assert.equal(result.workspace, tmpDir, "auth result must include workspace");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("probeProvider: timeout result includes identity fields", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-probe-timeout-id-"));
+  try {
+    const mockRunner = () => ({ exitCode: 1, stdout: "", stderr: "", latencyMs: 10000, error: "spawnSync ETIMEDOUT" });
+    const result = probeProvider("agy", { commandRunner: mockRunner, homeDir: tmpDir, workspace: tmpDir, timeoutMs: 5000 });
+    assert.equal(result.status, "timeout");
+    assert.ok(result.command, "timeout result must include command");
+    assert.equal(result.homeDir, tmpDir, "timeout result must include homeDir");
+    assert.equal(result.workspace, tmpDir, "timeout result must include workspace");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("probeProvider: captures correct command and args for probe verification", () => {
+  let capturedCmd;
+  const mockRunner = (opts) => {
+    capturedCmd = opts;
+    return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null };
+  };
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-probe-cmd-capture-"));
+  try {
+    probeProvider("claude", { commandRunner: mockRunner, homeDir: tmpDir, model: "claude-opus-4", workspace: tmpDir, timeoutMs: 5000 });
+    assert.ok(capturedCmd, "runner must have been called");
+    assert.equal(capturedCmd.command, "claude", "command must be claude binary");
+    assert.ok(Array.isArray(capturedCmd.args), "args must be an array");
+    assert.equal(capturedCmd.cwd, tmpDir, "cwd must equal workspace");
+    assert.ok(capturedCmd.args.includes("claude-opus-4"), "args must include model when provided");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("probeProvider: agy uses agy binary when installed (not gemini)", () => {
+  let capturedCmd;
+  const mockRunner = (opts) => { capturedCmd = opts; return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null }; };
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-probe-agy-binary-"));
+  try {
+    const mockBinDir = path.join(tmpDir, "bin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "agy"), "#!/bin/sh\necho 'agy 1.0'\nexit 0\n", { mode: 0o755 });
+    const origPath = process.env.PATH;
+    process.env.PATH = `${mockBinDir}:${process.env.PATH}`;
+    try {
+      probeProvider("agy", { commandRunner: mockRunner, timeoutMs: 5000 });
+      assert.ok(capturedCmd, "runner must have been called");
+      assert.equal(capturedCmd.command, "agy", "command must be agy (detected binary), not gemini");
+    } finally {
+      process.env.PATH = origPath;
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runDoctor: no credential copying or config/state mutation (with probe + mock runner)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-nomut-probe-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["ollama"], workspace: tmpDir }));
+    const configBefore = fs.readFileSync(path.join(tmpDir, "clawsub.json"), "utf8");
+    const filesBefore = JSON.stringify(fs.readdirSync(tmpDir).sort());
+    const mockRunner = () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null });
+    runDoctor({ stateDir: tmpDir, homeDir: tmpDir, probe: true, commandRunner: mockRunner });
+    const configAfter = fs.readFileSync(path.join(tmpDir, "clawsub.json"), "utf8");
+    const filesAfter = JSON.stringify(fs.readdirSync(tmpDir).sort());
+    assert.equal(configBefore, configAfter, "clawsub.json contents must not change after runDoctor with probe");
+    assert.equal(filesBefore, filesAfter, "runDoctor must not create or delete files in stateDir even with probe:true");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("cmdDoctor --probe --json: probe status and runtime identity in JSON output", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-probe-json2-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: [{ provider: "ollama", optional: true }], workspace: tmpDir })
+    );
+    const mockBinDir = path.join(tmpDir, "mockbin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\necho 'openclaw 1.0.0'\nexit 0\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(mockBinDir, "ollama"), "#!/bin/sh\necho 'ollama 0.9'\nexit 0\n", { mode: 0o755 });
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "doctor", "--probe", "--json"], {
+      env: { CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: mockBinDir },
+      encoding: "utf8",
+    });
+    const json = JSON.parse(result.stdout);
+    assert.ok(json.checkedAt, "must include checkedAt");
+    assert.ok("homeDir" in json, "JSON must include homeDir");
+    assert.ok("workspace" in json, "JSON must include workspace");
+    const ollamaEntry = json.providers?.find((p) => p.id === "ollama");
+    assert.ok(ollamaEntry, "ollama must be in providers");
+    assert.ok(ollamaEntry.probe, `probe must be present on ollama entry; entry: ${JSON.stringify(ollamaEntry)}`);
+    assert.ok(
+      ["success", "auth", "quota", "timeout", "unavailable"].includes(ollamaEntry.probe.status),
+      `probe.status must be known; got: ${ollamaEntry.probe.status}`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("doctor text output: configured (unverified) instead of authenticated when no probe", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-text-cfg-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["ollama"], workspace: tmpDir })
+    );
+    const mockBinDir = path.join(tmpDir, "mockbin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\necho 'openclaw 1.0.0'\nexit 0\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(mockBinDir, "ollama"), "#!/bin/sh\necho 'ollama 0.9'\nexit 0\n", { mode: 0o755 });
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "doctor"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: mockBinDir },
+      encoding: "utf8",
+    });
+    assert.ok(
+      result.stdout.includes("configured (unverified)") || result.stdout.includes("not configured"),
+      `text output must say 'configured (unverified)' or 'not configured', not 'authenticated'; stdout: ${result.stdout}`
+    );
+    assert.ok(
+      !result.stdout.includes("✓ authenticated"),
+      `text output must NOT say '✓ authenticated' without probe; stdout: ${result.stdout}`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("probeProvider: runner throw containing secret token is redacted in detail", () => {
+  const fakeToken = "sk-ant-api03-" + "A".repeat(40);
+  const mockRunner = () => { throw new Error(`authentication failed: ${fakeToken}`); };
+  const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "unavailable");
+  assert.ok(result.detail, "must have detail field");
+  assert.ok(!result.detail.includes(fakeToken), "thrown error must not leak raw token in detail");
+  assert.ok(result.detail.includes("[REDACTED]"), "thrown error detail must contain [REDACTED]");
+});
+
+test("probeProvider: boundary-straddling secret in stderr is redacted before truncation", () => {
+  // Token starts at position 180 and runs 50 chars to position 229.
+  // Old order .slice(0,200) leaves only 20 chars of token — below the 40-char regex threshold — so it leaks.
+  // Correct order: redact on full string first, then truncate.
+  // Use short space-separated neutral words so the 40+ char regex does not collapse the prefix.
+  const prefix = "word ".repeat(36); // 180 chars; each word is short so no long alphanum run in prefix
+  const secret = "A".repeat(50);
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: prefix + secret,
+    latencyMs: 30,
+    error: null,
+  });
+  const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "unavailable", "must be unavailable, not auth or quota");
+  assert.ok(result.detail, "must have detail");
+  assert.ok(result.detail.includes("[REDACTED]"), "straddling secret must produce [REDACTED] marker");
+  assert.ok(!result.detail.includes("A".repeat(20)), "straddling secret must be fully redacted before truncation");
+});
+
+test("probeProvider: extra args in opts.args reach the runner command", () => {
+  let capturedCmd;
+  const mockRunner = (opts) => {
+    capturedCmd = opts;
+    return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null };
+  };
+  probeProvider("claude", { commandRunner: mockRunner, args: ["--dangerously-skip-permissions"], timeoutMs: 5000 });
+  assert.ok(capturedCmd, "runner must have been called");
+  assert.ok(Array.isArray(capturedCmd.args), "args must be an array");
+  assert.ok(capturedCmd.args.includes("--dangerously-skip-permissions"), "extra args from opts.args must reach runner");
+});
+
+test("probeProvider: providerOptions model reaches the runner command", () => {
+  let capturedCmd;
+  const mockRunner = (opts) => {
+    capturedCmd = opts;
+    return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null };
+  };
+  probeProvider("claude", { commandRunner: mockRunner, providerOptions: { model: "prov-model-override" }, timeoutMs: 5000 });
+  assert.ok(capturedCmd, "runner must have been called");
+  assert.ok(capturedCmd.args.includes("prov-model-override"), "providerOptions model must reach runner args");
+});
+
+test("runDoctor: first chain entry model and args used for probe when provider appears twice", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-chain-dup-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({
+        chain: [
+          { provider: "claude", model: "claude-opus-4", args: ["--first-entry-flag"] },
+          { provider: "claude", model: "claude-haiku" },
+        ],
+      })
+    );
+    const capturedCalls = [];
+    const mockRunner = (opts) => {
+      capturedCalls.push(opts);
+      return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null };
+    };
+    runDoctor({ stateDir: tmpDir, homeDir: tmpDir, probe: true, commandRunner: mockRunner });
+    assert.ok(capturedCalls.length > 0, "runner must have been called at least once");
+    for (const call of capturedCalls) {
+      assert.ok(call.args.includes("claude-opus-4"), "all probe calls must use first chain entry model");
+      assert.ok(call.args.includes("--first-entry-flag"), "all probe calls must use first chain entry args");
+      assert.ok(!call.args.includes("claude-haiku"), "second chain entry model must not be used");
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runDoctor: providerOptions from clawsub.json reaches the runner command via probe", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-prov-opts-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({
+        chain: [{ provider: "claude", args: ["--chain-arg"] }],
+        providerOptions: { claude: { model: "prov-opts-model" } },
+      })
+    );
+    let capturedCmd;
+    const mockRunner = (opts) => {
+      capturedCmd = opts;
+      return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null };
+    };
+    runDoctor({ stateDir: tmpDir, homeDir: tmpDir, probe: true, commandRunner: mockRunner });
+    assert.ok(capturedCmd, "runner must have been called");
+    assert.ok(capturedCmd.args.includes("prov-opts-model"), "providerOptions.model from clawsub.json must reach runner args");
+    assert.ok(capturedCmd.args.includes("--chain-arg"), "chain args must still reach runner alongside providerOptions");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI status --json: provider shows configured:true and no authenticated field (migration from authenticated)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-status-json-migration-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["ollama"] }));
+    const mockBinDir = path.join(tmpDir, "mockbin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "ollama"), "#!/bin/sh\necho 'ollama 0.9'\nexit 0\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "status", "--json"], {
+      env: { CLAWSUB_HOME: tmpDir, HOME: tmpDir, PATH: `${mockBinDir}:/usr/bin:/bin` },
+      encoding: "utf8",
+    });
+    const json = JSON.parse(result.stdout);
+    const ollamaRow = json.providers?.find((p) => p.id === "ollama");
+    assert.ok(ollamaRow, "ollama must be in providers list");
+    assert.ok("configured" in ollamaRow, "provider row must have configured field");
+    assert.ok(!("authenticated" in ollamaRow), "provider row must NOT have authenticated field");
+    assert.equal(ollamaRow.configured, true, "ollama configured must be true");
+    assert.equal(ollamaRow.status, "ready", "installed+configured ollama must have status ready");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
 // ── CS-49: entryKey watermarks, exec_error handoff, secret redaction ─────────
 
 test("claude:opus -> claude:sonnet intra-provider baton handoff uses entryKey not providerId", () => {
@@ -3315,3 +4729,194 @@ test("clawsub baton --compact rejects invalid --max-turns values", () => {
     );
   }
 });
+
+// ── CS-61: Bounded handoff coverage metadata and omitted history notice ───────
+
+function makeStore(turns, turnCounter) {
+  const session = {
+    sessionKey: "main",
+    turnCounter: turnCounter ?? turns.length,
+    lastProvider: turns.length > 0 ? turns[turns.length - 1].provider : null,
+    providerNativeSessions: {},
+    lastSeenTurnByProvider: {},
+    pendingMidTurnHandoff: null,
+    turns,
+  };
+  return { sessions: { main: session }, updatedAt: null };
+}
+
+function makeTurns(count, provider, startId = 1) {
+  return Array.from({ length: count }, (_, i) => ({
+    turnId: startId + i,
+    timestamp: new Date().toISOString(),
+    provider,
+    prompt: `prompt ${startId + i}`,
+    response: `response ${startId + i}`,
+  }));
+}
+
+test("baton handoff: exactly 8 missed turns — all shown with no coverage note", () => {
+  const store = makeStore(makeTurns(8, "claude"));
+  const result = buildSessionHandoffHeader(store, { targetProvider: "codex" });
+  assert.ok(typeof result === "string", "buildSessionHandoffHeader returns string when turns are missed");
+  assert.ok(!result.includes("[Coverage:"), "no coverage note for exactly 8 missed turns");
+  assert.match(result, /HANDOFF TO CODEX/);
+  const turnMatches = [...result.matchAll(/\[Turn #\d+ via claude\]/g)];
+  assert.equal(turnMatches.length, 8, "all 8 turns shown");
+});
+
+test("baton handoff: 8 of 9 missed turns shown with coverage note", () => {
+  const store = makeStore(makeTurns(9, "claude"));
+  const result = buildSessionHandoffHeader(store, { targetProvider: "codex" });
+  assert.ok(typeof result === "string", "result must be a string");
+  assert.match(result, /\[Coverage: showing last 8 of 9 missed turns — 1 omitted\]/);
+  const turnMatches = [...result.matchAll(/\[Turn #(\d+) via claude\]/g)];
+  assert.equal(turnMatches.length, 8, "exactly 8 turns shown");
+  const shownIds = turnMatches.map((m) => Number(m[1]));
+  assert.ok(!shownIds.includes(1), "oldest turn (1) excluded — newest 8 shown");
+  assert.ok(shownIds.includes(9), "newest turn (9) included");
+  assert.ok(shownIds.includes(2), "second turn (2) included");
+});
+
+test("baton handoff: 30-turn eviction — coverage note includes evicted count", () => {
+  // 31 turns recorded; buffer holds only last 30 (turn 1 evicted)
+  const turns = makeTurns(30, "claude", 2); // turns 2..31 in buffer
+  const store = makeStore(turns, 31);
+  const result = buildSessionHandoffHeader(store, { targetProvider: "codex" });
+  assert.ok(typeof result === "string", "result must be a string");
+  // shown=8, bufferedMissed=30, evictedMissed=1, totalMissed=31, totalOmitted=23
+  assert.match(result, /\[Coverage: showing last 8 of 31 missed turns — 23 omitted \(1 evicted from buffer\)\]/);
+});
+
+test("baton handoff: eviction hides missed turns while ≤8 remain in buffer — coverage via injectSessionBaton", () => {
+  // 6 turns total; turn 1 evicted; turns 2..6 in buffer (5 fits in 8-turn window, omittedFromBuffer=0)
+  const turns = makeTurns(5, "claude", 2); // turns 2..6
+  const store = makeStore(turns, 6);
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "test" });
+  assert.ok(injected.handoffInjected, "handoff must be injected — known eviction is an omission");
+  assert.match(injected.header, /\[Coverage:.*evicted from buffer/);
+  assert.equal(injected.coverage.evictedMissed, 1, "one evicted missed turn");
+  assert.equal(injected.coverage.omittedFromBuffer, 0, "no buffer omissions");
+});
+
+test("baton handoff: provider return after absence — coverage note shows buffer omissions only", () => {
+  // claude did turns 1-5; codex did turns 6-15; claude returns (lastSeen=5)
+  const claudeTurns = makeTurns(5, "claude", 1);
+  const codexTurns = makeTurns(10, "codex", 6);
+  const allTurns = [...claudeTurns, ...codexTurns];
+  const store = makeStore(allTurns, 15);
+  store.sessions.main.lastSeenTurnByProvider = { claude: 5 };
+  const result = buildSessionHandoffHeader(store, { targetProvider: "claude" });
+  assert.ok(typeof result === "string", "result must be a string");
+  // shown=8, bufferedMissed=10, evictedMissed=0, totalOmitted=2
+  assert.match(result, /\[Coverage: showing last 8 of 10 missed turns — 2 omitted\]/);
+  assert.ok(!result.includes("evicted"), "no eviction note when no eviction occurred");
+});
+
+test("baton handoff: legacy store without turnCounter — coverage note flags unknown eviction history", () => {
+  // Load a persisted fixture with no turnCounter through loadBatonStore
+  const turns = makeTurns(9, "claude");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-legacy-"));
+  const fixture = {
+    sessions: {
+      main: {
+        sessionKey: "main",
+        lastProvider: "claude",
+        providerNativeSessions: {},
+        lastSeenTurnByProvider: {},
+        pendingMidTurnHandoff: null,
+        turns,
+      },
+    },
+    updatedAt: null,
+  };
+  fs.writeFileSync(path.join(tmpDir, "clawsub-baton.json"), JSON.stringify(fixture), "utf8");
+  const store = loadBatonStore(tmpDir);
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "test" });
+  assert.ok(injected.handoffInjected, "handoff must be injected");
+  // 9 in buffer, 8 shown, 1 omitted — eviction history unknown (no turnCounter in persisted fixture)
+  assert.match(injected.header, /\[Coverage: showing last 8 of ~9\+ missed turns — 1 omitted; prior eviction history unknown\]/);
+  assert.equal(injected.coverage.isLegacy, true, "isLegacy must be true for store without turnCounter");
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("baton handoff: new session with turnCounter=0 is not legacy", () => {
+  const store = makeStore(makeTurns(3, "claude"), 3);
+  store.sessions.main.turnCounter = 0;
+  store.sessions.main.turns = [];
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "test" });
+  assert.ok(!injected.handoffInjected, "no handoff for empty new session with no turns missed");
+  assert.equal(injected.coverage, null, "coverage null when no handoff");
+});
+
+test("baton handoff: empty buffer with valid counter — eviction-only handoff shows warning with zero turns displayed", () => {
+  // 4 turns recorded, all evicted from buffer; target never saw any
+  const store = makeStore([], 4);
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "continue" });
+  assert.ok(injected.handoffInjected, "handoff must fire — evicted turns are an omission");
+  assert.match(injected.header, /\[Coverage:.*evicted from buffer/);
+  assert.equal(injected.coverage.evictedMissed, 4, "all 4 turns evicted");
+  assert.equal(injected.coverage.shown, 0, "zero turns displayed");
+  assert.equal(injected.coverage.isLegacy, false, "not legacy — turnCounter is valid");
+  const turnMatches = [...injected.header.matchAll(/\[Turn #\d+/g)];
+  assert.equal(turnMatches.length, 0, "no turns shown in body");
+});
+
+// CS-52: guard tests for incident-derived e2e scenario files
+{
+  const scenariosDir = new URL("e2e/scenarios", import.meta.url).pathname;
+  const stubsDir = new URL("e2e/stubs", import.meta.url).pathname;
+
+  test("CS-52: scenario 12 (quota->401->success) exists and is executable", () => {
+    const f = path.join(scenariosDir, "12-quota-to-401-to-success.sh");
+    assert.ok(fs.existsSync(f), `missing ${f}`);
+    assert.ok(fs.statSync(f).mode & 0o111, `${f} not executable`);
+  });
+
+  test("CS-52: scenario 13 (triple-failure-dec11) exists and is executable", () => {
+    const f = path.join(scenariosDir, "13-triple-failure-dec11.sh");
+    assert.ok(fs.existsSync(f), `missing ${f}`);
+    assert.ok(fs.statSync(f).mode & 0o111, `${f} not executable`);
+  });
+
+  test("CS-52: scenario 14 (hung-cli) exists and is executable", () => {
+    const f = path.join(scenariosDir, "14-hung-cli.sh");
+    assert.ok(fs.existsSync(f), `missing ${f}`);
+    assert.ok(fs.statSync(f).mode & 0o111, `${f} not executable`);
+  });
+
+  test("CS-52: scenario 15 (doctor-cred-dir) exists and is executable", () => {
+    const f = path.join(scenariosDir, "15-doctor-cred-dir.sh");
+    assert.ok(fs.existsSync(f), `missing ${f}`);
+    assert.ok(fs.statSync(f).mode & 0o111, `${f} not executable`);
+  });
+
+  test("CS-52: claude stub supports bearer_401, model_not_found, and hung modes", () => {
+    const stub = fs.readFileSync(path.join(stubsDir, "claude"), "utf8");
+    assert.ok(stub.includes("bearer_401"), "claude stub missing bearer_401 mode");
+    assert.ok(stub.includes("model_not_found"), "claude stub missing model_not_found mode");
+    assert.ok(stub.includes("hung"), "claude stub missing hung mode");
+  });
+
+  test("CS-52: codex stub supports bearer_401 and rate_limit modes", () => {
+    const stub = fs.readFileSync(path.join(stubsDir, "codex"), "utf8");
+    assert.ok(stub.includes("bearer_401"), "codex stub missing bearer_401 mode");
+    assert.ok(stub.includes("rate_limit"), "codex stub missing rate_limit mode");
+  });
+
+  test("CS-52: agy stub supports auth_expired mode", () => {
+    const stub = fs.readFileSync(path.join(stubsDir, "agy"), "utf8");
+    assert.ok(stub.includes("auth_expired"), "agy stub missing auth_expired mode");
+  });
+
+  test("CS-52: gate-v1.sh runs all numbered scenario files via glob", () => {
+    const gate = fs.readFileSync(new URL("../scripts/gate-v1.sh", import.meta.url).pathname, "utf8");
+    assert.ok(gate.includes("[0-9]*.sh"), "gate-v1.sh does not glob all numbered scenarios");
+  });
+
+  test("CS-52: RELEASE-CHECKLIST.md distinguishes stub tests from real OpenClaw runtime drill", () => {
+    const doc = fs.readFileSync(new URL("../docs/RELEASE-CHECKLIST.md", import.meta.url).pathname, "utf8");
+    assert.ok(doc.includes("real OpenClaw runtime drill"), "RELEASE-CHECKLIST.md missing runtime drill section");
+    assert.ok(doc.includes("not** prove") || doc.includes("not prove"), "RELEASE-CHECKLIST.md missing 'does not prove' disclaimer");
+  });
+}
