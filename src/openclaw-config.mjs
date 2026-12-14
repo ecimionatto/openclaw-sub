@@ -243,13 +243,52 @@ export function inspectOpenClawJson(parsed, opts = {}) {
     }
   }
 
-  const hasAgyCli = loadPaths.some((p) => typeof p === "string" && p.includes("agy-cli"));
-  if (!hasAgyCli) {
+  const entries = parsed?.plugins?.entries ?? {};
+  const nativeEntry = entries["openclaw-sub"];
+  const hasLoadPath = loadPaths.some(
+    (p) => typeof p === "string" && (p.includes("openclaw-sub") || p.includes("agy-cli"))
+  );
+  const inlineCliBackends = parsed?.agents?.defaults?.cliBackends;
+  const hasInlineCliBackend = Array.isArray(inlineCliBackends) && inlineCliBackends.includes("agy-cli");
+  const nativeEntryEnabled = nativeEntry !== undefined && nativeEntry?.enabled !== false;
+  const pluginDetected = nativeEntryEnabled || hasLoadPath || hasInlineCliBackend;
+
+  if (!pluginDetected) {
     issues.push(
-      "openclaw.json: plugins.load.paths does not include an agy-cli plugin path."
+      'openclaw.json: openclaw-sub plugin not found via plugins.entries["openclaw-sub"], plugins.load.paths (openclaw-sub/agy-cli), or agents.defaults.cliBackends.'
     );
     recommendations.push(
-      "Add the agy-cli plugin path to plugins.load.paths in ~/.openclaw/openclaw.json."
+      "Install via `openclaw plugins install openclaw-sub` or add the agy-cli plugin path to plugins.load.paths in ~/.openclaw/openclaw.json."
+    );
+  }
+
+  if (nativeEntry !== undefined && nativeEntry?.enabled === false) {
+    issues.push(
+      "openclaw.json: plugins.entries.openclaw-sub.enabled is false — plugin is disabled."
+    );
+    recommendations.push(
+      "Set plugins.entries.openclaw-sub.enabled = true in ~/.openclaw/openclaw.json or run `openclaw plugins install openclaw-sub`."
+    );
+  }
+
+  const denyList = Array.isArray(parsed?.plugins?.deny) ? parsed.plugins.deny : [];
+  if (denyList.includes("openclaw-sub") || denyList.includes("agy-cli")) {
+    const blocked = denyList.includes("openclaw-sub") ? "openclaw-sub" : "agy-cli";
+    issues.push(
+      `openclaw.json: plugins.deny contains "${blocked}" — openclaw-sub is blocked from loading.`
+    );
+    recommendations.push(
+      `Remove "${blocked}" from plugins.deny in ~/.openclaw/openclaw.json.`
+    );
+  }
+
+  const allowList = Array.isArray(parsed?.plugins?.allow) ? parsed.plugins.allow : [];
+  if (allowList.length > 0 && !allowList.includes("openclaw-sub") && !allowList.includes("agy-cli")) {
+    issues.push(
+      'openclaw.json: plugins.allow is non-empty but omits "openclaw-sub" and "agy-cli" — plugin will be blocked.'
+    );
+    recommendations.push(
+      'Add "openclaw-sub" to plugins.allow in ~/.openclaw/openclaw.json.'
     );
   }
 

@@ -771,6 +771,78 @@ test("inspectOpenClawJson reports missing agy-cli plugin path when absent from l
   );
 });
 
+test("inspectOpenClawJson: native plugins.entries[\"openclaw-sub\"] clears missing-plugin issue", () => {
+  const cfg = { plugins: { entries: { "openclaw-sub": { enabled: true } } } };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    !res.issues.some((i) => i.includes("openclaw-sub plugin not found")),
+    "No missing-plugin issue when plugins.entries[\"openclaw-sub\"] is present and enabled"
+  );
+});
+
+test("inspectOpenClawJson: plugins.load.paths with openclaw-sub path clears missing-plugin issue", () => {
+  const cfg = { plugins: { load: { paths: ["/usr/local/lib/openclaw-sub/index.js"] } } };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    !res.issues.some((i) => i.includes("openclaw-sub plugin not found")),
+    "No missing-plugin issue when load.paths includes openclaw-sub"
+  );
+});
+
+test("inspectOpenClawJson: agents.defaults.cliBackends [agy-cli] clears missing-plugin issue", () => {
+  const cfg = { agents: { defaults: { cliBackends: ["agy-cli"] } } };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    !res.issues.some((i) => i.includes("openclaw-sub plugin not found")),
+    "No missing-plugin issue when agents.defaults.cliBackends includes agy-cli"
+  );
+});
+
+test("inspectOpenClawJson: plugins.deny blocking openclaw-sub reports issue", () => {
+  const cfg = {
+    plugins: {
+      load: { paths: ["/usr/local/lib/agy-cli/entry.js"] },
+      deny: ["openclaw-sub"],
+    },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    res.issues.some((i) => /plugins\.deny.*openclaw-sub/.test(i)),
+    "Should report deny issue when openclaw-sub is in plugins.deny"
+  );
+  assert.ok(
+    res.recommendations.some((r) => r.includes("plugins.deny")),
+    "Should recommend removing from plugins.deny"
+  );
+});
+
+test("inspectOpenClawJson: non-empty plugins.allow omitting openclaw-sub and agy-cli reports issue", () => {
+  const cfg = {
+    plugins: {
+      load: { paths: ["/usr/local/lib/agy-cli/entry.js"] },
+      allow: ["some-other-plugin"],
+    },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    res.issues.some((i) => /plugins\.allow.*omits/.test(i)),
+    "Should report allow-omission issue when plugins.allow is non-empty and misses openclaw-sub/agy-cli"
+  );
+});
+
+test("inspectOpenClawJson: plugins.entries.openclaw-sub.enabled false reports disabled issue", () => {
+  const cfg = { plugins: { entries: { "openclaw-sub": { enabled: false } } } };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    res.issues.some((i) => /plugins\.entries\.openclaw-sub\.enabled.*false/.test(i)),
+    "Should report disabled issue when plugins.entries.openclaw-sub.enabled is false"
+  );
+  assert.ok(
+    res.issues.some((i) => i.includes("openclaw-sub plugin not found")),
+    "Should also report missing-plugin issue since disabled entry does not count as detected"
+  );
+});
+
 test("generateSystemdService produces a drop-in conf with [Service] Environment=PATH", () => {
   const fakeRunner = (cmd) => { throw new Error(`not found: ${cmd}`); };
   const result = generateSystemdService({ nodeBinDir: "/usr/local/bin", checkGateway: false, runner: fakeRunner });
