@@ -17,12 +17,15 @@ export STUB_CLAUDE_MODE=success
 # Create credential directory for claude but keep the binary off PATH
 mkdir -p "$HOME/.claude"
 
-# Use an empty bin dir + node dir so clawsub can run but claude binary is not found
-NODE_DIR=$(dirname "$(command -v node)")
-EMPTY_BIN="$WORK/s15-emptybin"
-mkdir -p "$EMPTY_BIN"
+# Build an isolated bin dir with only the tools needed to run clawsub (node, bash, sh).
+# Deliberately excludes claude so that doctor sees a missing binary regardless of global installs.
+ISOLATED_BIN="$WORK/s15-isolatedbin"
+mkdir -p "$ISOLATED_BIN"
+ln -sf "$(command -v node)" "$ISOLATED_BIN/node"
+ln -sf "$(command -v bash)" "$ISOLATED_BIN/bash"
+ln -sf "$(command -v sh)" "$ISOLATED_BIN/sh"
 
-DOCTOR_OUT=$(CLAWSUB_HOME="$SCENARIO_HOME" HOME="$HOME" PATH="$EMPTY_BIN:$NODE_DIR:/bin" \
+DOCTOR_OUT=$(CLAWSUB_HOME="$SCENARIO_HOME" HOME="$HOME" PATH="$ISOLATED_BIN" \
   "$CLAWSUB" doctor --json 2>&1) || DOCTOR_EXIT=$?
 DOCTOR_EXIT=${DOCTOR_EXIT:-0}
 
@@ -33,11 +36,11 @@ DOCTOR_EXIT=${DOCTOR_EXIT:-0}
 node -e "
   const d = JSON.parse(process.argv[1]);
   if (d.ok !== false) { console.error('expected ok=false, got: ' + d.ok); process.exit(1); }
-  const issues = JSON.stringify(d.issues || d);
-  if (!issues.includes('claude')) { console.error('issues do not mention claude provider: ' + issues); process.exit(1); }
-" "$DOCTOR_OUT" && pass "doctor JSON names claude in issues when cred dir exists but binary missing" \
+  if (!Array.isArray(d.issues)) { console.error('d.issues missing or not array: ' + JSON.stringify(d.issues)); process.exit(1); }
+  const issues = d.issues.join(' ');
+  if (!issues.toLowerCase().includes('claude')) { console.error('issues do not mention claude provider: ' + issues); process.exit(1); }
+  const p = (d.providers || []).find(p => p.id === 'claude');
+  if (!p) { console.error('claude provider entry missing from JSON: ' + JSON.stringify(d.providers)); process.exit(1); }
+  if (p.installed !== false) { console.error('claude provider.installed expected false, got: ' + p.installed); process.exit(1); }
+" "$DOCTOR_OUT" && pass "doctor JSON: claude provider entry has installed=false and issues mention claude" \
   || fail "doctor JSON unexpected: $DOCTOR_OUT"
-
-echo "$DOCTOR_OUT" | grep -qiE "\.claude|cred|config|direct" \
-  && pass "doctor output references credential/config directory" \
-  || fail "doctor output does not mention credential directory: $DOCTOR_OUT"

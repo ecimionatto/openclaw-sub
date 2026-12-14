@@ -36,3 +36,20 @@ AGY_N=$(grep -n "^agy " "$STUB_LOG" | head -1 | cut -d: -f1)
 [ "$CLAUDE_N" -lt "$CODEX_N" ] && [ "$CODEX_N" -lt "$AGY_N" ] \
   && pass "invocation order: claude -> codex -> agy" \
   || fail "wrong invocation order: claude=$CLAUDE_N codex=$CODEX_N agy=$AGY_N"
+
+# Assert failure classification recorded in state
+STATE_FILE="$SCENARIO_HOME/clawsub-state.json"
+[ -f "$STATE_FILE" ] || fail "state file not written: $STATE_FILE"
+node -e "
+  const s = JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8'));
+  const claude = s.providers?.claude?.status;
+  const codex = s.providers?.codex?.status;
+  if (!['quota_exhausted','cooldown'].includes(claude)) {
+    console.error('claude status not quota-class (got: ' + claude + ')'); process.exit(1);
+  }
+  if (codex !== 'auth_expired') {
+    console.error('codex status not auth_expired (got: ' + codex + ')'); process.exit(1);
+  }
+" "$STATE_FILE" \
+  && pass "failure classification: claude=quota-class codex=auth_expired" \
+  || fail "unexpected provider statuses in $STATE_FILE"

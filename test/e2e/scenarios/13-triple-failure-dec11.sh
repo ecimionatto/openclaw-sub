@@ -37,3 +37,26 @@ AGY_N=$(grep -n "^agy " "$STUB_LOG" | head -1 | cut -d: -f1)
 echo "$OUT" | grep -qiE "All configured subscription CLIs|all.*quota cooldown|no provider|all.*unavailable|all.*failed" \
   && pass "output contains all-failed message" \
   || fail "output lacks all-failed message: $OUT"
+
+# Assert failure classification recorded in state
+STATE_FILE="$SCENARIO_HOME/clawsub-state.json"
+[ -f "$STATE_FILE" ] || fail "state file not written: $STATE_FILE"
+node -e "
+  const s = JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8'));
+  const claude = s.providers?.claude?.status;
+  const codex = s.providers?.codex?.status;
+  const agy = s.providers?.agy?.status;
+  // model_not_found is not a quota/auth error -> classified as error or exec_error
+  if (!['error','exec_error'].includes(claude)) {
+    console.error('claude status not exec-error-class (got: ' + claude + ')'); process.exit(1);
+  }
+  // rate_limit is a quota error -> cooldown or quota_exhausted
+  if (!['cooldown','quota_exhausted'].includes(codex)) {
+    console.error('codex status not quota-class (got: ' + codex + ')'); process.exit(1);
+  }
+  if (agy !== 'auth_expired') {
+    console.error('agy status not auth_expired (got: ' + agy + ')'); process.exit(1);
+  }
+" "$STATE_FILE" \
+  && pass "failure classification: claude=exec-error codex=quota-class agy=auth_expired" \
+  || fail "unexpected provider statuses in $STATE_FILE"

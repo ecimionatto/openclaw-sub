@@ -28,8 +28,7 @@ case "$1" in
         exit 1
         ;;
       hung)
-        sleep 60
-        exit 0
+        exec sleep 60
         ;;
       success)
         echo "stub-claude-response: ok"
