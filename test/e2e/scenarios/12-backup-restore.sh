@@ -111,6 +111,11 @@ NOTE_CONTENT=$(cat "$RESTORE_WORKSPACE/memory/note.md")
   || fail "12c: memory/note.md content mismatch: $NOTE_CONTENT"
 
 # ── 12d: restored environment produces valid doctor output ────────────────────
+# Fake auth files so at least one provider appears authenticated (mirrors run.sh setup)
+mkdir -p "$SCENARIO_ORIG_HOME/.claude"
+echo '{"oauthAccount":{}}' > "$SCENARIO_ORIG_HOME/.claude.json"
+export HOME="$SCENARIO_ORIG_HOME"
+
 DOCTOR_OUT=$("$CLAWSUB" doctor --json 2>&1) && DOCTOR_EXIT=0 || DOCTOR_EXIT=$?
 
 [ "$DOCTOR_EXIT" -eq 0 ] \
