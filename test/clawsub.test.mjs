@@ -907,12 +907,49 @@ test("inspectOpenClawJson: plugins.entries.openclaw-sub.enabled false reports di
     "Should report disabled issue when plugins.entries.openclaw-sub.enabled is false"
   );
   assert.ok(
-    res.recommendations.some((r) => r.includes("openclaw-sub")),
-    "Recommendation for disabled entry should reference the affected plugin ID (openclaw-sub)"
+    res.recommendations.some((r) => r.includes("plugins.entries.openclaw-sub.enabled = true")),
+    "Recommendation must direct the user to set plugins.entries.openclaw-sub.enabled = true"
   );
   assert.ok(
     res.issues.some((i) => i.includes("openclaw-sub plugin not found")),
     "Should also report missing-plugin issue since disabled entry does not count as detected"
+  );
+});
+
+test("inspectOpenClawJson: plugins.entries.agy-cli.enabled false reports agy-cli disabled recommendation", () => {
+  const cfg = {
+    plugins: {
+      load: { paths: ["/usr/local/lib/agy-cli/entry.js"] },
+      entries: { "agy-cli": { enabled: false } },
+    },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    res.issues.some((i) => /plugins\.entries\.agy-cli\.enabled.*false/.test(i)),
+    "Should report disabled issue for agy-cli"
+  );
+  assert.ok(
+    res.recommendations.some((r) => r.includes("plugins.entries.agy-cli.enabled = true")),
+    "Recommendation must direct the user to set plugins.entries.agy-cli.enabled = true"
+  );
+});
+
+test("inspectOpenClawJson: mixed config — openclaw-sub entry disabled + agy-cli load path + deny agy-cli reports deny for agy-cli", () => {
+  const cfg = {
+    plugins: {
+      entries: { "openclaw-sub": { enabled: false } },
+      load: { paths: ["/usr/local/lib/agy-cli/entry.js"] },
+      deny: ["agy-cli"],
+    },
+  };
+  const res = inspectOpenClawJson(cfg);
+  assert.ok(
+    res.issues.some((i) => /plugins\.deny.*agy-cli/.test(i)),
+    "Should report deny issue for agy-cli even when openclaw-sub entry takes precedence"
+  );
+  assert.ok(
+    res.recommendations.some((r) => r.includes("agy-cli") && r.includes("plugins.deny")),
+    "Recommendation must reference agy-cli and plugins.deny"
   );
 });
 

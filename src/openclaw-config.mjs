@@ -252,6 +252,15 @@ export function inspectOpenClawJson(parsed, opts = {}) {
       !Array.isArray(inlineCliBackends) &&
       "agy-cli" in inlineCliBackends);
 
+  // Collect every plugin ID present via entries or load paths — used for per-ID trust checks.
+  const allPluginIds = new Set();
+  for (const id of ["openclaw-sub", "agy-cli"]) {
+    if (entries[id] !== undefined) allPluginIds.add(id);
+  }
+  if (loadPaths.some((p) => typeof p === "string" && p.includes("openclaw-sub"))) allPluginIds.add("openclaw-sub");
+  if (loadPaths.some((p) => typeof p === "string" && p.includes("agy-cli"))) allPluginIds.add("agy-cli");
+
+  // activePluginId: highest-priority single ID for install/enabled checks (unchanged precedence).
   let activePluginId = null;
   if (entries["openclaw-sub"] !== undefined) {
     activePluginId = "openclaw-sub";
@@ -282,33 +291,41 @@ export function inspectOpenClawJson(parsed, opts = {}) {
     );
   }
 
-  if (activePluginId !== null && entries[activePluginId]?.enabled === false) {
-    issues.push(
-      `openclaw.json: plugins.entries.${activePluginId}.enabled is false — plugin is disabled.`
-    );
-    recommendations.push(
-      `Set plugins.entries.${activePluginId}.enabled = true in ~/.openclaw/openclaw.json or run \`openclaw plugins install ${activePluginId}\`.`
-    );
+  for (const id of allPluginIds) {
+    if (entries[id]?.enabled === false) {
+      issues.push(
+        `openclaw.json: plugins.entries.${id}.enabled is false — plugin is disabled.`
+      );
+      recommendations.push(
+        `Set plugins.entries.${id}.enabled = true in ~/.openclaw/openclaw.json or run \`openclaw plugins install ${id}\`.`
+      );
+    }
   }
 
   const denyList = Array.isArray(parsed?.plugins?.deny) ? parsed.plugins.deny : [];
-  if (activePluginId !== null && denyList.includes(activePluginId)) {
-    issues.push(
-      `openclaw.json: plugins.deny contains "${activePluginId}" — openclaw-sub is blocked from loading.`
-    );
-    recommendations.push(
-      `Remove "${activePluginId}" from plugins.deny in ~/.openclaw/openclaw.json.`
-    );
+  for (const id of allPluginIds) {
+    if (denyList.includes(id)) {
+      issues.push(
+        `openclaw.json: plugins.deny contains "${id}" — openclaw-sub is blocked from loading.`
+      );
+      recommendations.push(
+        `Remove "${id}" from plugins.deny in ~/.openclaw/openclaw.json.`
+      );
+    }
   }
 
   const allowList = Array.isArray(parsed?.plugins?.allow) ? parsed.plugins.allow : [];
-  if (!inlineOnly && activePluginId !== null && allowList.length > 0 && !allowList.includes(activePluginId)) {
-    issues.push(
-      `openclaw.json: plugins.allow is non-empty but omits "${activePluginId}" — plugin will be blocked.`
-    );
-    recommendations.push(
-      `Add "${activePluginId}" to plugins.allow in ~/.openclaw/openclaw.json.`
-    );
+  if (!inlineOnly && allowList.length > 0) {
+    for (const id of allPluginIds) {
+      if (!allowList.includes(id)) {
+        issues.push(
+          `openclaw.json: plugins.allow is non-empty but omits "${id}" — plugin will be blocked.`
+        );
+        recommendations.push(
+          `Add "${id}" to plugins.allow in ~/.openclaw/openclaw.json.`
+        );
+      }
+    }
   }
 
   return { issues, recommendations };
