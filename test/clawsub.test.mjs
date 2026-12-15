@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6010,12 +6010,12 @@ test("clawsub statusline CLI read-only: does NOT write state file without --reco
 
 // ── CS-63: withStateLock and updateState concurrency regression ───────────────
 
-test("withStateLock: throws when lock is held by a stale placeholder (not calling fn)", () => {
+test("withStateLock: throws when lock is held by a live PID (not calling fn)", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-lock-timeout-"));
   const lockPath = path.join(tmpDir, "clawsub-state.json.lock");
   fs.mkdirSync(tmpDir, { recursive: true });
-  // plant a fresh lock file so all retries hit EEXIST and no stale-recovery fires
-  const lockFd = fs.openSync(lockPath, "wx");
+  // plant a fresh lock with our own (live) PID so stale-recovery never fires
+  fs.writeFileSync(lockPath, String(process.pid), { flag: "wx", encoding: "utf8" });
   try {
     assert.throws(
       () => updateState((s) => s, tmpDir),
@@ -6023,22 +6023,46 @@ test("withStateLock: throws when lock is held by a stale placeholder (not callin
       "updateState must throw after retries exhausted"
     );
   } finally {
-    try { fs.closeSync(lockFd); } catch {}
     try { fs.unlinkSync(lockPath); } catch {}
     fs.rmSync(tmpDir, { recursive: true });
   }
 });
 
-test("updateState: second call sees first call's write (overlapping-write regression)", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-overlap-"));
-  const base = { providers: {}, lastActiveProvider: null, updatedAt: null, savings: { providers: {}, firstRecordedAt: null, lastRecordedAt: null }, rate_limits: null, quotaHealth: null };
-  saveState(base, tmpDir);
+test("updateState: genuinely overlapping writers in separate processes do not lose changes", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ol-"));
+  const stateMjsPath = fileURLToPath(new URL("../src/state.mjs", import.meta.url));
+  const helperPath = path.join(tmpDir, "overlap-helper.mjs");
+  const doneA = path.join(tmpDir, "done-a");
+  const doneB = path.join(tmpDir, "done-b");
+  fs.writeFileSync(helperPath, [
+    "import fs from 'node:fs';",
+    "import { updateState } from " + JSON.stringify(stateMjsPath) + ";",
+    "const [,, stateDir, providerKey, sleepMs, ratePct, doneFile] = process.argv;",
+    "updateState((s) => {",
+    "  if (providerKey) s.providers[providerKey] = { status: 'ready' };",
+    "  if (ratePct) s.rate_limits = { five_hour: { used_percentage: parseInt(ratePct, 10), resets_at: Date.now() + 3600000 } };",
+    "  if (parseInt(sleepMs, 10) > 0)",
+    "    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, parseInt(sleepMs, 10));",
+    "  return s;",
+    "}, stateDir);",
+    "if (doneFile) fs.writeFileSync(doneFile, '1');",
+  ].join("\n"));
 
-  updateState((s) => { s.providers.claude = { status: "ready" }; return s; }, tmpDir);
-  updateState((s) => { s.providers.codex = { status: "ready" }; return s; }, tmpDir);
-
-  const final = loadState(tmpDir);
-  assert.ok(final.providers.claude, "claude must not be erased by second updateState");
-  assert.ok(final.providers.codex, "codex must be present after second updateState");
-  fs.rmSync(tmpDir, { recursive: true });
+  try {
+    spawn(process.execPath, [helperPath, tmpDir, "claude", "200", "", doneA], { stdio: "ignore" });
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    spawn(process.execPath, [helperPath, tmpDir, "", "0", "75", doneB], { stdio: "ignore" });
+    const deadline = Date.now() + 8000;
+    while ((!fs.existsSync(doneA) || !fs.existsSync(doneB)) && Date.now() < deadline) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+    assert.ok(fs.existsSync(doneA), "writer A must complete within timeout");
+    assert.ok(fs.existsSync(doneB), "writer B must complete within timeout");
+    const final = loadState(tmpDir);
+    assert.ok(final.providers.claude, "providers.claude set by writer A must survive");
+    assert.ok(final.rate_limits?.five_hour, "rate_limits set by writer B must survive");
+    assert.equal(final.rate_limits.five_hour.used_percentage, 75, "rate_limits value must be exact");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
 });

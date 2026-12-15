@@ -184,37 +184,51 @@ export function recordTurnSavings(state, providerId, { promptChars, responseChar
   p.responseChars += responseChars || 0;
 }
 
+function isPidAlive(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch (e) { return e.code !== "ESRCH"; }
+}
+
 function withStateLock(stateDir, fn) {
   fs.mkdirSync(stateDir, { recursive: true });
   const lockPath = getStatePath(stateDir) + ".lock";
   const RETRIES = 20;
   const DELAY_MS = 50;
   const STALE_MS = 5000;
-  let fd = null;
+  let acquired = false;
   for (let i = 0; i < RETRIES; i++) {
     try {
-      fd = fs.openSync(lockPath, "wx");
+      fs.writeFileSync(lockPath, String(process.pid), { flag: "wx", encoding: "utf8" });
+      acquired = true;
       break;
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
-      // recover abandoned lock on the halfway retry
       if (i === Math.floor(RETRIES / 2)) {
         try {
           const st = fs.statSync(lockPath);
-          if (Date.now() - st.mtimeMs > STALE_MS) fs.unlinkSync(lockPath);
+          if (Date.now() - st.mtimeMs > STALE_MS) {
+            const lockPid = parseInt(fs.readFileSync(lockPath, "utf8").trim(), 10);
+            if (!isNaN(lockPid) && !isPidAlive(lockPid)) {
+              fs.unlinkSync(lockPath);
+            }
+          }
         } catch {}
       }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, DELAY_MS);
     }
   }
-  if (fd === null) {
+  if (!acquired) {
     throw new Error(`withStateLock: could not acquire lock at ${lockPath} after ${RETRIES} retries`);
   }
   try {
     return fn();
   } finally {
-    try { fs.closeSync(fd); } catch {}
-    try { fs.unlinkSync(lockPath); } catch {}
+    try {
+      const content = fs.readFileSync(lockPath, "utf8");
+      if (content.trim() === String(process.pid)) {
+        fs.unlinkSync(lockPath);
+      }
+    } catch {}
   }
 }
 
