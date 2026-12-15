@@ -34,6 +34,7 @@ import {
   routePrompt,
   runDoctor,
   saveState,
+  updateState,
   normalizeQuotaTelemetry,
   assessQuotaHealth,
   DEFAULT_QUOTA_CONFIG,
@@ -6006,3 +6007,38 @@ test("clawsub statusline CLI read-only: does NOT write state file without --reco
     assert.ok(doc.includes("not** prove") || doc.includes("not prove"), "RELEASE-CHECKLIST.md missing 'does not prove' disclaimer");
   });
 }
+
+// ── CS-63: withStateLock and updateState concurrency regression ───────────────
+
+test("withStateLock: throws when lock is held by a stale placeholder (not calling fn)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-lock-timeout-"));
+  const lockPath = path.join(tmpDir, "clawsub-state.json.lock");
+  fs.mkdirSync(tmpDir, { recursive: true });
+  // plant a fresh lock file so all retries hit EEXIST and no stale-recovery fires
+  const lockFd = fs.openSync(lockPath, "wx");
+  try {
+    assert.throws(
+      () => updateState((s) => s, tmpDir),
+      /could not acquire lock/,
+      "updateState must throw after retries exhausted"
+    );
+  } finally {
+    try { fs.closeSync(lockFd); } catch {}
+    try { fs.unlinkSync(lockPath); } catch {}
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("updateState: second call sees first call's write (overlapping-write regression)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-overlap-"));
+  const base = { providers: {}, lastActiveProvider: null, updatedAt: null, savings: { providers: {}, firstRecordedAt: null, lastRecordedAt: null }, rate_limits: null, quotaHealth: null };
+  saveState(base, tmpDir);
+
+  updateState((s) => { s.providers.claude = { status: "ready" }; return s; }, tmpDir);
+  updateState((s) => { s.providers.codex = { status: "ready" }; return s; }, tmpDir);
+
+  const final = loadState(tmpDir);
+  assert.ok(final.providers.claude, "claude must not be erased by second updateState");
+  assert.ok(final.providers.codex, "codex must be present after second updateState");
+  fs.rmSync(tmpDir, { recursive: true });
+});

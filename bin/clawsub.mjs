@@ -17,6 +17,7 @@ import {
   getProviderCooldown,
   loadConfig,
   loadState,
+  updateState,
   normalizeChain,
   parseStatuslineInput,
   saveConfig,
@@ -625,14 +626,11 @@ function cmdUninstall(flags) {
 
 function cmdReset(targetProvider) {
   const stateDir = getDefaultStateDir();
-  const state = loadState(stateDir);
   if (targetProvider) {
-    delete state.providers[targetProvider];
-    saveState(state, stateDir);
+    updateState((s) => { delete s.providers[targetProvider]; return s; }, stateDir);
     console.log(`✓ Cleared cooldown state for ${targetProvider}`);
   } else {
-    state.providers = {};
-    saveState(state, stateDir);
+    updateState((s) => { s.providers = {}; return s; }, stateDir);
     console.log("✓ Cleared cooldown state for all providers");
   }
 }

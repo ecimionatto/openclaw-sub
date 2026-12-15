@@ -187,22 +187,34 @@ export function recordTurnSavings(state, providerId, { promptChars, responseChar
 function withStateLock(stateDir, fn) {
   fs.mkdirSync(stateDir, { recursive: true });
   const lockPath = getStatePath(stateDir) + ".lock";
+  const RETRIES = 20;
+  const DELAY_MS = 50;
+  const STALE_MS = 5000;
   let fd = null;
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < RETRIES; i++) {
     try {
       fd = fs.openSync(lockPath, "wx");
       break;
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
+      // recover abandoned lock on the halfway retry
+      if (i === Math.floor(RETRIES / 2)) {
+        try {
+          const st = fs.statSync(lockPath);
+          if (Date.now() - st.mtimeMs > STALE_MS) fs.unlinkSync(lockPath);
+        } catch {}
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, DELAY_MS);
     }
+  }
+  if (fd === null) {
+    throw new Error(`withStateLock: could not acquire lock at ${lockPath} after ${RETRIES} retries`);
   }
   try {
     return fn();
   } finally {
-    if (fd !== null) {
-      try { fs.closeSync(fd); } catch {}
-      try { fs.unlinkSync(lockPath); } catch {}
-    }
+    try { fs.closeSync(fd); } catch {}
+    try { fs.unlinkSync(lockPath); } catch {}
   }
 }
 
@@ -223,11 +235,15 @@ export function saveState(state, stateDir = getDefaultStateDir()) {
   return withStateLock(stateDir, () => saveStateRaw(state, stateDir));
 }
 
-export function updateStateRateLimits(rateLimits, stateDir = getDefaultStateDir()) {
+export function updateState(fn, stateDir = getDefaultStateDir()) {
   return withStateLock(stateDir, () => {
     const current = loadState(stateDir);
-    return saveStateRaw(recordRateLimits(current, rateLimits), stateDir);
+    return saveStateRaw(fn(current), stateDir);
   });
+}
+
+export function updateStateRateLimits(rateLimits, stateDir = getDefaultStateDir()) {
+  return updateState((current) => recordRateLimits(current, rateLimits), stateDir);
 }
 
 /**
