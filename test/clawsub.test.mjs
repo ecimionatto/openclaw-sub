@@ -2281,54 +2281,45 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
         !slice.includes("Suggested PR body"),
         "awesome-claude-code must NOT include a PR body template"
       );
+      const sliceLines = slice.split('\n');
       assert.ok(
-        slice.split('\n').some(line =>
+        sliceLines.some(line =>
+          /^>/.test(line) &&
           line.includes("https://github.com/hesreallyhim/awesome-claude-code/blob/main/CONTRIBUTING.md") &&
           /2026-12-\d\d/.test(line)
         ),
-        "awesome-claude-code source note must link to CONTRIBUTING.md and include a date on the same line"
-      );
-      const sliceLines = slice.split('\n');
-      assert.ok(
-        sliceLines.some(l => /official web.?form/i.test(l)),
-        "awesome-claude-code must require human web-form submission through the official form"
+        "awesome-claude-code source note must link to CONTRIBUTING.md and include a date in the blockquote"
       );
       assert.ok(
-        sliceLines.some(l => /\bnot\b.*(a PR|pull.?request|gh pr create)/i.test(l) || /forbid.*(PR|pull.?request)/i.test(l)),
+        sliceLines.some(l => /- \[ \]/.test(l) && /submit(ting)?\s+via\b.*official web.?form|official web.?form.*submit(ting)?/i.test(l)),
+        "awesome-claude-code must have a checklist item affirmatively requiring human submission via the official web form"
+      );
+      assert.ok(
+        sliceLines.some(l =>
+          /forbids?.*\b(PR|pull.?request)\b/i.test(l) ||
+          /\bnot\b.*\bsubmit\b.*\bvia\b.*(PR|pull.?request|gh\s+pr\s+create)/i.test(l)
+        ),
         "awesome-claude-code must explicitly prohibit pull request submissions"
       );
       assert.ok(
-        sliceLines.some(l => /\bnot\b.*automated|forbid.*automated/i.test(l)),
+        sliceLines.some(l =>
+          /forbids?.*\bautomated?\b/i.test(l) ||
+          /\bnot\b\s+submit.*\b(bot|automat)/i.test(l)
+        ),
         "awesome-claude-code must explicitly prohibit automated submissions"
       );
       assert.ok(
-        sliceLines.some(l => /- \[ \]/.test(l) && /concrete example|firsthand/i.test(l)),
+        sliceLines.some(l => /- \[ \]/.test(l) && /concrete example/i.test(l) && /firsthand/i.test(l)),
         "awesome-claude-code eligibility checklist must require a concrete firsthand example"
       );
-      assert.ok(
-        sliceLines.some(l => /- \[ \]/.test(l) && /license/i.test(l)),
-        "awesome-claude-code eligibility checklist must require LICENSE verification"
-      );
-      assert.ok(
-        sliceLines.some(l => /- \[ \]/.test(l) && /14 days/i.test(l)),
-        "awesome-claude-code eligibility checklist must require first-commit age of at least 14 days"
-      );
-      assert.ok(
-        sliceLines.some(l => /- \[ \]/.test(l) && /subsequent development/i.test(l)),
-        "awesome-claude-code eligibility checklist must require subsequent development activity"
-      );
-      assert.ok(
-        sliceLines.some(l => /- \[ \]/.test(l) && /100.*star/i.test(l)),
-        "awesome-claude-code eligibility checklist must require 100-star alternative"
-      );
-      assert.ok(
-        sliceLines.some(l => /- \[ \]/.test(l) && /release.?tag/i.test(l)),
-        "awesome-claude-code eligibility checklist must require release-tag evidence"
-      );
-      assert.ok(
-        sliceLines.some(l => /- \[ \]/.test(l) && /recent.?commit/i.test(l)),
-        "awesome-claude-code eligibility checklist must require recent-commit evidence"
-      );
+      const repoEligLine = sliceLines.find(l => /- \[ \]/.test(l) && /repository eligibility/i.test(l));
+      assert.ok(repoEligLine, "awesome-claude-code must have a repository eligibility checklist item");
+      assert.ok(/license/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require LICENSE verification");
+      assert.ok(/14 days/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require first-commit age of at least 14 days");
+      assert.ok(/subsequent development/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require subsequent development activity");
+      assert.ok(/100.*star/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require 100-star alternative");
+      assert.ok(/release.?tag/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require release-tag evidence");
+      assert.ok(/recent.?commit/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require recent-commit evidence");
       const readmePath = fileURLToPath(new URL("../README.md", import.meta.url));
       const readme = fs.readFileSync(readmePath, "utf8");
       assert.ok(
