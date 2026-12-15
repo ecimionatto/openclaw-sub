@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { loadConfig, recordTurnSavings, saveState, loadState } from "../src/state.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import { routePrompt } from "../src/router.mjs";
-import { recordCompletedTurn } from "../src/baton.mjs";
+import { recordCompletedTurn, loadBatonStore } from "../src/baton.mjs";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import fs from "node:fs";
@@ -238,16 +238,19 @@ describe("savings by role", () => {
 });
 
 describe("round-trip coverage", () => {
-  it("baton recordCompletedTurn carries role in turn record", () => {
-    const store = { sessions: {}, updatedAt: null };
-    recordCompletedTurn(store, {
-      sessionKey: "main",
-      provider: "claude",
-      prompt: "do work",
-      response: "done",
-      role: "worker",
+  it("role-scoped routePrompt saves role in baton turn on disk", () => {
+    const dir = makeTmpDir();
+    writeConfig(dir, {
+      chain: ["claude", "codex"],
+      roles: { worker: { chain: ["codex"] } },
     });
-    assert.equal(store.sessions.main.turns[0].role, "worker", "role carried in baton turn");
+    const config = loadConfig(dir);
+    const runner = () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10 });
+    routePrompt("do work", { config, stateDir: dir, role: "worker", runner, detectBinary: () => ({ installed: true }) });
+    const store = loadBatonStore(dir);
+    const turns = store.sessions?.main?.turns || [];
+    assert.ok(turns.length > 0, "at least one baton turn saved to disk");
+    assert.equal(turns[turns.length - 1].role, "worker", "role carried in baton turn on disk");
   });
 
   it("baton turn without role has no role key", () => {
@@ -271,34 +274,47 @@ describe("round-trip coverage", () => {
     assert.equal(reloaded.savings.byRole.worker.turnCount, 1, "turnCount reloaded");
   });
 
-  it("__proto__ role name in config loads safely without prototype pollution", () => {
+  it("__proto__ role name in config selects its configured chain without prototype pollution", () => {
     const dir = makeTmpDir();
-    const cfgText = JSON.stringify({
-      chain: ["claude"],
-      roles: { worker: { chain: ["codex"] } },
-    });
-    fs.writeFileSync(path.join(dir, "clawsub.json"), cfgText);
+    fs.writeFileSync(
+      path.join(dir, "clawsub.json"),
+      '{"chain":["claude"],"roles":{"__proto__":{"chain":["codex"]},"worker":{"chain":["agy"]}}}'
+    );
     const config = loadConfig(dir);
-    assert.ok(typeof Object.prototype.toString === "function", "Object.prototype not corrupted");
-    assert.ok(config.roles, "roles loaded");
+    assert.ok(typeof Object.prototype.toString === "function", "Object.prototype not corrupted after loadConfig");
+    const providers = [];
+    const runner = ({ command }) => {
+      const p = command.includes("claude") ? "claude" : command.includes("codex") ? "codex" : "agy";
+      providers.push(p);
+      return { exitCode: 0, stdout: `ok from ${p}`, stderr: "", latencyMs: 10 };
+    };
+    routePrompt("hello", { config, stateDir: dir, role: "__proto__", runner, detectBinary: () => ({ installed: true }) });
+    assert.ok(typeof Object.prototype.toString === "function", "Object.prototype not corrupted after routePrompt");
+    assert.ok(providers.length > 0, "some provider was tried for __proto__ role");
+    assert.ok(!providers.includes("claude"), "top-level claude not used when __proto__ role has its own chain");
   });
 
-  it("savings byRole stores __proto__ as own property without prototype pollution", () => {
-    const state = { savings: { providers: {}, byRole: Object.create(null), firstRecordedAt: null, lastRecordedAt: null } };
+  it("savings byRole stores __proto__ as own property, persists to disk, and reloads correctly", () => {
+    const dir = makeTmpDir();
+    const state = loadState(dir);
     recordTurnSavings(state, "claude", { promptChars: 100, responseChars: 200, role: "__proto__" });
-    assert.ok(Object.prototype.hasOwnProperty.call(state.savings.byRole, "__proto__"), "__proto__ stored as own property");
-    assert.equal(state.savings.byRole["__proto__"].turnCount, 1, "turnCount incremented safely");
+    assert.ok(Object.prototype.hasOwnProperty.call(state.savings.byRole, "__proto__"), "__proto__ stored as own property before save");
+    saveState(state, dir);
+    const reloaded = loadState(dir);
+    assert.ok(Object.prototype.hasOwnProperty.call(reloaded.savings.byRole, "__proto__"), "__proto__ stored as own property after reload");
+    assert.equal(reloaded.savings.byRole["__proto__"].turnCount, 1, "turnCount persists after JSON round-trip");
     assert.ok(typeof Object.prototype.toString === "function", "Object.prototype not corrupted");
   });
 
-  it("init --role validation: bare flag detected early (Array.isArray path)", () => {
+  it("init --role validation: bare flag detected early (single boolean path)", () => {
+    const tmpHome = makeTmpDir();
     const result = spawnSync(
       process.execPath,
       [path.resolve("./bin/clawsub.mjs"), "init", "--role"],
       {
         encoding: "utf8",
         timeout: 5000,
-        env: { ...process.env, NO_COLOR: "1" },
+        env: { PATH: process.env.PATH, HOME: tmpHome, CLAWSUB_HOME: tmpHome, NO_COLOR: "1" },
       }
     );
     assert.notEqual(result.status, 0, "bare --role must exit non-zero");
@@ -306,5 +322,53 @@ describe("round-trip coverage", () => {
       (result.stderr || "").includes("--role") || (result.stdout || "").includes("--role"),
       "error references --role"
     );
+    const output = (result.stdout || "") + (result.stderr || "");
+    assert.ok(!output.includes("[1/5]"), "validation must fail before setup begins");
+  });
+
+  it("init --role validation: malformed flag (no =) fails before setup", () => {
+    const tmpHome = makeTmpDir();
+    const result = spawnSync(
+      process.execPath,
+      [path.resolve("./bin/clawsub.mjs"), "init", "--chain", "claude", "--role", "workernoeq"],
+      {
+        encoding: "utf8",
+        timeout: 5000,
+        env: { PATH: process.env.PATH, HOME: tmpHome, CLAWSUB_HOME: tmpHome, NO_COLOR: "1" },
+      }
+    );
+    assert.notEqual(result.status, 0, "malformed --role must exit non-zero");
+    const output = (result.stdout || "") + (result.stderr || "");
+    assert.ok(!output.includes("[1/5]"), "validation must fail before setup begins");
+  });
+
+  it("init preserves untouched roles including entry-level failover when no --role flags given", () => {
+    const tmpHome = makeTmpDir();
+    const rawJson = JSON.stringify({
+      chain: ["claude"],
+      workspace: tmpHome,
+      roles: {
+        worker: { chain: [{ provider: "codex", failover: false }] },
+        reviewer: { chain: ["agy"] },
+      },
+    });
+    fs.writeFileSync(path.join(tmpHome, "clawsub.json"), rawJson);
+    spawnSync(
+      process.execPath,
+      [path.resolve("./bin/clawsub.mjs"), "init", "--chain", "claude", "--workspace", tmpHome],
+      {
+        encoding: "utf8",
+        timeout: 10000,
+        env: { PATH: process.env.PATH, HOME: tmpHome, CLAWSUB_HOME: tmpHome, NO_COLOR: "1" },
+      }
+    );
+    const savedRaw = fs.readFileSync(path.join(tmpHome, "clawsub.json"), "utf8");
+    const saved = JSON.parse(savedRaw);
+    assert.ok(saved.roles, "roles preserved after init");
+    const workerChain = saved.roles?.worker?.chain;
+    assert.ok(Array.isArray(workerChain) && workerChain.length > 0, "worker chain preserved");
+    const hasEntryFailover = workerChain.some(e => typeof e === "object" && e.failover === false);
+    assert.ok(hasEntryFailover, "entry-level failover:false preserved in worker chain");
+    assert.ok(saved.roles?.reviewer, "reviewer role preserved");
   });
 });

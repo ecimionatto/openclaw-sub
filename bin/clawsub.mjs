@@ -149,6 +149,41 @@ function cmdInit(flags) {
   const workspace = flags.workspace || existing.workspace || process.cwd();
   const openclawVersion = flags["openclaw-version"] || "latest";
 
+  const { chainEntries: _ce, roles: _roles, ...existingClean } = existing;
+  const roleFlags = flags.role
+    ? (Array.isArray(flags.role) ? flags.role : [flags.role])
+    : [];
+  for (const rf of roleFlags) {
+    if (!rf.includes("=")) {
+      console.error(`--role must be in format name=chain (e.g. --role worker=claude,codex), got: ${JSON.stringify(rf)}`);
+      process.exit(1);
+    }
+  }
+  const initRoles = roleFlags.length > 0
+    ? Object.assign(Object.create(null), _roles || {})
+    : (_roles ? Object.assign(Object.create(null), _roles) : null);
+  for (const rf of roleFlags) {
+    const eqIdx = rf.indexOf("=");
+    const roleName = rf.slice(0, eqIdx).trim();
+    const roleChainRaw = rf.slice(eqIdx + 1).trim().split(",").map((s) => s.trim()).filter(Boolean);
+    if (!roleName) {
+      console.error("--role name cannot be empty");
+      process.exit(1);
+    }
+    if (roleChainRaw.length === 0) {
+      console.error(`--role "${roleName}" chain cannot be empty`);
+      process.exit(1);
+    }
+    const knownProviders = Object.keys(PROVIDERS);
+    for (const p of roleChainRaw) {
+      if (!knownProviders.includes(p)) {
+        console.error(`--role "${roleName}" references unknown provider "${p}". Known: ${knownProviders.join(", ")}`);
+        process.exit(1);
+      }
+    }
+    initRoles[roleName] = { chain: roleChainRaw };
+  }
+
   console.log(`🦞 clawsub v${CLAWSUB_VERSION} — OpenClaw on Flat-Rate AI Subscriptions ($0 API Bill)\n`);
 
   let oc = detectBinary("openclaw");
@@ -194,47 +229,24 @@ function cmdInit(flags) {
   }
 
   console.log("\n[3/5] Writing Subscription-Saver Config, Cooldown Shims & Version Snapshot...");
-  const { chainEntries: _ce, roles: _roles, ...existingClean } = existing;
-  const roleFlags = flags.role
-    ? (Array.isArray(flags.role) ? flags.role : [flags.role])
-    : [];
-  for (const rf of roleFlags) {
-    if (!rf.includes("=")) {
-      console.error(`--role must be in format name=chain (e.g. --role worker=claude,codex), got: ${JSON.stringify(rf)}`);
-      process.exit(1);
-    }
-  }
-  const initRoles = roleFlags.length > 0
-    ? Object.assign(Object.create(null), _roles || {})
-    : (_roles ? Object.assign(Object.create(null), _roles) : null);
-  for (const rf of roleFlags) {
-    const eqIdx = rf.indexOf("=");
-    const roleName = rf.slice(0, eqIdx).trim();
-    const roleChainRaw = rf.slice(eqIdx + 1).trim().split(",").map((s) => s.trim()).filter(Boolean);
-    if (!roleName) {
-      console.error("--role name cannot be empty");
-      process.exit(1);
-    }
-    if (roleChainRaw.length === 0) {
-      console.error(`--role "${roleName}" chain cannot be empty`);
-      process.exit(1);
-    }
-    const knownProviders = Object.keys(PROVIDERS);
-    for (const p of roleChainRaw) {
-      if (!knownProviders.includes(p)) {
-        console.error(`--role "${roleName}" references unknown provider "${p}". Known: ${knownProviders.join(", ")}`);
-        process.exit(1);
-      }
-    }
-    initRoles[roleName] = { chain: roleChainRaw };
-  }
   let rolesForSave;
   if (initRoles !== null && Object.entries(initRoles).length > 0) {
     const safe = Object.create(null);
     for (const [k, v] of Object.entries(initRoles)) {
       safe[k] = {
         chain: v.chainEntries
-          ? v.chainEntries.map(e => e.model ? `${e.provider}:${e.model}` : e.provider)
+          ? v.chainEntries.map(e => {
+              const hasExtras = e.failover !== undefined || e.optional || (e.args && e.args.length > 0);
+              if (hasExtras) {
+                const obj = { provider: e.provider };
+                if (e.model !== undefined) obj.model = e.model;
+                if (e.optional) obj.optional = e.optional;
+                if (e.failover !== undefined) obj.failover = e.failover;
+                if (e.args && e.args.length > 0) obj.args = e.args;
+                return obj;
+              }
+              return e.model ? `${e.provider}:${e.model}` : e.provider;
+            })
           : (v.chain || []),
         ...(v.failover !== undefined ? { failover: v.failover } : {}),
         ...(v.systemPrompt !== undefined ? { systemPrompt: v.systemPrompt } : {}),
