@@ -11,6 +11,14 @@ case "$1" in
         echo "usage_limit_reached. Try again at 2:45 PM" >&2
         exit 1
         ;;
+      auth_expired)
+        echo "OAuth token refresh failed: session expired" >&2
+        exit 1
+        ;;
+      rate_limit)
+        echo "rate_limit_error: too many requests" >&2
+        exit 1
+        ;;
       *)
         echo "stub-agy-response: ok"
         exit 0
