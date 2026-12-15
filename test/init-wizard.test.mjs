@@ -488,10 +488,12 @@ test("CLI --wizard --json: probe error produces structured JSON on failure", () 
   );
 
   assert.notEqual(result.status, 0, "must exit non-zero when no providers pass");
+  const lines = result.stdout.trim().split("\n").filter(Boolean);
+  assert.ok(lines.length >= 1, "must emit at least one JSON line");
   let parsed;
-  assert.doesNotThrow(() => { parsed = JSON.parse(result.stdout.trim()); }, "output must be valid JSON");
-  assert.equal(parsed.ok, false, "JSON response must have ok:false");
-  assert.ok(parsed.error, "JSON response must have error field");
+  assert.doesNotThrow(() => { parsed = JSON.parse(lines[lines.length - 1]); }, "last JSON line must be valid JSON");
+  assert.equal(parsed.ok, false, "last JSON line must have ok:false");
+  assert.ok(parsed.error, "last JSON line must have error field");
 });
 
 // ---------------------------------------------------------------------------

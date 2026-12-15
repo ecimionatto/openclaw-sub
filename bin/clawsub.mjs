@@ -160,7 +160,7 @@ function cmdInitWizard(flags) {
   const probeResults = providerList.map((id) => {
     try {
       const info = inspectProvider(id, { homeDir });
-      const ok = dryRun ? info.authenticated : (info.installed && info.authenticated);
+      const ok = dryRun ? info.configured : (info.installed && info.configured);
       return {
         id,
         ok,
@@ -192,6 +192,9 @@ function cmdInitWizard(flags) {
 
   if (!plan.ok) {
     if (json) {
+      if (plan.matrix) {
+        console.log(JSON.stringify({ ok: true, preview: true, dryRun, matrix: plan.matrix, harnessContext: plan.harnessContext }));
+      }
       console.log(JSON.stringify({ ok: false, error: plan.error }));
     } else {
       console.error(`\nError: ${plan.error}`);

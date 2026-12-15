@@ -260,9 +260,15 @@ export function planWizard({ homeDir, workspaceDir, probeResults }) {
   if (validProviders.length === 0) {
     // Use only safe IDs in the diagnostic, never raw probe error strings
     const failedList = (probeResults ?? []).map((r) => `${r.id}: auth failed`).join(", ");
+    // Still build a skeleton matrix so callers can emit a preview line before the error
+    const skeletonChain = (probeResults ?? []).map((r) => ({ provider: r.id, optional: true }));
+    const skeletonMatrix = { chain: skeletonChain, roles: {}, warning: "No providers authenticated — skeleton matrix only" };
+    const harnessContext = captureHarnessContext({ homeDir, workspaceDir });
     return {
       ok: false,
       error: `0 valid providers — at least one provider must pass auth validation.${failedList ? ` Failures: ${failedList}` : " No providers configured."}`,
+      matrix: skeletonMatrix,
+      harnessContext,
     };
   }
 
