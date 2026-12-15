@@ -1547,6 +1547,48 @@ test("validateModels: invalid chars in suffix rejected", () => {
   );
 });
 
+test("validateModels: ollama model:tag format accepted", () => {
+  assert.doesNotThrow(
+    () => validateModels([{ id: "ollama/llama3:latest", provider: "ollama" }]),
+    "ollama model:tag format must be accepted"
+  );
+  assert.doesNotThrow(
+    () => validateModels([{ id: "ollama/llama3.1:7b-instruct", provider: "ollama" }]),
+    "ollama model:tag with dots and hyphens must be accepted"
+  );
+  assert.throws(
+    () => validateModels([{ id: "claude/sonnet:latest", provider: "claude" }]),
+    /alphanumeric/,
+    "model:tag syntax must be rejected for non-ollama providers"
+  );
+});
+
+test("CLI eval: ollama model:tag runner receives full model:tag suffix intact", { skip: process.platform === "win32" }, (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ollama-tag-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true }));
+  const binDir = path.join(tmpDir, "bin");
+  fs.mkdirSync(binDir);
+  const invocFile = path.join(tmpDir, "invocations.txt");
+  fs.writeFileSync(invocFile, "");
+  fs.writeFileSync(
+    path.join(binDir, "ollama"),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> '${invocFile}'\necho 'done'\n`,
+    { mode: 0o755 }
+  );
+  const casesFile = path.join(tmpDir, "cases.json");
+  fs.writeFileSync(casesFile, JSON.stringify([{ id: "t1", prompt: "say done", assertion: "exact", rubric: ["done"] }]));
+  const r = spawnSync("node", [BIN, "eval", "--models", "ollama/llama3:latest", "--cases", casesFile], {
+    encoding: "utf8", env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, HOME: tmpDir },
+  });
+  assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+  const invocations = fs.readFileSync(invocFile, "utf8").split("\n").filter(Boolean);
+  assert.ok(invocations.length >= 1, `at least one ollama invocation expected, got: ${invocations.length}`);
+  assert.ok(
+    invocations.some((line) => line.includes("llama3:latest")),
+    `runner must pass 'llama3:latest' as model suffix intact, invocations: ${JSON.stringify(invocations)}`
+  );
+});
+
 test("scoreModels: provider stdout {'error':'recovered from auth_expired'} does not hard-gate if rubric passes", () => {
   const models = [{ id: "claude/sonnet", provider: "claude" }];
   const cases = [{ id: "c1", prompt: "explain auth flow", rubric: ["recovered", "auth_expired"], assertion: "contains" }];

@@ -88,7 +88,9 @@ export function validateModels(models) {
     if (/\s/.test(m.id)) throw new Error(`model ${m.id}: id must not contain whitespace`);
     if (m.id.includes("\0")) throw new Error(`model ${m.id}: id must not contain NUL bytes`);
     if (suffixParts.length === 0 || suffixParts.some((s) => s === "" || s.trim() === "")) throw new Error(`model ${m.id}: model suffix after '/' cannot be empty or contain empty segments`);
-    if (suffixParts.some((s) => !/^[a-zA-Z0-9._-]+$/.test(s))) throw new Error(`model ${m.id}: model suffix segments must contain only alphanumeric, dot, hyphen, or underscore characters`);
+    const isOllamaId = normalizeProvider(rawPrefix) === "ollama";
+    const suffixRegex = isOllamaId ? /^[a-zA-Z0-9._-]+(?::[a-zA-Z0-9._-]+)?$/ : /^[a-zA-Z0-9._-]+$/;
+    if (suffixParts.some((s) => !suffixRegex.test(s))) throw new Error(`model ${m.id}: model suffix segments must contain only alphanumeric, dot, hyphen, or underscore characters`);
     if (!VALID_RAW_PREFIXES.has(rawPrefix)) throw new Error(`model ${m.id}: unrecognized provider prefix "${rawPrefix}" — use one of: ${[...VALID_RAW_PREFIXES].join(", ")}`);
     if (!m.provider || typeof m.provider !== "string") throw new Error(`model ${m.id}: missing provider`);
     const normalizedProv = normalizeProvider(m.provider);
