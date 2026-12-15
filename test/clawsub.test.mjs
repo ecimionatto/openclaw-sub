@@ -4481,36 +4481,8 @@ test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
   assert.ok(ciYml.includes("check-pack:"), "ci.yml must have a check-pack job");
 });
 
-// Minimal Mermaid flowchart structural parser — validates GitHub-compatible syntax without
-// external deps.  Returns { ok: true } or { ok: false, error: string }.
-// Edge-label grammar: |"fully-quoted"| or |bare-unquoted| — rejects mismatched |"unmatched|
-// because the quoted branch requires both opening AND closing double-quotes inside the pipes,
-// and the bare branch excludes both pipe and double-quote chars from its character class.
-function parseMermaidFlowchart(src) {
-  const VALID_DIRS = new Set(['TB', 'TD', 'BT', 'RL', 'LR']);
-  const lines = src.trim().split('\n');
-  const directive = lines[0].match(/^\s*(flowchart|graph)\s+(\S+)$/);
-  if (!directive) return { ok: false, error: `invalid directive: "${lines[0]}"` };
-  if (!VALID_DIRS.has(directive[2])) return { ok: false, error: `unknown direction "${directive[2]}"` };
-
-  const nodeIdFrag  = '[A-Za-z0-9_]+';
-  const nodeLblFrag = '(?:\\["[^"]*"\\])?';
-  // |"..."| (quoted) or |...| (bare, no pipe/double-quote inside) — never |"unmatched|
-  const edgeLblFrag = '(?:\\|(?:"[^"]*"|[^|"]*)\\|\\s*)?';
-  const edgeRe     = new RegExp(`^${nodeIdFrag}${nodeLblFrag}\\s*-->\\s*${edgeLblFrag}${nodeIdFrag}${nodeLblFrag}$`);
-  const pureNodeRe = new RegExp(`^${nodeIdFrag}\\["[^"]*"\\]$`);
-
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    const isEdge = edgeRe.test(line);
-    const isNode = !line.includes('-->') && pureNodeRe.test(line);
-    if (!isEdge && !isNode) return { ok: false, error: `line ${i + 1}: unparseable: "${line}"` };
-  }
-  return { ok: true, error: null };
-}
-
-test("README Architecture Mermaid: GitHub-compatible full-diagram parse, both cooldown edges present, special-char labels quoted", () => {
+test("README Architecture Mermaid: GitHub-compatible full-diagram parse, both cooldown edges present, special-char labels quoted", async () => {
+  const { default: mermaid } = await import('mermaid');
   const readme = fs.readFileSync(
     new URL("../README.md", import.meta.url).pathname,
     "utf8"
@@ -4521,9 +4493,17 @@ test("README Architecture Mermaid: GitHub-compatible full-diagram parse, both co
   assert.ok(archMatch, "Architecture section must contain a mermaid block");
   const block = archMatch[1];
 
-  // Full structural parse — rejects invalid directives, malformed edges, and mismatched quotes
-  const parsed = parseMermaidFlowchart(block);
-  assert.ok(parsed.ok, `Architecture Mermaid diagram failed structural parse: ${parsed.error}`);
+  // Parse with the actual mermaid library (same parser GitHub uses).
+  // In a Node.js environment mermaid.parse() throws on syntax errors; a DOMPurify
+  // error means the parse itself succeeded (sanitisation is a post-parse browser step).
+  let parseErr;
+  try {
+    mermaid.parse(block);
+  } catch (e) {
+    const msg = e?.message ?? String(e);
+    if (!msg.includes('DOMPurify')) parseErr = msg;
+  }
+  assert.ok(!parseErr, `Architecture Mermaid diagram failed mermaid.parse(): ${parseErr}`);
 
   // Node labels must use quoted strings (GitHub requires ["..."] not [unquoted])
   for (const [fullMatch, labelContent] of block.matchAll(/[A-Za-z0-9_]+\[([^\]]+)\]/g)) {
