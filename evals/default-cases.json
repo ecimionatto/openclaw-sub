@@ -1,0 +1,37 @@
+[
+  {
+    "id": "heartbeat-triage",
+    "title": "Heartbeat triage",
+    "prompt": "Classify this service event as OK, WARN, or ERROR. Reply with the single word only: connection_refused on port 5432 after 3 retries.",
+    "assertion": "exact",
+    "rubric": ["error"]
+  },
+  {
+    "id": "standup-synthesis",
+    "title": "Standup synthesis",
+    "prompt": "Output only valid JSON with keys deployed (service name as a string) and blocker (person first name as a string), nothing else. Alice deployed auth service fix. Bob is blocked on the database migration. Carol completed the UI refactor.",
+    "assertion": "json",
+    "rubric": ["deployed=auth", "blocker=Bob"]
+  },
+  {
+    "id": "incident-log-diagnosis",
+    "title": "Incident log diagnosis",
+    "prompt": "Output only valid JSON with key rootCause whose value is exactly one of: null-reference, type-error, syntax-error, runtime-error. AttributeError: NoneType object has no attribute user_id at handler.py line 87.",
+    "assertion": "json",
+    "rubric": ["rootCause=null-reference"]
+  },
+  {
+    "id": "diff-review",
+    "title": "Short diff review",
+    "prompt": "Does this change introduce a bug? Answer yes or no only: -  return count + 1\n+  return count",
+    "assertion": "exact",
+    "rubric": ["yes"]
+  },
+  {
+    "id": "structured-json-output",
+    "title": "Structured CLI/JSON output",
+    "prompt": "Output only valid JSON with keys name and status, nothing else: name is auth, status is running.",
+    "assertion": "json",
+    "rubric": ["name=auth", "status=running"]
+  }
+]
