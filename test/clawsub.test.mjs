@@ -2285,26 +2285,26 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
       assert.ok(
         sliceLines.some(line =>
           /^>/.test(line) &&
-          line.includes("https://github.com/hesreallyhim/awesome-claude-code/blob/main/CONTRIBUTING.md") &&
-          /2026-12-\d\d/.test(line)
+          /\[.*?\]\(https:\/\/github\.com\/hesreallyhim\/awesome-claude-code\/blob\/main\/CONTRIBUTING\.md\)/.test(line) &&
+          /\(source,\s*\d{4}-\d{2}-\d{2}\)/.test(line)
         ),
-        "awesome-claude-code source note must link to CONTRIBUTING.md and include a date in the blockquote"
+        "awesome-claude-code source note must contain a Markdown link to the official CONTRIBUTING.md followed by its dated citation within the blockquote"
       );
       assert.ok(
-        sliceLines.some(l => /- \[ \]/.test(l) && /submit(ting)?\s+via\b.*official web.?form|official web.?form.*submit(ting)?/i.test(l)),
+        sliceLines.some(l => /- \[ \]/.test(l) && /\byou\b.*\bsubmit(?:ting)?\b.*\bofficial web.?form\b/i.test(l)),
         "awesome-claude-code must have a checklist item affirmatively requiring human submission via the official web form"
       );
       assert.ok(
         sliceLines.some(l =>
-          /forbids?.*\b(PR|pull.?request)\b/i.test(l) ||
-          /\bnot\b.*\bsubmit\b.*\bvia\b.*(PR|pull.?request|gh\s+pr\s+create)/i.test(l)
+          /^- \[ \]/.test(l) &&
+          (/\bnot\s+a\s+PR\b/i.test(l) || /\bno\s+PR\b/i.test(l) || /\b(?:prohibit|forbid)\w*.*\bPR\b/i.test(l))
         ),
         "awesome-claude-code must explicitly prohibit pull request submissions"
       );
       assert.ok(
         sliceLines.some(l =>
-          /forbids?.*\bautomated?\b/i.test(l) ||
-          /\bnot\b\s+submit.*\b(bot|automat)/i.test(l)
+          /^- \[ \]/.test(l) &&
+          /\bnot\b.*\b(?:automat\w*|bot)\b/i.test(l)
         ),
         "awesome-claude-code must explicitly prohibit automated submissions"
       );
@@ -2315,9 +2315,10 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
       const repoEligLine = sliceLines.find(l => /- \[ \]/.test(l) && /repository eligibility/i.test(l));
       assert.ok(repoEligLine, "awesome-claude-code must have a repository eligibility checklist item");
       assert.ok(/license/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require LICENSE verification");
-      assert.ok(/14 days/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require first-commit age of at least 14 days");
+      assert.ok(/default.?branch/i.test(repoEligLine), "awesome-claude-code eligibility checklist must specify the default branch for first-commit age");
+      assert.ok(/at least 14 days/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require first-commit age of AT LEAST 14 days");
       assert.ok(/subsequent development/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require subsequent development activity");
-      assert.ok(/100.*star/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require 100-star alternative");
+      assert.ok(/at least 100\b.*star/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require AT LEAST 100 stars as the alternative");
       assert.ok(/release.?tag/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require release-tag evidence");
       assert.ok(/recent.?commit/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require recent-commit evidence");
       const readmePath = fileURLToPath(new URL("../README.md", import.meta.url));
