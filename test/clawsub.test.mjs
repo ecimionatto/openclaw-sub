@@ -4921,7 +4921,7 @@ test("baton handoff: empty buffer with valid counter — eviction-only handoff s
   });
 }
 
-const repoRoot = new URL("..", import.meta.url).pathname;
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const pkgJson = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
 
 test("CS-66: openclaw.plugin.json has skills field pointing to ./skills", () => {
@@ -4930,15 +4930,20 @@ test("CS-66: openclaw.plugin.json has skills field pointing to ./skills", () => 
   assert.ok(p.skills.includes("./skills"), 'skills must include "./skills"');
 });
 
-test("CS-66: .claude-plugin/plugin.json exists, is valid JSON, and skill file exists", () => {
+test("CS-66: .claude-plugin/plugin.json exists and has native Claude Code schema with skill directories", () => {
   const pluginPath = path.join(repoRoot, ".claude-plugin", "plugin.json");
   assert.ok(fs.existsSync(pluginPath), ".claude-plugin/plugin.json missing");
   const p = JSON.parse(fs.readFileSync(pluginPath, "utf8"));
-  assert.ok(p.id, "plugin.json missing id");
+  assert.ok(p.name, "plugin.json missing name");
   assert.ok(Array.isArray(p.skills) && p.skills.length > 0, "plugin.json missing skills");
-  for (const skill of p.skills) {
-    const skillFile = path.resolve(path.join(repoRoot, ".claude-plugin"), skill.file);
-    assert.ok(fs.existsSync(skillFile), `skill file missing: ${skill.file}`);
+  for (const skillDir of p.skills) {
+    assert.strictEqual(typeof skillDir, "string", "plugin.json skills entries must be directory path strings");
+    const absSkillDir = path.resolve(repoRoot, skillDir);
+    assert.ok(fs.existsSync(absSkillDir), `skill directory missing: ${skillDir}`);
+    const hasSkillMd = fs.readdirSync(absSkillDir, { withFileTypes: true }).some(
+      (e) => e.isDirectory() && fs.existsSync(path.join(absSkillDir, e.name, "SKILL.md"))
+    );
+    assert.ok(hasSkillMd, `no subdirectory with SKILL.md found in skill directory: ${skillDir}`);
   }
 });
 
@@ -4947,34 +4952,39 @@ test("CS-66: .claude-plugin/plugin.json version matches package.json", () => {
   assert.equal(p.version, pkgJson.version, ".claude-plugin/plugin.json version out of sync with package.json");
 });
 
-test("CS-66: .claude-plugin/marketplace.json exists, is valid JSON, and skill files exist", () => {
+test("CS-66: .claude-plugin/marketplace.json exists and has valid native marketplace structure", () => {
   const mktPath = path.join(repoRoot, ".claude-plugin", "marketplace.json");
   assert.ok(fs.existsSync(mktPath), ".claude-plugin/marketplace.json missing");
   const m = JSON.parse(fs.readFileSync(mktPath, "utf8"));
-  assert.ok(m.id, "marketplace.json missing id");
-  assert.ok(Array.isArray(m.skills) && m.skills.length > 0, "marketplace.json missing skills");
-  for (const skill of m.skills) {
-    const skillFile = path.resolve(path.join(repoRoot, ".claude-plugin"), skill.file);
-    assert.ok(fs.existsSync(skillFile), `marketplace skill file missing: ${skill.file}`);
+  assert.ok(m.name, "marketplace.json missing name");
+  assert.ok(m.owner && typeof m.owner === "object", "marketplace.json missing owner object");
+  assert.ok(Array.isArray(m.plugins) && m.plugins.length > 0, "marketplace.json missing plugins array");
+  for (const plugin of m.plugins) {
+    assert.ok(plugin.name, "marketplace plugin entry missing name");
+    assert.ok(plugin.source, "marketplace plugin entry missing source");
   }
 });
 
-test("CS-66: .claude-plugin/marketplace.json version matches package.json", () => {
-  const m = JSON.parse(fs.readFileSync(path.join(repoRoot, ".claude-plugin", "marketplace.json"), "utf8"));
-  assert.equal(m.version, pkgJson.version, ".claude-plugin/marketplace.json version out of sync with package.json");
-});
-
-test("CS-66: .well-known/agent-card.json exists and is valid JSON", () => {
+test("CS-66: .well-known/agent-card.json exists and is a valid A2A Agent Card", () => {
   const cardPath = path.join(repoRoot, ".well-known", "agent-card.json");
   assert.ok(fs.existsSync(cardPath), ".well-known/agent-card.json missing");
   const card = JSON.parse(fs.readFileSync(cardPath, "utf8"));
-  assert.ok(card.schema_version, "agent-card.json missing schema_version");
   assert.ok(card.name, "agent-card.json missing name");
+  assert.ok(card.url || card.serviceEndpoint, "agent-card.json missing service endpoint (url)");
+  assert.ok(card.protocolVersion, "agent-card.json missing protocolVersion");
+  assert.ok(card.capabilities && typeof card.capabilities === "object" && !Array.isArray(card.capabilities), "agent-card.json capabilities must be a plain object");
+  assert.ok(Array.isArray(card.defaultInputModes), "agent-card.json missing defaultInputModes array");
+  assert.ok(Array.isArray(card.defaultOutputModes), "agent-card.json missing defaultOutputModes array");
+  assert.ok(Array.isArray(card.skills) && card.skills.length > 0, "agent-card.json missing skills array");
 });
 
 test("CS-66: .well-known/agent-card.json version matches package.json", () => {
   const card = JSON.parse(fs.readFileSync(path.join(repoRoot, ".well-known", "agent-card.json"), "utf8"));
   assert.equal(card.version, pkgJson.version, ".well-known/agent-card.json version out of sync with package.json");
+});
+
+test("CS-66: package.json files includes skills/", () => {
+  assert.ok(Array.isArray(pkgJson.files) && pkgJson.files.includes("skills/"), 'package.json files missing "skills/"');
 });
 
 test("CS-66: .well-known/agent.json (backward compat) still exists", () => {

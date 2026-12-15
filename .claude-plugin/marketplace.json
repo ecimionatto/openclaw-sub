@@ -1,24 +1,13 @@
 {
-  "id": "openclaw-sub",
-  "name": "openclaw-sub (clawsub)",
-  "version": "0.3.0",
-  "description": "Run OpenClaw 24/7 on flat-rate AI subscriptions with $0 extra API bills and automatic 0ms quota failover between Claude, Codex, Gemini, and Ollama CLIs.",
-  "author": "Edson Cimionatto (@ecimionatto)",
-  "license": "MIT",
-  "repository": "https://github.com/ecimionatto/openclaw-sub",
-  "homepage": "https://github.com/ecimionatto/openclaw-sub",
-  "categories": ["agent-runtimes", "productivity"],
-  "keywords": ["openclaw", "failover", "subscription", "claude-code", "agent-skill"],
-  "skills": [
+  "name": "openclaw-sub",
+  "owner": {
+    "name": "ecimionatto",
+    "url": "https://github.com/ecimionatto"
+  },
+  "plugins": [
     {
-      "id": "clawsub",
-      "name": "clawsub",
-      "description": "Manage OpenClaw flat-rate subscription routing: status, doctor, loop, baton handoff.",
-      "file": "../skills/clawsub/SKILL.md"
+      "name": "openclaw-sub",
+      "source": "./"
     }
-  ],
-  "install": {
-    "npx": "npx openclaw-sub@latest init",
-    "plugin": "openclaw plugins install openclaw-sub"
-  }
+  ]
 }

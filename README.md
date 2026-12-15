@@ -176,7 +176,8 @@ If you use Claude Code and want the `clawsub` skill available via the plugin mar
 
 ```bash
 # From the Claude Code CLI
-/plugin marketplace add openclaw-sub
+/plugin marketplace add ecimionatto/openclaw-sub
+/plugin install openclaw-sub@openclaw-sub
 ```
 
 Or manually via npx:
