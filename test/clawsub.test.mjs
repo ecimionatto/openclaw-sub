@@ -2285,13 +2285,12 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
       assert.ok(
         sliceLines.some(line =>
           /^>/.test(line) &&
-          /\[.*?\]\(https:\/\/github\.com\/hesreallyhim\/awesome-claude-code\/blob\/main\/CONTRIBUTING\.md\)/.test(line) &&
-          /\(source,\s*\d{4}-\d{2}-\d{2}\)/.test(line)
+          /\[.*?\]\(https:\/\/github\.com\/hesreallyhim\/awesome-claude-code\/blob\/main\/CONTRIBUTING\.md\)[^(]*\(source,\s*\d{4}-\d{2}-\d{2}\)/.test(line)
         ),
-        "awesome-claude-code source note must contain a Markdown link to the official CONTRIBUTING.md followed by its dated citation within the blockquote"
+        "awesome-claude-code source note must contain the official CONTRIBUTING.md Markdown link immediately followed by its dated citation within the blockquote"
       );
       assert.ok(
-        sliceLines.some(l => /- \[ \]/.test(l) && /\byou\b.*\bsubmit(?:ting)?\b.*\bofficial web.?form\b/i.test(l)),
+        sliceLines.some(l => /- \[ \]/.test(l) && /\byou\s+are\s+submit\w*\b.*\bofficial web.?form\b/i.test(l)),
         "awesome-claude-code must have a checklist item affirmatively requiring human submission via the official web form"
       );
       assert.ok(
@@ -2304,9 +2303,9 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
       assert.ok(
         sliceLines.some(l =>
           /^- \[ \]/.test(l) &&
-          /\bnot\b.*\b(?:automat\w*|bot)\b/i.test(l)
+          /\bnot\b.*\bautomat\w+\s+(?:script|tool\w*|submission|bot)\b/i.test(l)
         ),
-        "awesome-claude-code must explicitly prohibit automated submissions"
+        "awesome-claude-code must explicitly prohibit automated submissions (e.g. 'not … automated script')"
       );
       assert.ok(
         sliceLines.some(l => /- \[ \]/.test(l) && /concrete example/i.test(l) && /firsthand/i.test(l)),
@@ -2321,6 +2320,9 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
       assert.ok(/at least 100\b.*star/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require AT LEAST 100 stars as the alternative");
       assert.ok(/release.?tag/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require release-tag evidence");
       assert.ok(/recent.?commit/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require recent-commit evidence");
+      assert.ok(/\bfirst\s+commit\b/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require first commit on the default branch");
+      assert.ok(/(either.*\bor\b)/i.test(repoEligLine), "awesome-claude-code eligibility checklist must use 'either … or' for the alternative eligibility criteria");
+      assert.ok(/\binclude\b/i.test(repoEligLine), "awesome-claude-code eligibility checklist must instruct to include release-tag and recent-commit as supporting evidence");
       const readmePath = fileURLToPath(new URL("../README.md", import.meta.url));
       const readme = fs.readFileSync(readmePath, "utf8");
       assert.ok(
