@@ -1,6 +1,6 @@
 {
   "name": "openclaw-sub",
-  "url": "https://openclaw.ai/a2a",
+  "url": "https://www.npmjs.com/package/openclaw-sub",
   "version": "0.3.0",
   "protocolVersion": "0.3.0",
   "description": "Run OpenClaw 24/7 on flat-rate AI subscriptions (Claude Pro/Max, ChatGPT Plus/Pro, Google AI) with $0 extra API bills and automatic 0ms quota failover between CLIs.",
