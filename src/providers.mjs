@@ -35,10 +35,10 @@ export const PROVIDERS = {
       const claudeDir = path.join(homeDir, ".claude");
       const hasConfig = fs.existsSync(claudeJson) || fs.existsSync(claudeDir);
       return {
-        authenticated: hasConfig,
+        configured: hasConfig,
         detail: hasConfig
-          ? "OAuth session found (~/.claude)"
-          : "No ~/.claude session found — run `claude login`",
+          ? "Config directory found (~/.claude) — not runtime-verified"
+          : "No ~/.claude config found — run `claude login`",
       };
     },
     checkHeadlessSafety() {
@@ -77,10 +77,10 @@ export const PROVIDERS = {
       const authFile = path.join(codexDir, "auth.json");
       const hasAuth = fs.existsSync(authFile) || fs.existsSync(codexDir);
       return {
-        authenticated: hasAuth,
+        configured: hasAuth,
         detail: hasAuth
-          ? "OAuth session found (~/.codex)"
-          : "No ~/.codex session found — run `codex login`",
+          ? "Config directory found (~/.codex) — not runtime-verified"
+          : "No ~/.codex config found — run `codex login`",
       };
     },
     checkHeadlessSafety() {
@@ -120,9 +120,9 @@ export const PROVIDERS = {
       const geminiDir = path.join(homeDir, ".gemini");
       const hasAuth = fs.existsSync(agyDir) || fs.existsSync(geminiDir);
       return {
-        authenticated: hasAuth,
+        configured: hasAuth,
         detail: hasAuth
-          ? "Google session found (~/.gemini)"
+          ? "Config directory found (~/.gemini) — not runtime-verified"
           : "No ~/.gemini config found — launch `agy` or `gemini` once to authenticate",
       };
     },
@@ -162,7 +162,7 @@ export const PROVIDERS = {
     },
     checkAuth() {
       return {
-        authenticated: true,
+        configured: true,
         detail: "Local daemon (no cloud login required)",
       };
     },
@@ -221,7 +221,7 @@ export function inspectProvider(providerId, opts = {}) {
     installed: binInfo.installed,
     binary: binInfo.binary,
     version: binInfo.version,
-    authenticated: auth.authenticated,
+    configured: auth.configured,
     authDetail: auth.detail,
     headlessSafe: headless.safe,
     headlessDetail: headless.detail,
@@ -232,13 +232,114 @@ export function inspectProvider(providerId, opts = {}) {
 }
 
 /**
+ * Runs a bounded probe against a provider CLI to verify runtime authentication.
+ * Never copies credentials or mutates config.
+ *
+ * @param {string} providerId
+ * @param {{
+ *   homeDir?: string,
+ *   model?: string,
+ *   workspace?: string,
+ *   timeoutMs?: number,
+ *   commandRunner?: Function,
+ * }} [opts]
+ * @returns {{ providerId: string, status: "success"|"auth"|"quota"|"timeout"|"unavailable", checkedAt: string, exitCode?: number, detail?: string }}
+ */
+export function probeProvider(providerId, opts = {}) {
+  const provider = PROVIDERS[providerId];
+  if (!provider) throw new Error(`Unknown provider: ${providerId}`);
+
+  const checkedAt = new Date().toISOString();
+  const runner = opts.commandRunner || defaultCommandRunner;
+  const isCustomRunner = Boolean(opts.commandRunner);
+
+  let binInfo = detectBinary(provider.binary);
+  if (!binInfo.installed && provider.altBinary) binInfo = detectBinary(provider.altBinary);
+
+  const effectiveHomeDir = opts.homeDir ?? os.homedir();
+  const identityFields = {
+    command: binInfo.installed ? binInfo.binary : provider.binary,
+    model: opts.model ?? null,
+    homeDir: effectiveHomeDir,
+    workspace: opts.workspace ?? null,
+  };
+
+  if (!binInfo.installed && !isCustomRunner) {
+    return { providerId, status: "unavailable", checkedAt, detail: `${provider.binary} not found on PATH`, ...identityFields };
+  }
+
+  const selectedBinary = binInfo.installed ? binInfo.binary : provider.binary;
+
+  const cmd = provider.buildCommand("echo ok", {
+    binary: selectedBinary,
+    model: opts.model,
+    workspace: opts.workspace,
+    ...(opts.providerOptions || {}),
+    extraArgs: opts.args,
+  });
+
+  const timeoutMs = opts.timeoutMs ?? 10_000;
+  const runnerEnv = opts.homeDir ? { ...process.env, HOME: opts.homeDir } : undefined;
+  let result;
+  try {
+    result = runner({ ...cmd, cwd: opts.workspace, timeoutMs, env: runnerEnv });
+  } catch (err) {
+    return { providerId, status: "unavailable", checkedAt, detail: redactSecrets(err.message), ...identityFields };
+  }
+
+  if (result.error && /timeout|ETIMEDOUT|ESRCH/i.test(result.error)) {
+    return { providerId, status: "timeout", checkedAt, detail: "probe timed out", ...identityFields };
+  }
+
+  if (result.exitCode === 0) {
+    return {
+      providerId,
+      status: "success",
+      checkedAt,
+      exitCode: result.exitCode,
+      ...identityFields,
+      command: selectedBinary,
+    };
+  }
+
+  const stdout = result.stdout ?? "";
+  const stderr = result.stderr ?? "";
+  const combined = `${stdout} ${stderr}`.toLowerCase();
+  if (/quota|rate.?limit|429|over.?limit/.test(combined)) {
+    return { providerId, status: "quota", checkedAt, exitCode: result.exitCode, detail: "quota exceeded", ...identityFields, command: selectedBinary };
+  }
+  if (/auth(?!or\b)|login|unauthorized|401|403|not.?logged|credential|sign.in/.test(combined)) {
+    return { providerId, status: "auth", checkedAt, exitCode: result.exitCode, detail: "authentication required", ...identityFields, command: selectedBinary };
+  }
+
+  const rawDetail = redactSecrets(stderr || stdout).slice(0, 200);
+  return {
+    providerId,
+    status: "unavailable",
+    checkedAt,
+    exitCode: result.exitCode,
+    detail: rawDetail,
+    ...identityFields,
+    command: selectedBinary,
+  };
+}
+
+function redactSecrets(text) {
+  return text
+    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/\b(?:sk|pk|api_key|token|key|secret)-[A-Za-z0-9_-]+/gi, "[REDACTED]")
+    .replace(/\b[A-Za-z0-9/+=]{40,}\b/g, "[REDACTED]");
+}
+
+/**
  * Default synchronous/promise command runner using child_process.spawnSync.
  */
-export function defaultCommandRunner({ command, args, input, cwd, timeoutMs = 900_000 }) {
+export function defaultCommandRunner({ command, args, input, cwd, timeoutMs = 900_000, env }) {
   const start = Date.now();
   const res = spawnSync(command, args, {
     input,
     cwd,
+    env: env ?? process.env,
     encoding: "utf8",
     timeout: timeoutMs,
     killSignal: "SIGKILL",

@@ -15,6 +15,21 @@ case "$1" in
         printf 'You'\''ve hit your weekly limit \xc2\xb7 resets Mon 3:20am (America/New_York)\n' >&2
         exit 1
         ;;
+      model_not_found)
+        echo "model_not_found_error: requested model is unavailable" >&2
+        exit 1
+        ;;
+      rate_limit)
+        echo "rate_limit_error: too many requests, retry after 60s" >&2
+        exit 1
+        ;;
+      bearer_401)
+        echo "HTTP 401 Unauthorized: bearer token missing or invalid" >&2
+        exit 1
+        ;;
+      hung)
+        exec sleep 60
+        ;;
       success)
         echo "stub-claude-response: ok"
         exit 0

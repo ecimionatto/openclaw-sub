@@ -19,6 +19,12 @@ Before switching CLIs, `clawsub` packages the conversation context — decisions
 edited, what to do next — into a structured handoff document. The incoming CLI picks it up and
 continues from where the last one stopped. **Context survives the switch.**
 
+> **What the baton provides:** a bounded text recap of the most recent turns across providers,
+> injected as a system prompt. It does **not** restore native tool state (open files, shell
+> history, IDE context); that depends on the receiving provider's own session mechanism. Use
+> `clawsub` worktree snapshots and mid-turn handoffs (`--capture-worktree`) to preserve
+> file-level state across switches.
+
 It also fixes three other 24/7 failure modes:
 
 - **0ms quota failover** — reads the CLI's exact reset timestamp and skips it instantly; no
@@ -113,7 +119,11 @@ OPENCLAW_VERSION=2026.11.0 CLAWSUB_CHAIN=claude,codex,agy \
 
 After `openclaw gateway install` creates `~/.config/systemd/user/openclaw-gateway.service`,
 install the clawsub PATH drop-in so the failover chain resolves `claude`, `codex`, `agy`,
-`gemini` correctly under systemd (which does not inherit your login shell's PATH):
+`gemini` correctly under systemd (which does not inherit your login shell's PATH).
+
+> **XDG_CONFIG_HOME:** If `XDG_CONFIG_HOME` is set to an absolute path, `clawsub` resolves all
+> systemd paths under that directory instead of `~/.config`. If `XDG_CONFIG_HOME` is unset,
+> empty, or a relative path, it falls back to `~/.config`.
 
 ```bash
 # Dry-run to preview the drop-in and PATH
@@ -128,7 +138,8 @@ npx github:ecimionatto/openclaw-sub install-systemd --enable
 ```
 
 The drop-in is written to `~/.config/systemd/user/openclaw-gateway.service.d/clawsub.conf`
-and contains only:
+(or `$XDG_CONFIG_HOME/systemd/user/openclaw-gateway.service.d/clawsub.conf` when
+`XDG_CONFIG_HOME` is set to an absolute path) and contains only:
 
 ```ini
 [Service]
@@ -148,6 +159,16 @@ clawsub warns automatically when linger is off or `XDG_RUNTIME_DIR` is unset.
 claude login && codex login && agy
 npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
 ```
+
+### Option C: Native OpenClaw Plugin Install
+
+If you already have OpenClaw installed and prefer its native plugin system:
+
+```bash
+openclaw plugins install openclaw-sub
+```
+
+This registers `openclaw-sub` in `plugins.entries["openclaw-sub"]` inside `~/.openclaw/openclaw.json`. `clawsub doctor` detects this install automatically — no manual `plugins.load.paths` entry needed. If `plugins.deny` or a non-empty `plugins.allow` list blocks the plugin, `clawsub doctor` will report the issue with a remediation recommendation.
 
 ---
 

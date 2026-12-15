@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import {
+  compactBatonSession,
   getSessionBaton,
   loadBatonStore,
   saveBatonStore,
@@ -30,6 +32,7 @@ import {
 import { installSystemdService } from "../src/ubuntu-systemd.mjs";
 import { evalMetrics } from "../src/eval/metrics.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
+import { runEval, normalizeProvider } from "../src/eval.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
 import { createBackup, planRestore, readBackupManifest, restoreBackup } from "../src/backup.mjs";
@@ -46,9 +49,10 @@ Usage:
   clawsub install-skill [--workspace <path>] [--global]
   clawsub version [--json]
   clawsub status [--short] [--json]
-  clawsub baton [--session <key>] [--clear] [--json]
-  clawsub doctor [--json]
+  clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
+  clawsub doctor [--json] [--probe]
   clawsub savings [--json]
+  clawsub eval [--cases <file>] [--models <list>] [--apply] [--dry-run] [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
   clawsub eval replay --task <id> [--tasks-dir <dir>] [--json] --dry-run
   clawsub run [--session <key>] <prompt>
@@ -170,7 +174,7 @@ function cmdInit(flags) {
   const inspected = chainProviderIds.map((id) => inspectProvider(id));
   for (const p of inspected) {
     const binBadge = p.installed ? "✓" : "✗";
-    const authBadge = p.authenticated ? "logged in" : "needs login";
+    const authBadge = p.configured ? "configured" : "needs login";
     console.log(
       `  ${binBadge} ${p.id.padEnd(7)} (${p.name}) — ${
         p.installed ? `${p.version} · ${authBadge}` : `missing (install: ${p.installHint})`
@@ -178,7 +182,7 @@ function cmdInit(flags) {
     );
   }
 
-  const readyCount = inspected.filter((p) => p.installed && p.authenticated).length;
+  const readyCount = inspected.filter((p) => p.installed && p.configured).length;
   if (readyCount === 1 && !chainProviderIds.includes("agy") && !chainProviderIds.includes("ollama")) {
     console.log(
       "\n  💡 Tip: You have 1 paid subscription CLI configured. Add `agy` (Google Gemini/Antigravity free tier) or `ollama` via `--chain claude,agy` for automatic $0 failover when your 5-hour quota window hits."
@@ -406,12 +410,12 @@ function cmdStatus(flags) {
       subscription: info.subscription,
       version: info.version,
       installed: info.installed,
-      authenticated: info.authenticated,
+      configured: info.configured,
       status: pState.status === "auth_expired"
         ? "auth_expired"
         : cd.coolingDown
         ? `cooling_down (resets ${cd.until}, ~${cd.remainingMinutes}m)`
-        : info.installed && info.authenticated
+        : info.installed && info.configured
         ? "ready"
         : "not_ready",
       loginHint: pState.status === "auth_expired" ? (PROVIDERS[id]?.loginHint ?? null) : null,
@@ -481,7 +485,7 @@ function cmdDoctor(flags) {
     )
   );
 
-  const report = runDoctor({ stateDir });
+  const report = runDoctor({ stateDir, probe: Boolean(flags.probe) });
 
   // Downgrade only the missing-binary case for optional providers
   const optionalNotInstalled = new Set(
@@ -519,10 +523,15 @@ function cmdDoctor(flags) {
     if (!p.installed && isOptional) {
       console.log(`Provider [${p.id}]${optTag}: ℹ not installed — optional CLI, skipped automatically`);
     } else {
+      const authLabel = p.probe
+        ? p.probe.status === "success"
+          ? "✓ authenticated (verified)"
+          : `✗ probe: ${p.probe.status}`
+        : p.configured
+        ? "configured (unverified)"
+        : "✗ not configured";
       console.log(
-        `Provider [${p.id}]${optTag}: ${p.installed ? `✓ ${p.version}` : "✗ missing"} · ${
-          p.authenticated ? "✓ authenticated" : "✗ not logged in"
-        } · ${p.headlessSafe ? "✓ headless-safe" : "⚠ check headless settings"}`
+        `Provider [${p.id}]${optTag}: ${p.installed ? `✓ ${p.version}` : "✗ missing"} · ${authLabel} · ${p.headlessSafe ? "✓ headless-safe" : "⚠ check headless settings"}`
       );
     }
   }
@@ -576,8 +585,8 @@ function cmdTest(flags) {
     const id = chain[i];
     const token = i === 0 ? `${id.toUpperCase()}_DIRECT_OK` : `${id.toUpperCase()}_FALLBACK_OK`;
     const info = inspectProvider(id);
-    if (!info.installed || !info.authenticated) {
-      console.log(`  ⚠ [${id}] skipped (${!info.installed ? "not installed" : "not logged in"})`);
+    if (!info.installed || !info.configured) {
+      console.log(`  ⚠ [${id}] skipped (${!info.installed ? "not installed" : "not configured"})`);
       continue;
     }
     const res = routePrompt(`reply with exactly: ${token}`, {
@@ -716,16 +725,68 @@ function cmdSavings(flags) {
   }
   console.log(`Total Turns Routed:  ${result.turnsTracked}`);
   console.log(`Days Tracked:        ${result.daysTracked}`);
-  console.log(`Total API Cost Saved: $${result.totalSavedUsd.toFixed(4)}`);
-  console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
-  console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
+  const pricedCount = result.byProvider.filter((p) => p.pricingKnown).length;
+  const unpricedCount = result.byProvider.filter((p) => !p.pricingKnown).length;
+  if (pricedCount === 0) {
+    console.log(`Est. API-Equiv. Cost: unavailable (no pricing data for tracked providers)`);
+  } else if (unpricedCount > 0) {
+    console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (priced providers only; subscription fees & cache overhead excluded)`);
+  } else {
+    console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (subscription fees & cache overhead excluded)`);
+  }
+  if (pricedCount === 0) {
+    console.log(`Daily Average:        unavailable`);
+    console.log(`Monthly Projection:   unavailable\n`);
+  } else {
+    console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
+    console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
+  }
   console.log("By Provider:");
   for (const p of result.byProvider) {
+    const savedStr = p.savedUsd !== null ? `$${p.savedUsd.toFixed(4)} est. API-equiv.` : "pricing unknown";
     console.log(
       `  • ${p.provider.padEnd(8)} (${p.label}): ${p.turnCount} turns, ` +
-        `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens → $${p.savedUsd.toFixed(4)} saved`
+        `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens → ${savedStr}`
     );
   }
+}
+
+// Production runner for clawsub eval: invokes each provider binary with the prompt and measures latency
+function makeCliRunner({ timeoutMs = 30_000 } = {}) {
+  return function runModel(model, prompt) {
+    const normalizedProvider = normalizeProvider(model.provider);
+    const providerDef = PROVIDERS[normalizedProvider];
+    if (!providerDef || !providerDef.buildCommand) {
+      return { output: "", error: `no provider definition for ${model.provider}`, exitCode: 127, timedOut: false, spawnErrorCode: null, signal: null, latencyMs: 0 };
+    }
+    const parts = model.id.split("/");
+    const opts = parts.length > 1 ? { model: parts.slice(1).join("/") } : {};
+    const { command, args, input } = providerDef.buildCommand(prompt, opts);
+    const start = Date.now();
+    const res = spawnSync(command, args, {
+      input: input !== undefined ? input : undefined,
+      timeout: timeoutMs,
+      encoding: "utf8",
+      maxBuffer: 1024 * 1024,
+    });
+    const latencyMs = Date.now() - start;
+    const timedOut = res.error?.code === "ETIMEDOUT";
+    // ENOBUFS: buffer overflow — process may have exited 0 but output is truncated; treat as unavailable
+    const isEnobufs = res.error?.code === "ENOBUFS";
+    const isSpawnError = !!(res.error && !timedOut && !isEnobufs && res.status === null);
+    const signalKill = !isSpawnError && !timedOut && !isEnobufs && res.signal != null;
+    const spawnErrMsg = isSpawnError ? `spawn failed: ${res.error.code}` : "";
+    const signalMsg = signalKill ? `signal: ${res.signal}` : "";
+    return {
+      output: isEnobufs ? "" : (res.stdout || ""),
+      error: isEnobufs ? "spawn failed: ENOBUFS" : (spawnErrMsg || signalMsg || res.stderr || (res.error ? res.error.message : "")),
+      exitCode: isEnobufs ? -1 : isSpawnError ? 127 : (res.status ?? -1),
+      timedOut,
+      spawnErrorCode: isEnobufs ? "ENOBUFS" : isSpawnError ? (res.error?.code || null) : null,
+      signal: signalKill ? res.signal : null,
+      latencyMs,
+    };
+  };
 }
 
 function cmdLoopInit(flags) {
@@ -773,6 +834,31 @@ function cmdBaton(flags) {
     delete store.sessions[sessionKey];
     saveBatonStore(store, stateDir);
     console.log(`✓ Cleared shared session baton for session '${sessionKey}'`);
+    return;
+  }
+
+  if (flags.compact) {
+    let maxTurns = 2;
+    if (flags["max-turns"] !== undefined) {
+      const raw = String(flags["max-turns"]);
+      if (!/^\d+$/.test(raw)) {
+        console.error(`Error: --max-turns must be a positive integer, got: '${raw}'`);
+        process.exit(1);
+      }
+      maxTurns = Number(raw);
+      if (maxTurns < 1) {
+        console.error(`Error: --max-turns must be >= 1, got: ${maxTurns}`);
+        process.exit(1);
+      }
+    }
+    const result = compactBatonSession(sessionKey, { maxTurns, stateDir });
+    if (flags.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(
+        `✓ Compacted session '${sessionKey}': ${result.compacted} turns condensed, ${result.kept} turns kept`
+      );
+    }
     return;
   }
 
@@ -897,6 +983,7 @@ function main() {
 
   if (subcmd === "eval") {
     const evalSubcmd = positional[1];
+
     if (evalSubcmd === "metrics") {
       if (!flags.log) {
         console.error("Usage: clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]");
@@ -917,8 +1004,112 @@ function main() {
       evalReplay({ taskId: flags.task, tasksDir: flags["tasks-dir"], json: flags.json });
       return;
     }
+    if (!evalSubcmd) {
+      const forceDryRun = !!flags["dry-run"];
+      const doApply = Boolean(flags.apply) && !forceDryRun;
+      // benchmark runs for: (a) default invocation, (b) --apply, (c) --dry-run --apply
+      const shouldBenchmark = !forceDryRun || Boolean(flags.apply);
+      // plan-only (no runner) only for bare --dry-run with no --apply
+      const dryRunPlanOnly = forceDryRun && !flags.apply;
+
+      const result = runEval({
+        casesFile: flags.cases,
+        models: flags.models ? String(flags.models) : undefined,
+        dryRun: dryRunPlanOnly ? true : forceDryRun,
+        apply: doApply,
+        homeDir: undefined,
+        runner: shouldBenchmark ? makeCliRunner() : undefined,
+      });
+
+      if (result.error) {
+        console.error(`error: ${result.error}`);
+        process.exit(1);
+      }
+
+      if (flags.json) {
+        // Emit only primary/fallback fields to avoid exposing credentials in full config
+        if (result.dryRun && !result.scored) {
+          console.log(JSON.stringify({ dryRun: true, models: result.models, cases: result.cases, note: result.note }, null, 2));
+        } else {
+          const rec = result.recommendation;
+          const prevModel = result.applied?.previous?.agents?.defaults?.model || {};
+          const newModel = result.applied?.updated?.agents?.defaults?.model || {};
+          console.log(JSON.stringify({
+            dryRun: result.applied === null,
+            scored: result.scored.map((m) => ({
+              id: m.id,
+              available: m.available,
+              rubricPassRate: m.rubricPassRate,
+              latencyMs: m.latencyMs,
+              estimatedCostUsd: m.estimatedCostUsd,
+              qualityPerCost: m.qualityPerCost ?? null,
+              score: m.score,
+              hardGateReason: m.hardGateReason,
+            })),
+            recommendation: { primary: rec.primary?.id ?? null, fallbacks: rec.fallbacks.map((f) => f.id) },
+            applied: result.applied
+              ? {
+                  jsonPath: result.applied.jsonPath,
+                  backupPath: result.applied.backupPath,
+                  diff: {
+                    before: { primary: prevModel.primary ?? null, fallbacks: prevModel.fallbacks ?? [] },
+                    after: { primary: newModel.primary ?? null, fallbacks: newModel.fallbacks ?? [] },
+                  },
+                }
+              : null,
+          }, null, 2));
+        }
+      } else {
+        if (result.dryRun && !result.scored) {
+          console.log(`\u{1F9EA} clawsub eval (dry-run)\n`);
+          console.log(`Models:  ${result.models.join(", ")}`);
+          console.log(`Cases:   ${result.cases.join(", ")}`);
+          console.log(`\nNote: ${result.note}`);
+        } else {
+          const label = result.dryRun ? `\u{1F9EA} clawsub eval (dry-run — no writes)\n` : `\u{1F9EA} clawsub eval\n`;
+          console.log(label);
+          for (const m of result.scored) {
+            const gate = m.available ? "" : ` [REJECTED: ${m.hardGateReason}]`;
+            const rate = m.available ? ` rubric=${Math.round(m.rubricPassRate * 100)}%` : "";
+            const lat = m.available && m.latencyMs != null ? ` latency=${m.latencyMs}ms` : "";
+            const cost =
+              m.available && m.estimatedCostUsd != null
+                ? ` est_cost=$${m.estimatedCostUsd.toFixed(6)}`
+                : m.available
+                  ? " est_cost=unknown"
+                  : "";
+            const qpc = m.available
+              ? m.qualityPerCost != null
+                ? ` quality_per_cost=${m.qualityPerCost.toFixed(2)}`
+                : m.estimatedCostUsd === 0
+                  ? ` quality_per_cost=local(est)`
+                  : ` quality_per_cost=unknown`
+              : "";
+            const composite = m.available && m.score > 0 ? ` composite=${m.score.toFixed(2)}` : "";
+            console.log(`  ${m.available ? "✓" : "✗"} ${m.id}${rate}${lat}${cost}${qpc}${composite}${gate}`);
+          }
+          if (result.recommendation.primary) {
+            console.log(`\nRecommendation:`);
+            console.log(`  primary:   ${result.recommendation.primary.id}`);
+            console.log(`  fallbacks: ${result.recommendation.fallbacks.map((f) => f.id).join(", ") || "(none)"}`);
+          }
+          if (result.applied) {
+            const prevModel = result.applied.previous?.agents?.defaults?.model || {};
+            const newModel = result.applied.updated?.agents?.defaults?.model || {};
+            console.log(`\nApplied changes:`);
+            console.log(`  primary:   ${prevModel.primary || "(none)"} → ${newModel.primary}`);
+            const prevFb = (prevModel.fallbacks || []).join(", ") || "(none)";
+            const newFb = (newModel.fallbacks || []).join(", ") || "(none)";
+            console.log(`  fallbacks: ${prevFb} → ${newFb}`);
+            console.log(`\nConfig:  ${result.applied.jsonPath}`);
+            if (result.applied.backupPath) console.log(`Backup:  ${result.applied.backupPath}`);
+          }
+        }
+      }
+      return;
+    }
     console.error(`Unknown eval subcommand: ${evalSubcmd}`);
-    console.error("Available: metrics, replay");
+    console.error("Available: (no subcommand), metrics, replay");
     process.exit(1);
   }
 
@@ -939,6 +1130,13 @@ function main() {
       for (const h of res.authExpiredHints) {
         const nativeCmd = h.loginHint ? ` run \`${h.loginHint}\` then` : "";
         process.stderr.write(`warning: [auth_expired] ${h.provider} —${nativeCmd} run \`${h.remediation}\`\n`);
+      }
+    }
+    if (res.attempts?.length) {
+      for (const a of res.attempts) {
+        if (a.status === "timed_out") {
+          process.stderr.write(`warning: [timed_out] ${a.key} timed out after ${a.latencyMs ?? "?"}ms (limit ${a.timeoutMs ?? "?"}ms)\n`);
+        }
       }
     }
     console.log(res.output);
