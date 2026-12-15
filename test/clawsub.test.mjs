@@ -4117,13 +4117,11 @@ test("normalizeQuotaTelemetry: ratio overflow is capped, unknown:false, serializ
   const now = new Date();
   const result = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: Number.MAX_VALUE, allowanceTotal: Number.MIN_VALUE, checkedAt: now.toISOString() }, now);
   assert.equal(result.unknown, false);
-  assert.ok(Number.isFinite(result.ratio), "ratio must be finite");
-  assert.ok(Number.isFinite(result.pct), "pct must be finite");
-  assert.ok(result.ratio > 100, "overflow ratio must exceed 100 to preserve threshold ordering");
+  assert.equal(result.ratio, "overflow", "overflow ratio must be sentinel string");
+  assert.equal(result.pct, "overflow", "overflow pct must be sentinel string");
   const serialized = JSON.parse(JSON.stringify(result));
-  assert.notEqual(serialized.ratio, null);
-  assert.notEqual(serialized.pct, null);
-  assert.ok(serialized.ratio > 100, "serialized ratio must exceed 100");
+  assert.equal(serialized.ratio, "overflow", "serialized ratio must be overflow sentinel");
+  assert.equal(serialized.pct, "overflow", "serialized pct must be overflow sentinel");
 });
 
 test("assessQuotaHealth: overflow pool triggers alert and serializes pool values and reason", () => {
@@ -4259,8 +4257,8 @@ test("assessQuotaHealth: overflow pool vs legitimate-MAX_VALUE pool — isOverfl
   const legitMax = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: Number.MAX_VALUE / 100, allowanceTotal: 1, checkedAt: now.toISOString() }, now);
   assert.equal(overflow.isOverflow, true, "overflow entry must be marked");
   assert.equal(legitMax.isOverflow, false, "legit max entry must not be marked as overflow");
-  assert.equal(overflow.ratio, Number.MAX_VALUE);
-  assert.equal(legitMax.ratio, Number.MAX_VALUE);
+  assert.equal(overflow.ratio, "overflow", "overflow normalized ratio must be sentinel string");
+  assert.equal(legitMax.ratio, Number.MAX_VALUE, "legit-max finite ratio must remain numeric");
   const result = assessQuotaHealth([overflow, legitMax]);
   const serialized = JSON.parse(JSON.stringify(result));
   const ovPool = serialized.pools.find((p) => p.source === "src-a");

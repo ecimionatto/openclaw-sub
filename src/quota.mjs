@@ -383,7 +383,7 @@ export const DEFAULT_QUOTA_CONFIG = {
  *
  * @param {{ providerId?: string, source?: string, accountId?: string, allowanceUsed?: number, allowanceTotal?: number, checkedAt?: string }} raw
  * @param {Date} [now]
- * @returns {{ providerId: string|null, source: string|null, accountId: string|null, allowanceUsed: number|null, allowanceTotal: number|null, ratio: number|null, pct: number|null, checkedAt: string|null, unknown: boolean, stale: boolean }}
+ * @returns {{ providerId: string|null, source: string|null, accountId: string|null, allowanceUsed: number|null, allowanceTotal: number|null, ratio: number|"overflow"|null, pct: number|"overflow"|null, checkedAt: string|null, unknown: boolean, stale: boolean }}
  */
 export function normalizeQuotaTelemetry(raw, now = new Date()) {
   const { providerId, source, accountId, allowanceUsed, allowanceTotal, checkedAt } = raw || {};
@@ -402,8 +402,8 @@ export function normalizeQuotaTelemetry(raw, now = new Date()) {
   const stale = freshnessBad;
   const rawRatio = hasData ? (allowanceUsed / allowanceTotal) * 100 : null;
   const isOverflow = rawRatio !== null && !Number.isFinite(rawRatio);
-  const ratio = isOverflow ? Number.MAX_VALUE : rawRatio;
-  const pct = ratio !== null ? Math.round(ratio) : null;
+  const ratio = isOverflow ? "overflow" : rawRatio;
+  const pct = isOverflow ? "overflow" : (ratio !== null ? Math.round(ratio) : null);
   return {
     providerId: providerId ?? null,
     source: source ?? null,
