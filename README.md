@@ -160,6 +160,16 @@ claude login && codex login && agy
 npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
 ```
 
+### Option C: Native OpenClaw Plugin Install
+
+If you already have OpenClaw installed and prefer its native plugin system:
+
+```bash
+openclaw plugins install openclaw-sub
+```
+
+This registers `openclaw-sub` in `plugins.entries["openclaw-sub"]` inside `~/.openclaw/openclaw.json`. `clawsub doctor` detects this install automatically — no manual `plugins.load.paths` entry needed. If `plugins.deny` or a non-empty `plugins.allow` list blocks the plugin, `clawsub doctor` will report the issue with a remediation recommendation.
+
 ---
 
 ## CLI Commands
