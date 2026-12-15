@@ -436,9 +436,13 @@ function _buildQuotaPools(normalizedList) {
     const measuredEntries = pool.entries.filter((e) => !e.unknown && !e.stale);
     const staleEntries = pool.entries.filter((e) => !e.unknown && e.stale);
     if (measuredEntries.length > 0) {
-      const maxRatio = Math.max(...measuredEntries.map((e) => e.ratio));
       const isOverflowPool = measuredEntries.some((e) => e.isOverflow);
-      pools.push({ source: pool.source, accountId: pool.accountId, ratio: maxRatio, pct: Math.round(maxRatio), unknown: false, stale: false, isOverflow: isOverflowPool, entries: pool.entries });
+      if (isOverflowPool) {
+        pools.push({ source: pool.source, accountId: pool.accountId, ratio: "overflow", pct: "overflow", unknown: false, stale: false, isOverflow: true, entries: pool.entries });
+      } else {
+        const maxRatio = Math.max(...measuredEntries.map((e) => e.ratio));
+        pools.push({ source: pool.source, accountId: pool.accountId, ratio: maxRatio, pct: Math.round(maxRatio), unknown: false, stale: false, isOverflow: false, entries: pool.entries });
+      }
     } else if (staleEntries.length > 0) {
       pools.push({ source: pool.source, accountId: pool.accountId, ratio: null, pct: null, unknown: false, stale: true, isOverflow: false, entries: pool.entries });
     } else {
@@ -469,8 +473,8 @@ export function assessQuotaHealth(telemetryList, config = {}, readinessMap = nul
   const checkOrder = [...pools].sort((a, b) => (b.isOverflow ? 1 : 0) - (a.isOverflow ? 1 : 0));
 
   for (const pool of checkOrder) {
-    if (pool.unknown || pool.stale || pool.ratio === null) continue;
-    if (pool.ratio >= criticalPct) {
+    if (pool.unknown || pool.stale) continue;
+    if (pool.isOverflow || (pool.ratio !== null && pool.ratio >= criticalPct)) {
       const usageStr = pool.isOverflow ? "overflow" : `${pool.pct}%`;
       return {
         level: "critical",
@@ -481,8 +485,8 @@ export function assessQuotaHealth(telemetryList, config = {}, readinessMap = nul
     }
   }
   for (const pool of checkOrder) {
-    if (pool.unknown || pool.stale || pool.ratio === null) continue;
-    if (pool.ratio >= warningPct) {
+    if (pool.unknown || pool.stale) continue;
+    if (!pool.isOverflow && pool.ratio !== null && pool.ratio >= warningPct) {
       const usageStr = pool.isOverflow ? "overflow" : `${pool.pct}%`;
       return {
         level: "warning",

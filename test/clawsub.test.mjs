@@ -4105,6 +4105,10 @@ test("assessQuotaHealth: same source same accountId grouped into one pool", () =
   const t2 = normalizeQuotaTelemetry({ providerId: "claude:opus", source: "anthropic", accountId: "acct-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
   const result = assessQuotaHealth([t1, t2]);
   assert.equal(result.pools.length, 1);
+  const poolEntries = result.pools[0].entries;
+  assert.equal(poolEntries.length, 2, "pool must contain exactly two entries");
+  assert.ok(poolEntries.some((e) => e.providerId === "claude:sonnet"), "pool must contain claude:sonnet");
+  assert.ok(poolEntries.some((e) => e.providerId === "claude:opus"), "pool must contain claude:opus");
 });
 
 // ── CS-53: ratio overflow (issue #342) ───────────────────────────────────────
@@ -4128,7 +4132,7 @@ test("assessQuotaHealth: overflow pool triggers alert and serializes pool values
   const result = assessQuotaHealth([t1]);
   assert.equal(result.level, "critical");
   const serialized = JSON.parse(JSON.stringify(result));
-  assert.ok(serialized.pools[0].pct > 100, "serialized pool pct must exceed 100");
+  assert.equal(serialized.pools[0].pct, "overflow", "serialized pool pct must be overflow sentinel");
   assert.equal(serialized.pools[0].isOverflow, true, "overflow pool must be marked with isOverflow");
   assert.ok(serialized.reason.includes("overflow"), "reason must indicate overflow");
 });
@@ -4155,9 +4159,27 @@ test("assessQuotaHealth: overflow and big-finite entry in same pool — pool is 
   assert.equal(result.pools.length, 1, "same account → one pool");
   const serialized = JSON.parse(JSON.stringify(result));
   assert.equal(serialized.pools[0].isOverflow, true, "pool must carry isOverflow marker");
-  assert.ok(serialized.pools[0].ratio > bigFinite.ratio, "pool ratio must exceed bigFinite ratio");
+  assert.equal(serialized.pools[0].ratio, "overflow", "overflow pool ratio must be overflow sentinel");
   assert.equal(serialized.pools[0].entries.length, 2, "pool must contain both entries");
   assert.ok(serialized.reason.includes("overflow"), "reason must indicate overflow");
+});
+
+test("assessQuotaHealth: overflow and legit-Number.MAX_VALUE entry in same pool — sentinel is overflow string", () => {
+  const now = new Date();
+  // legitMax: finite inputs that produce ratio = Number.MAX_VALUE exactly (no isOverflow)
+  const legitMax = normalizeQuotaTelemetry({ providerId: "codex", source: "shared", accountId: "shared-acct", allowanceUsed: Number.MAX_VALUE / 100, allowanceTotal: 1, checkedAt: now.toISOString() }, now);
+  const overflow = normalizeQuotaTelemetry({ providerId: "claude", source: "shared", accountId: "shared-acct", allowanceUsed: Number.MAX_VALUE, allowanceTotal: Number.MIN_VALUE, checkedAt: now.toISOString() }, now);
+  assert.equal(overflow.isOverflow, true, "overflow entry must be marked");
+  assert.equal(legitMax.isOverflow, false, "legit-max entry must not be marked overflow");
+  assert.ok(Number.isFinite(legitMax.ratio), "legit-max ratio must be finite");
+  const result = assessQuotaHealth([legitMax, overflow]);
+  assert.equal(result.pools.length, 1, "same account → one pool");
+  const serialized = JSON.parse(JSON.stringify(result));
+  assert.equal(serialized.pools[0].isOverflow, true, "pool must carry isOverflow");
+  assert.equal(serialized.pools[0].ratio, "overflow", "serialized sentinel must be distinct overflow string, not Number.MAX_VALUE");
+  assert.equal(serialized.pools[0].pct, "overflow", "serialized pct must be overflow sentinel");
+  assert.ok(serialized.reason.includes("overflow"), "reason must indicate overflow");
+  assert.equal(result.level, "critical");
 });
 
 // ── CS-53: noidentity pool must not count as independent verified route (issue #357) ────
@@ -4225,8 +4247,9 @@ test("assessQuotaHealth: overflow pool sorts above finite 1e17-scale ratio and t
   const serialized = JSON.parse(JSON.stringify(result));
   const ovPool = serialized.pools.find((p) => p.source === "src-a");
   const bigPool = serialized.pools.find((p) => p.source === "src-b");
-  assert.ok(ovPool.ratio > bigPool.ratio, "overflow ratio must exceed finite 1e17-scale ratio");
+  assert.equal(ovPool.ratio, "overflow", "overflow pool ratio must be overflow sentinel");
   assert.equal(ovPool.isOverflow, true, "overflow pool must have isOverflow marker");
+  assert.ok(Number.isFinite(bigPool.ratio), "finite pool ratio must remain a number");
   assert.ok(serialized.reason.includes("overflow"), "reason must indicate overflow");
 });
 
