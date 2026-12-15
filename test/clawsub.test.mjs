@@ -4481,42 +4481,51 @@ test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
   assert.ok(ciYml.includes("check-pack:"), "ci.yml must have a check-pack job");
 });
 
+// Minimal Mermaid flowchart structural parser — validates GitHub-compatible syntax without
+// external deps.  Returns { ok: true } or { ok: false, error: string }.
+// Edge-label grammar: |"fully-quoted"| or |bare-unquoted| — rejects mismatched |"unmatched|
+// because the quoted branch requires both opening AND closing double-quotes inside the pipes,
+// and the bare branch excludes both pipe and double-quote chars from its character class.
+function parseMermaidFlowchart(src) {
+  const VALID_DIRS = new Set(['TB', 'TD', 'BT', 'RL', 'LR']);
+  const lines = src.trim().split('\n');
+  const directive = lines[0].match(/^\s*(flowchart|graph)\s+(\S+)$/);
+  if (!directive) return { ok: false, error: `invalid directive: "${lines[0]}"` };
+  if (!VALID_DIRS.has(directive[2])) return { ok: false, error: `unknown direction "${directive[2]}"` };
+
+  const nodeIdFrag  = '[A-Za-z0-9_]+';
+  const nodeLblFrag = '(?:\\["[^"]*"\\])?';
+  // |"..."| (quoted) or |...| (bare, no pipe/double-quote inside) — never |"unmatched|
+  const edgeLblFrag = '(?:\\|(?:"[^"]*"|[^|"]*)\\|\\s*)?';
+  const edgeRe     = new RegExp(`^${nodeIdFrag}${nodeLblFrag}\\s*-->\\s*${edgeLblFrag}${nodeIdFrag}${nodeLblFrag}$`);
+  const pureNodeRe = new RegExp(`^${nodeIdFrag}\\["[^"]*"\\]$`);
+
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    const isEdge = edgeRe.test(line);
+    const isNode = !line.includes('-->') && pureNodeRe.test(line);
+    if (!isEdge && !isNode) return { ok: false, error: `line ${i + 1}: unparseable: "${line}"` };
+  }
+  return { ok: true, error: null };
+}
+
 test("README Architecture Mermaid: GitHub-compatible full-diagram parse, both cooldown edges present, special-char labels quoted", () => {
   const readme = fs.readFileSync(
     new URL("../README.md", import.meta.url).pathname,
     "utf8"
   );
-  // Scope to the exact Architecture section — \n## Architecture\n matches the full heading line only
   const archSection = readme.match(/(?:^|\n)(## Architecture\n[\s\S]*?)(?=\n## |\n# |$)/)?.[1] ?? '';
-  assert.ok(archSection, "README must have an Architecture section");
+  assert.ok(archSection, "README must have an ## Architecture section");
   const archMatch = archSection.match(/```mermaid\n([\s\S]*?)```/);
   assert.ok(archMatch, "Architecture section must contain a mermaid block");
   const block = archMatch[1];
 
-  // Validate block opens with a GitHub-compatible flowchart directive (line 1).
-  // Direction must be one of the known valid Mermaid directions; `\w+` would accept `flowchart INVALID`.
-  const diagramLines = block.trim().split('\n');
-  assert.ok(
-    /^\s*(flowchart|graph)\s+(TB|TD|BT|RL|LR)$/.test(diagramLines[0]),
-    `Architecture mermaid block must start with flowchart or graph + valid direction (TB|TD|BT|RL|LR), got: "${diagramLines[0]}"`
-  );
+  // Full structural parse — rejects invalid directives, malformed edges, and mismatched quotes
+  const parsed = parseMermaidFlowchart(block);
+  assert.ok(parsed.ok, `Architecture Mermaid diagram failed structural parse: ${parsed.error}`);
 
-  // Strict structural parse: every non-empty content line must match valid Mermaid flowchart syntax.
-  // Accepts: edge (src with optional inline label --> optional |edge-label| dest with optional inline label)
-  //          or standalone node definition nodeId["label"] (complete, quoted label required).
-  // Rejects HTML comments, bare text, incomplete nodes like A[, or any --> that is not a valid edge.
-  const edgeLineRe = /^[A-Za-z0-9_]+(?:\["[^"]*"\])?\s*-->\s*(?:\|"?[^|"]*"?\|\s*)?[A-Za-z0-9_]+(?:\["[^"]*"\])?$/;
-  const pureNodeRe = /^[A-Za-z0-9_]+\["[^"]*"\]$/;
-  for (const rawLine of diagramLines.slice(1)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    assert.ok(
-      edgeLineRe.test(line) || (!line.includes('-->') && pureNodeRe.test(line)),
-      `Architecture diagram contains unparseable Mermaid line: "${line}"`
-    );
-  }
-
-  // Node labels must use quoted strings (GitHub mermaid requires ["..."] not [unquoted text])
+  // Node labels must use quoted strings (GitHub requires ["..."] not [unquoted])
   for (const [fullMatch, labelContent] of block.matchAll(/[A-Za-z0-9_]+\[([^\]]+)\]/g)) {
     assert.ok(
       labelContent.startsWith('"') || labelContent.startsWith("'"),
@@ -4524,22 +4533,16 @@ test("README Architecture Mermaid: GitHub-compatible full-diagram parse, both co
     );
   }
 
-  // Match both -->|label| and --> |label| spacing variants
+  // Extract edge labels and confirm both cooldown edges are present
   const edgeLabels = [...block.matchAll(/-->\s*\|([^|]+)\|/g)].map(m => m[1]);
-
-  // Assert both cooldown edge labels are found before checking quoting
   const primaryCooldown = edgeLabels.find(l => l.includes("cooldown") && l.includes("5h"));
   const fallbackCooldown = edgeLabels.find(l => l.includes("cooldown") && l.includes("Fallback"));
-  assert.ok(
-    primaryCooldown,
-    `Architecture diagram must have a primary 5h cooldown edge; found labels: ${JSON.stringify(edgeLabels)}`
-  );
-  assert.ok(
-    fallbackCooldown,
-    `Architecture diagram must have a fallback cooldown edge; found labels: ${JSON.stringify(edgeLabels)}`
-  );
+  assert.ok(primaryCooldown,
+    `Architecture diagram must have a primary 5h cooldown edge; found: ${JSON.stringify(edgeLabels)}`);
+  assert.ok(fallbackCooldown,
+    `Architecture diagram must have a fallback cooldown edge; found: ${JSON.stringify(edgeLabels)}`);
 
-  // Labels containing special chars must be quoted
+  // Edge labels with special chars must be fully double-quoted
   for (const label of edgeLabels) {
     if (/[()#]/.test(label)) {
       assert.ok(
