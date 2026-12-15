@@ -197,10 +197,14 @@ function cmdInitWizard(flags) {
     try {
       if (dryRun) {
         const info = inspectProvider(id, { homeDir });
+        if (info.configured) {
+          const model = discoverModel(id, homeDir) ?? DEFAULT_MODELS[id] ?? null;
+          return { id, ok: true, error: null, model, _status: 'success' };
+        }
         if (!info.installed) {
           return { id, ok: false, error: `not installed — ${PROVIDERS[id]?.installHint ?? 'see docs'}`, model: null, _status: 'not_installed' };
         }
-        // Even in dry-run, do a live probe to validate credentials (dry-run only skips config writes)
+        // Not configured via directory check but binary is installed — run live probe
         const lp = probeProvider(id, { homeDir, timeoutMs: 5000 });
         const ok = lp.status === 'success';
         const model = ok ? (discoverModel(id, homeDir) ?? DEFAULT_MODELS[id] ?? null) : null;

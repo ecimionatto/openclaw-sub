@@ -296,13 +296,11 @@ export function buildRoleMatrix(validProviders) {
     throw new Error("at least one valid provider is required to build a role matrix");
   }
 
-  const chain = [...validProviders]
-    .sort((a, b) => ((PROVIDER_TIER[a.id] ?? {}).worker ?? 99) - ((PROVIDER_TIER[b.id] ?? {}).worker ?? 99))
-    .map((p) => ({
-      provider: p.id,
-      model: p.model ?? undefined,
-      optional: false,
-    }));
+  const chain = validProviders.map((p) => ({
+    provider: p.id,
+    model: p.model ?? undefined,
+    optional: false,
+  }));
 
   let warning = null;
   const roles = {};
@@ -311,8 +309,8 @@ export function buildRoleMatrix(validProviders) {
     warning = `Only 1 provider configured (${validProviders[0].id}). Add a second provider for cross-provider failover redundancy.`;
     const p = validProviders[0];
     const tiered = TIERED_PROVIDER_MODELS[p.id];
-    const strongModel = tiered?.strong ?? p.model;
-    const fastModel = tiered?.fast ?? p.model;
+    const strongModel = p.model ?? tiered?.strong ?? null;
+    const fastModel = p.model ?? tiered?.fast ?? null;
     for (const role of ROLES) {
       roles[role] = {
         provider: p.id,
