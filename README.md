@@ -186,7 +186,7 @@ Or manually via npx:
 npx github:ecimionatto/openclaw-sub init --install-skill
 ```
 
-The `.claude-plugin/plugin.json` manifest (included in the npm package) registers the bundled `skills/clawsub/SKILL.md` skill so Claude Code can discover it automatically via `/plugin marketplace add openclaw-sub`.
+The `.claude-plugin/plugin.json` manifest (included in the npm package) registers the bundled `skills/clawsub/SKILL.md` skill so Claude Code can discover it automatically via `/plugin marketplace add ecimionatto/openclaw-sub`.
 
 ---
 

@@ -4970,12 +4970,17 @@ test("CS-66: .well-known/agent-card.json exists and is a valid A2A Agent Card", 
   assert.ok(fs.existsSync(cardPath), ".well-known/agent-card.json missing");
   const card = JSON.parse(fs.readFileSync(cardPath, "utf8"));
   assert.ok(card.name, "agent-card.json missing name");
-  assert.ok(card.url || card.serviceEndpoint, "agent-card.json missing service endpoint (url)");
-  assert.ok(card.protocolVersion, "agent-card.json missing protocolVersion");
+  assert.ok(typeof card.url === "string" && card.url.startsWith("https://") && !card.url.includes("github.com"), "agent-card.json url must be an A2A service endpoint, not a GitHub repository URL");
+  assert.strictEqual(card.protocolVersion, "0.3.0", "agent-card.json protocolVersion must be '0.3.0'");
   assert.ok(card.capabilities && typeof card.capabilities === "object" && !Array.isArray(card.capabilities), "agent-card.json capabilities must be a plain object");
-  assert.ok(Array.isArray(card.defaultInputModes), "agent-card.json missing defaultInputModes array");
-  assert.ok(Array.isArray(card.defaultOutputModes), "agent-card.json missing defaultOutputModes array");
+  assert.ok(Array.isArray(card.defaultInputModes) && card.defaultInputModes.every((m) => typeof m === "string"), "agent-card.json defaultInputModes must be a string array");
+  assert.ok(Array.isArray(card.defaultOutputModes) && card.defaultOutputModes.every((m) => typeof m === "string"), "agent-card.json defaultOutputModes must be a string array");
   assert.ok(Array.isArray(card.skills) && card.skills.length > 0, "agent-card.json missing skills array");
+  for (const skill of card.skills) {
+    assert.ok(typeof skill.id === "string" && skill.id, `agent-card.json skill missing id: ${JSON.stringify(skill)}`);
+    assert.ok(typeof skill.name === "string" && skill.name, `agent-card.json skill missing name: ${JSON.stringify(skill)}`);
+    assert.ok(Array.isArray(skill.tags) && skill.tags.every((t) => typeof t === "string"), `agent-card.json skill tags must be a string array: ${JSON.stringify(skill)}`);
+  }
 });
 
 test("CS-66: .well-known/agent-card.json version matches package.json", () => {
