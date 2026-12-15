@@ -512,11 +512,8 @@ test("patchSessionCatalogNative: stateful gateway — applies patch, stale hash 
       staleState.hash = "v2";
       return { status: 0, stdout: JSON.stringify({ hash: returnedHash, resolved: staleState.resolved }), stderr: "", error: null };
     }
-    assert.deepStrictEqual(args.slice(0, 4), ["gateway", "call", "config.patch", "--json"], "patch base args");
-    const paramIdx = args.indexOf("--params");
-    assert.ok(paramIdx !== -1, "patch must pass --params");
-    assert.equal(args.filter((a) => a === "--params").length, 1, "exactly one --params");
-    const params = JSON.parse(args[paramIdx + 1]);
+    assert.deepStrictEqual(args, ["gateway", "call", "config.patch", "--json", "--params", args[5]], "config.patch full args");
+    const params = JSON.parse(args[5]);
     assert.equal(typeof params.raw, "string", "raw must be a JSON string");
     assert.equal(typeof params.baseHash, "string", "baseHash must be a string");
     assert.equal(params.baseHash, "v1", "stale attempt uses fetched hash");
