@@ -5,10 +5,13 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 
 const AGENT_FILES = ["AGENTS.md", "SOUL.md", "USER.md", "MEMORY.md", "HEARTBEAT.md"];
+const AGENT_FILES_SET = new Set(AGENT_FILES);
 const AGENT_DIRS = ["memory", "skills", path.join(".agents", "skills")];
+const AGENT_DIRS_ARCHIVE = ["memory", "skills", ".agents/skills"];
 const PROVIDER_CRED_DIRS = [".claude", ".codex", ".gemini", ".openai", ".anthropic"];
 const SECRET_KEYS_RE = /^(token|api_?key|password|secret|credential|auth_?token|access_?token|refresh_?token|private_?key|client_?secret|authorization)$/i;
-const SECRET_ENV_KEY_RE = /^(token|api_?key|password|secret|credential|auth_?token|access_?token|refresh_?token|private_?key|client_?secret|authorization)/i;
+// Match any env var name that CONTAINS a secret keyword anywhere (not just starts-with)
+const SECRET_ENV_KEY_RE = /(token|api_?key|password|secret|credential|auth_?token|access_?token|refresh_?token|private_?key|client_?secret|authorization)/i;
 
 const CANONICAL_CONFIG_PATHS = new Set([
   "config/clawsub-config.json",
@@ -39,8 +42,9 @@ function redactObj(val) {
 function redactEnvSecrets(buf) {
   return Buffer.from(
     buf.toString("utf8").split("\n").map((line) => {
-      const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*)(\s*=)(.*)/);
-      if (m && SECRET_ENV_KEY_RE.test(m[1])) return `${m[1]}${m[2]}[REDACTED]`;
+      // handles optional leading whitespace and optional "export " prefix
+      const m = line.match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)(\s*=)(.*)/);
+      if (m && SECRET_ENV_KEY_RE.test(m[2])) return `${m[1]}${m[2]}${m[3]}[REDACTED]`;
       return line;
     }).join("\n"),
     "utf8"
@@ -54,7 +58,11 @@ function applySecretRedaction(buf, filePath) {
   return buf;
 }
 
-function mergeExistingSecrets(existingBuf, restoredBuf) {
+function mergeExistingSecrets(existingBuf, restoredBuf, filePath) {
+  const base = path.basename(filePath);
+  if (base === ".env" || base.startsWith(".env.") || base.endsWith(".env")) {
+    return mergeExistingEnvSecrets(existingBuf, restoredBuf);
+  }
   let existing, restored;
   try {
     existing = JSON.parse(existingBuf.toString("utf8"));
@@ -63,6 +71,24 @@ function mergeExistingSecrets(existingBuf, restoredBuf) {
     return restoredBuf;
   }
   return Buffer.from(JSON.stringify(mergeSecretsDeep(existing, restored), null, 2) + "\n", "utf8");
+}
+
+function mergeExistingEnvSecrets(existingBuf, restoredBuf) {
+  const existingMap = new Map();
+  for (const line of existingBuf.toString("utf8").split("\n")) {
+    const m = line.match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)(\s*=)(.*)/);
+    if (m) existingMap.set(m[2], m[4]);
+  }
+  return Buffer.from(
+    restoredBuf.toString("utf8").split("\n").map((line) => {
+      const m = line.match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)(\s*=)(.*)/);
+      if (m && m[4] === "[REDACTED]" && existingMap.has(m[2])) {
+        return `${m[1]}${m[2]}${m[3]}${existingMap.get(m[2])}`;
+      }
+      return line;
+    }).join("\n"),
+    "utf8"
+  );
 }
 
 function extractSecretsOnly(val) {
@@ -85,12 +111,26 @@ function extractSecretsOnly(val) {
 
 function mergeSecretsDeep(src, dst) {
   if (!src || typeof src !== "object") return dst;
-  if (!dst || typeof dst !== "object") return dst;
+  if (!dst || typeof dst !== "object") {
+    // dst was replaced with null/scalar — preserve any secrets from src
+    const secrets = extractSecretsOnly(src);
+    return secrets !== null ? secrets : dst;
+  }
   if (Array.isArray(src) && Array.isArray(dst)) {
-    return dst.map((dv, i) => {
-      if (i >= src.length) return dv;
-      return mergeSecretsDeep(src[i], dv);
-    });
+    // merge element-by-element; preserve secrets from extra src elements
+    const len = Math.max(src.length, dst.length);
+    const result = [];
+    for (let i = 0; i < len; i++) {
+      if (i >= dst.length) {
+        const secrets = extractSecretsOnly(src[i]);
+        if (secrets !== null) result.push(secrets);
+      } else if (i >= src.length) {
+        result.push(dst[i]);
+      } else {
+        result.push(mergeSecretsDeep(src[i], dst[i]));
+      }
+    }
+    return result;
   }
   if (Array.isArray(src) || Array.isArray(dst)) return dst;
   const result = { ...dst };
@@ -178,10 +218,14 @@ function collectFiles({ stateDir, workspace, homeDir }) {
 
   for (const [src, dest] of Object.entries(configMap)) {
     if (!fs.existsSync(src)) continue;
+    const lstat = fs.lstatSync(src);
+    if (lstat.isSymbolicLink()) continue;
     const real = safeRealpath(src);
     if (!real || isInsideProviderCredDir(real, homeDir)) continue;
+    if (credInodes.has(`${lstat.dev}:${lstat.ino}`)) continue;
+    // also check the inode via stat (follows hard links — catches aliases into cred dirs)
     try {
-      const st = fs.lstatSync(src);
+      const st = fs.statSync(src);
       if (credInodes.has(`${st.dev}:${st.ino}`)) continue;
     } catch { continue; }
     entries.push({ src, dest });
@@ -190,13 +234,11 @@ function collectFiles({ stateDir, workspace, homeDir }) {
   for (const file of AGENT_FILES) {
     const src = path.join(workspace, file);
     if (!fs.existsSync(src)) continue;
-    if (fs.lstatSync(src).isSymbolicLink()) continue;
+    const lstat = fs.lstatSync(src);
+    if (lstat.isSymbolicLink()) continue;
     const real = safeRealpath(src);
     if (!real || isInsideProviderCredDir(real, homeDir)) continue;
-    try {
-      const st = fs.lstatSync(src);
-      if (credInodes.has(`${st.dev}:${st.ino}`)) continue;
-    } catch { continue; }
+    if (credInodes.has(`${lstat.dev}:${lstat.ino}`)) continue;
     entries.push({ src, dest: path.join("workspace", file) });
   }
 
@@ -291,11 +333,18 @@ function validateManifestPath(destPath) {
   if (path.isAbsolute(destPath)) return false;
   const normalized = path.normalize(destPath);
   if (normalized.startsWith("..")) return false;
+  // reject any path with traversal sequences (must already be canonical)
+  if (destPath !== normalized) return false;
   if (CANONICAL_CONFIG_PATHS.has(normalized)) return true;
   if (normalized.startsWith("workspace/")) {
     const sub = normalized.slice("workspace/".length);
     if (!sub || sub.startsWith("..")) return false;
-    return true;
+    // restrict to supported agent files and directory trees only
+    if (AGENT_FILES_SET.has(sub)) return true;
+    for (const dir of AGENT_DIRS_ARCHIVE) {
+      if (sub === dir || sub.startsWith(dir + "/")) return true;
+    }
+    return false;
   }
   return false;
 }
@@ -329,8 +378,7 @@ function mapDestToAbsolute({ destPath, stateDir, workspace, homeDir }) {
   return null;
 }
 
-function checkDestForSymlinks(absPath, root) {
-  const stopAt = path.resolve(root);
+function checkDestForSymlinks(absPath) {
   let p = path.resolve(absPath);
   const checked = new Set();
   while (true) {
@@ -348,14 +396,25 @@ function checkDestForSymlinks(absPath, root) {
     } catch (e) {
       if (e.code !== "ENOENT") throw e;
     }
-    if (p === stopAt) break;
     const parent = path.dirname(p);
     if (parent === p) break;
     p = parent;
   }
 }
 
+function extractTarMemberName(line) {
+  // GNU tar verbose: "... YYYY-MM-DD HH:MM[:SS] member-name"
+  const m = line.match(/\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.*)/);
+  if (m) return m[1];
+  // BSD tar verbose: "... MMM [D ]D HH:MM member-name"
+  const m2 = line.match(/[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}\s+(.*)/);
+  if (m2) return m2[1];
+  return null;
+}
+
 function validateArchiveMembers(archivePath, manifestPaths) {
+  if (manifestPaths.length === 0) return;
+
   const result = spawnSync("tar", ["-tvf", archivePath], { encoding: "utf8" });
   if (result.status !== 0) throw new Error(`Cannot inspect archive: ${result.stderr}`);
 
@@ -364,21 +423,22 @@ function validateArchiveMembers(archivePath, manifestPaths) {
 
   for (const line of result.stdout.split("\n").filter(Boolean)) {
     const mode = line[0];
-    const parts = line.split(/\s+/);
-    const memberRaw = parts[parts.length - 1];
-    const member = memberRaw.replace(/^\.\//, "");
+    const memberRaw = extractTarMemberName(line);
+    if (!memberRaw) continue;
+    const member = memberRaw.replace(/^\.\//, "").replace(/\/$/, "");
     if (!member || member === ".") continue;
 
-    if (mode === "d") continue;
+    if (mode === "d") {
+      if (expectedRegular.has(member)) {
+        throw new Error(`Archive contains directory at expected file path: ${member}`);
+      }
+      continue;
+    }
 
     if (mode !== "-") throw new Error(`Archive contains non-regular-file entry: ${line.trim()}`);
 
     if (!expectedRegular.has(member)) {
       throw new Error(`Archive contains unlisted member: ${member}`);
-    }
-
-    if (expectedRegular.has(member) && manifestPaths.includes(member)) {
-      // manifest file paths must not be directories (already checked mode === 'd' above)
     }
   }
 }
@@ -388,11 +448,15 @@ export function planRestore({ archivePath, stateDir, workspace, homeDir = os.hom
   if (!manifest || !Array.isArray(manifest.files)) {
     throw new Error("Malformed manifest: missing files array");
   }
-  if (typeof manifest.version !== "number") {
-    throw new Error("Malformed manifest: version must be a number");
+  if (manifest.version !== 1) {
+    throw new Error("Malformed manifest: version must be 1");
   }
   if (typeof manifest.includeSecrets !== "boolean") {
     throw new Error("Malformed manifest: includeSecrets must be a boolean");
+  }
+
+  if (manifest.files.length === 0) {
+    return [];
   }
 
   validateArchiveMembers(archivePath, manifest.files.map((f) => f.path));
@@ -410,7 +474,9 @@ export function planRestore({ archivePath, stateDir, workspace, homeDir = os.hom
     if (!validateManifestPath(destPath)) throw new Error(`Invalid manifest path: ${destPath}`);
     if (seen.has(destPath)) throw new Error(`Duplicate manifest entry: ${destPath}`);
     if (!sha256) throw new Error(`Missing sha256 for ${destPath}`);
-    if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error(`Invalid sha256 format for ${destPath}`);
+    if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) {
+      throw new Error(`Invalid sha256 format for ${destPath}`);
+    }
     seen.add(destPath);
   }
 
@@ -424,7 +490,7 @@ export function planRestore({ archivePath, stateDir, workspace, homeDir = os.hom
   const verifyDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-verify-"));
   try {
     const extractResult = spawnSync(
-      "tar", ["-xzf", archivePath, "-C", verifyDir, ...extractPaths],
+      "tar", ["-xzf", archivePath, "-C", verifyDir, "--no-recursion", ...extractPaths],
       { encoding: "utf8" }
     );
     if (extractResult.status !== 0) {
@@ -449,18 +515,20 @@ export function planRestore({ archivePath, stateDir, workspace, homeDir = os.hom
       if (seenAbs.has(absPath)) throw new Error(`Duplicate destination: ${absPath}`);
       seenAbs.add(absPath);
 
-      const root = destPath.startsWith("workspace/") ? workspace
-        : destPath.startsWith("openclaw/") ? path.join(homeDir, ".openclaw")
-        : stateDir;
-      checkDestForSymlinks(absPath, root);
+      checkDestForSymlinks(absPath);
 
       let archivedContent = fs.readFileSync(srcPath);
       let finalContent = archivedContent;
-      if (!manifest.includeSecrets && absPath.endsWith(".json") && fs.existsSync(absPath)) {
-        const existing = fs.readFileSync(absPath);
+      if (!manifest.includeSecrets && fs.existsSync(absPath)) {
         const existingStat = fs.lstatSync(absPath);
         if (!existingStat.isFile()) throw new Error(`Destination is not a regular file: ${absPath}`);
-        finalContent = mergeExistingSecrets(existing, archivedContent);
+        const existing = fs.readFileSync(absPath);
+        const base = path.basename(absPath);
+        const isJson = base.endsWith(".json");
+        const isEnv = base === ".env" || base.startsWith(".env.") || base.endsWith(".env");
+        if (isJson || isEnv) {
+          finalContent = mergeExistingSecrets(existing, archivedContent, absPath);
+        }
       }
 
       const finalSha = crypto.createHash("sha256").update(finalContent).digest("hex");
