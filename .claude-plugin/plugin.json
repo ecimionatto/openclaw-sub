@@ -1,0 +1,18 @@
+{
+  "id": "openclaw-sub",
+  "name": "openclaw-sub",
+  "version": "0.3.0",
+  "description": "Run OpenClaw 24/7 on flat-rate AI subscriptions (Claude, Codex, Antigravity/Gemini, Ollama) with $0 extra API bills and automatic 0ms quota failover.",
+  "homepage": "https://github.com/ecimionatto/openclaw-sub",
+  "skills": [
+    {
+      "id": "clawsub",
+      "name": "clawsub",
+      "description": "Manage OpenClaw flat-rate subscription routing: status, doctor, loop, baton handoff.",
+      "file": "../skills/clawsub/SKILL.md"
+    }
+  ],
+  "install": {
+    "npx": "npx openclaw-sub@latest init"
+  }
+}

@@ -4920,3 +4920,71 @@ test("baton handoff: empty buffer with valid counter — eviction-only handoff s
     assert.ok(doc.includes("not** prove") || doc.includes("not prove"), "RELEASE-CHECKLIST.md missing 'does not prove' disclaimer");
   });
 }
+
+const repoRoot = new URL("..", import.meta.url).pathname;
+const pkgJson = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+
+test("CS-66: openclaw.plugin.json has skills field pointing to ./skills", () => {
+  const p = JSON.parse(fs.readFileSync(path.join(repoRoot, "openclaw.plugin.json"), "utf8"));
+  assert.ok(Array.isArray(p.skills), "openclaw.plugin.json missing skills array");
+  assert.ok(p.skills.includes("./skills"), 'skills must include "./skills"');
+});
+
+test("CS-66: .claude-plugin/plugin.json exists, is valid JSON, and skill file exists", () => {
+  const pluginPath = path.join(repoRoot, ".claude-plugin", "plugin.json");
+  assert.ok(fs.existsSync(pluginPath), ".claude-plugin/plugin.json missing");
+  const p = JSON.parse(fs.readFileSync(pluginPath, "utf8"));
+  assert.ok(p.id, "plugin.json missing id");
+  assert.ok(Array.isArray(p.skills) && p.skills.length > 0, "plugin.json missing skills");
+  for (const skill of p.skills) {
+    const skillFile = path.resolve(path.join(repoRoot, ".claude-plugin"), skill.file);
+    assert.ok(fs.existsSync(skillFile), `skill file missing: ${skill.file}`);
+  }
+});
+
+test("CS-66: .claude-plugin/plugin.json version matches package.json", () => {
+  const p = JSON.parse(fs.readFileSync(path.join(repoRoot, ".claude-plugin", "plugin.json"), "utf8"));
+  assert.equal(p.version, pkgJson.version, ".claude-plugin/plugin.json version out of sync with package.json");
+});
+
+test("CS-66: .claude-plugin/marketplace.json exists, is valid JSON, and skill files exist", () => {
+  const mktPath = path.join(repoRoot, ".claude-plugin", "marketplace.json");
+  assert.ok(fs.existsSync(mktPath), ".claude-plugin/marketplace.json missing");
+  const m = JSON.parse(fs.readFileSync(mktPath, "utf8"));
+  assert.ok(m.id, "marketplace.json missing id");
+  assert.ok(Array.isArray(m.skills) && m.skills.length > 0, "marketplace.json missing skills");
+  for (const skill of m.skills) {
+    const skillFile = path.resolve(path.join(repoRoot, ".claude-plugin"), skill.file);
+    assert.ok(fs.existsSync(skillFile), `marketplace skill file missing: ${skill.file}`);
+  }
+});
+
+test("CS-66: .claude-plugin/marketplace.json version matches package.json", () => {
+  const m = JSON.parse(fs.readFileSync(path.join(repoRoot, ".claude-plugin", "marketplace.json"), "utf8"));
+  assert.equal(m.version, pkgJson.version, ".claude-plugin/marketplace.json version out of sync with package.json");
+});
+
+test("CS-66: .well-known/agent-card.json exists and is valid JSON", () => {
+  const cardPath = path.join(repoRoot, ".well-known", "agent-card.json");
+  assert.ok(fs.existsSync(cardPath), ".well-known/agent-card.json missing");
+  const card = JSON.parse(fs.readFileSync(cardPath, "utf8"));
+  assert.ok(card.schema_version, "agent-card.json missing schema_version");
+  assert.ok(card.name, "agent-card.json missing name");
+});
+
+test("CS-66: .well-known/agent-card.json version matches package.json", () => {
+  const card = JSON.parse(fs.readFileSync(path.join(repoRoot, ".well-known", "agent-card.json"), "utf8"));
+  assert.equal(card.version, pkgJson.version, ".well-known/agent-card.json version out of sync with package.json");
+});
+
+test("CS-66: .well-known/agent.json (backward compat) still exists", () => {
+  assert.ok(fs.existsSync(path.join(repoRoot, ".well-known", "agent.json")), ".well-known/agent.json (backward compat) missing");
+});
+
+test("CS-66: package.json files includes .claude-plugin/", () => {
+  assert.ok(Array.isArray(pkgJson.files) && pkgJson.files.includes(".claude-plugin/"), 'package.json files missing ".claude-plugin/"');
+});
+
+test("CS-66: package.json files includes .well-known/", () => {
+  assert.ok(Array.isArray(pkgJson.files) && pkgJson.files.includes(".well-known/"), 'package.json files missing ".well-known/"');
+});

@@ -170,6 +170,23 @@ openclaw plugins install openclaw-sub
 
 This registers `openclaw-sub` in `plugins.entries["openclaw-sub"]` inside `~/.openclaw/openclaw.json`. `clawsub doctor` detects this install automatically — no manual `plugins.load.paths` entry needed. If `plugins.deny` or a non-empty `plugins.allow` list blocks the plugin, `clawsub doctor` will report the issue with a remediation recommendation.
 
+### Option D: Native Claude Code Plugin Install
+
+If you use Claude Code and want the `clawsub` skill available via the plugin marketplace:
+
+```bash
+# From the Claude Code CLI
+/plugin marketplace add openclaw-sub
+```
+
+Or manually via npx:
+
+```bash
+npx github:ecimionatto/openclaw-sub init --install-skill
+```
+
+The `.claude-plugin/plugin.json` manifest (included in the npm package) registers the bundled `skills/clawsub/SKILL.md` skill so Claude Code can discover it automatically via `/plugin marketplace add openclaw-sub`.
+
 ---
 
 ## CLI Commands
