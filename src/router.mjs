@@ -173,7 +173,16 @@ export function routePrompt(prompt, opts = {}) {
 
     const provOpts = config.providerOptions?.[providerId] || {};
     const effectiveWorkspace = opts.workspace ?? config.workspace ?? harnessContext?.workspaceDir ?? undefined;
-    const cmdSpec = provider.buildCommand(baton.prompt, {
+    const promptWithCtx = (() => {
+      if (!harnessContext) return baton.prompt;
+      const parts = [];
+      if (harnessContext.skills?.length) parts.push('Available skills: ' + harnessContext.skills.map(s => s.name).join(', '));
+      if (harnessContext.asyncTasks?.length) parts.push('Scheduled tasks: ' + harnessContext.asyncTasks.map(t => t.name ?? t.id).filter(Boolean).join(', '));
+      if (harnessContext.cronJobs?.length) parts.push('Cron jobs: ' + harnessContext.cronJobs.map(j => (j.name ?? j.id) + ' (' + j.schedule + ')').join(', '));
+      if (!parts.length) return baton.prompt;
+      return '[Context]\n' + parts.join('\n') + '\n[/Context]\n\n' + baton.prompt;
+    })();
+    const cmdSpec = provider.buildCommand(promptWithCtx, {
       workspace: effectiveWorkspace,
       ...provOpts,
       ...(entry.model !== undefined ? { model: entry.model } : {}),

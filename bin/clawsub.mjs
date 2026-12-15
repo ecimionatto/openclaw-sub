@@ -102,6 +102,12 @@ function parseFlags(argv) {
   return { positional, flags };
 }
 
+const API_KEY_ENV = {
+  claude: 'ANTHROPIC_API_KEY',
+  codex: 'OPENAI_API_KEY',
+  agy: 'GOOGLE_AI_API_KEY',
+};
+
 const DEFAULT_MODELS = {
   claude: "claude-3-5-sonnet",
   codex: "gpt-4o",
@@ -191,13 +197,20 @@ function cmdInitWizard(flags) {
     try {
       if (dryRun) {
         const info = inspectProvider(id, { homeDir });
-        return {
-          id,
-          ok: info.configured,
-          error: info.configured ? null : `auth required — run: ${info.loginHint ?? id + " login"}`,
-          model: null,
-          _status: info.configured ? "success" : "auth",
-        };
+        if (!info.installed) {
+          return { id, ok: false, error: `not installed — ${PROVIDERS[id]?.installHint ?? 'see docs'}`, model: null, _status: 'not_installed' };
+        }
+        // Even in dry-run, do a live probe to validate credentials (dry-run only skips config writes)
+        const lp = probeProvider(id, { homeDir, timeoutMs: 5000 });
+        const ok = lp.status === 'success';
+        const model = ok ? (discoverModel(id, homeDir) ?? DEFAULT_MODELS[id] ?? null) : null;
+        const prov = PROVIDERS[id];
+        const error = !ok
+          ? lp.status === 'auth' ? `auth required — run: ${prov?.loginHint ?? id + ' login'}`
+          : lp.status === 'timeout' ? 'probe timed out'
+          : `not installed — ${prov?.installHint ?? 'see docs'}`
+          : null;
+        return { id, ok, error, model, _status: lp.status };
       }
       const lp = probeProvider(id, { homeDir, timeoutMs: 15000 });
       const ok = lp.status === "success";

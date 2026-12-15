@@ -613,8 +613,18 @@ test("runWizard: filesystem error in JSON mode returns structured error (via run
   assert.ok(result.error, "must have error message");
 });
 
+function makeFakeBin(dir, name, script) {
+  const binDir = path.join(dir, "fakebin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const p = path.join(binDir, name);
+  fs.writeFileSync(p, script, "utf8");
+  fs.chmodSync(p, 0o755);
+  return binDir;
+}
+
 test("CLI --wizard --json: emits preview JSON line before success JSON line", () => {
   const homeDir = makeTmpHome("cli-json-preview");
+  const binDir = makeFakeBin(homeDir, "claude", "#!/bin/sh\nexit 0\n");
   fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
   const stateDir = path.join(homeDir, ".openclaw-sub");
 
@@ -625,17 +635,51 @@ test("CLI --wizard --json: emits preview JSON line before success JSON line", ()
     {
       encoding: "utf8",
       timeout: 10000,
-      env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir },
+      env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir, PATH: binDir + ":" + process.env.PATH },
     }
   );
 
-  // On success two JSON lines are emitted: preview line + success/fail line
+  assert.equal(result.status, 0, "expected exit 0; stderr: " + result.stderr);
   const lines = result.stdout.trim().split("\n").filter(Boolean);
-  assert.ok(lines.length >= 1, "must emit at least one JSON line");
+  assert.ok(lines.length >= 2, "must emit at least two JSON lines (preview + result)");
   const firstLine = JSON.parse(lines[0]);
   assert.equal(firstLine.ok, true, "first JSON line must have ok:true");
   assert.equal(firstLine.preview, true, "first JSON line must be the preview");
   assert.ok(firstLine.matrix, "preview must include matrix");
+  const lastLine = JSON.parse(lines[lines.length - 1]);
+  assert.equal(lastLine.ok, true, "final JSON line must report success");
+});
+
+test("CLI --wizard: valid credentials succeed and exit 0", () => {
+  const homeDir = makeTmpHome("cli-valid-creds");
+  const binDir = makeFakeBin(homeDir, "claude", "#!/bin/sh\nexit 0\n");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const result = spawnSync(
+    process.execPath,
+    [bin, "init", "--wizard", "--json", "--non-interactive", "--dry-run", "--providers", "claude"],
+    { encoding: "utf8", timeout: 10000, env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir, PATH: binDir + ":" + process.env.PATH } }
+  );
+  assert.equal(result.status, 0, "expected exit 0 for valid creds; stderr: " + result.stderr);
+  const lines = result.stdout.trim().split("\n").filter(Boolean);
+  const last = JSON.parse(lines[lines.length - 1]);
+  assert.equal(last.ok, true, "valid creds should produce ok:true");
+});
+
+test("CLI --wizard: expired credentials exit non-zero", () => {
+  const homeDir = makeTmpHome("cli-expired-creds");
+  const binDir = makeFakeBin(homeDir, "claude", "#!/bin/sh\necho \"authentication failed\" >&2\nexit 1\n");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const result = spawnSync(
+    process.execPath,
+    [bin, "init", "--wizard", "--json", "--non-interactive", "--providers", "claude"],
+    { encoding: "utf8", timeout: 10000, env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir, PATH: binDir + ":" + process.env.PATH } }
+  );
+  assert.notEqual(result.status, 0, "expired creds should produce non-zero exit");
+  const lines = result.stdout.trim().split("\n").filter(Boolean);
+  const last = JSON.parse(lines[lines.length - 1]);
+  assert.equal(last.ok, false, "expired creds should produce ok:false");
 });
 
 test("buildRoleMatrix: single provider uses tiered models for worker vs heartbeat", () => {
@@ -745,4 +789,55 @@ test("CLI --wizard --non-interactive: boolean --workspace does not throw", () =>
   // Must not crash with a path.join type error; exit 0 (dry-run succeeds) or non-zero from probe
   assert.ok(result.status !== null, "process must exit cleanly");
   assert.ok(!result.stderr.includes("TypeError"), "must not throw a TypeError from path.join");
+});
+
+test("captureHarnessContext: discovers workspace from agents.defaults.workspace", () => {
+  const homeDir = makeTmpHome("agents-defaults-ws");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  const ws = path.join(homeDir, "projects", "myapp");
+  fs.writeFileSync(path.join(openclawDir, "openclaw.json"), JSON.stringify({ agents: { defaults: { workspace: ws } } }));
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  assert.equal(ctx.workspaceDir, ws, "should discover workspace from agents.defaults.workspace");
+  fs.rmSync(homeDir, { recursive: true, force: true });
+});
+
+test("captureHarnessContext: discovers cron jobs from cron/jobs.json jobs array", () => {
+  const homeDir = makeTmpHome("cron-jobs-json");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(path.join(openclawDir, "cron"), { recursive: true });
+  fs.writeFileSync(path.join(openclawDir, "cron", "jobs.json"), JSON.stringify({
+    jobs: [{ id: "j1", name: "nightly", schedule: "0 2 * * *" }]
+  }));
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  assert.ok(ctx.cronJobs.some(j => j.id === "j1"), "should find job from cron/jobs.json");
+  fs.rmSync(homeDir, { recursive: true, force: true });
+});
+
+test("captureHarnessContext: structured everyMs schedule rendered as string in cronJobs", () => {
+  const homeDir = makeTmpHome("everyms-schedule");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  fs.writeFileSync(path.join(openclawDir, "automations.json"), JSON.stringify([
+    { id: "a1", name: "heartbeat", schedule: { everyMs: 60000 } }
+  ]));
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  assert.ok(ctx.cronJobs.some(j => j.id === "a1" && j.schedule === "every 60000ms"), "everyMs schedule should be rendered as string");
+  fs.rmSync(homeDir, { recursive: true, force: true });
+});
+
+test("sanitizeTask: target URL with credential query param has query string stripped", () => {
+  const homeDir = makeTmpHome("target-url-cred");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  fs.writeFileSync(path.join(openclawDir, "automations.json"), JSON.stringify([
+    { id: "t1", name: "deploy", schedule: "0 * * * *", target: { url: "https://example.com/deploy?token=abc123secret" } }
+  ]));
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  const task = ctx.asyncTasks[0];
+  assert.ok(task, "should capture automation");
+  if (task.target && typeof task.target === "object" && task.target.url) {
+    assert.ok(!task.target.url.includes("token=abc123secret"), "credential query param must be stripped from URL");
+  }
+  fs.rmSync(homeDir, { recursive: true, force: true });
 });

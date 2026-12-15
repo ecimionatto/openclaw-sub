@@ -28,13 +28,19 @@ function isValidCronString(s) {
 // A long unbroken base64/hex run is likely a credential, not a name or description
 const CREDENTIAL_RE = /[A-Za-z0-9+/=_-]{40,}/;
 
+const SAFE_DURATION_RE = /^\d+(\.\d+)?(ms|s|m|h|d)?$/;
+
 function sanitizeScheduleObject(obj) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return undefined;
   const safe = {};
   if (typeof obj.type === "string") safe.type = obj.type.slice(0, 50);
-  if (obj.interval !== undefined && (typeof obj.interval === "number" || typeof obj.interval === "string")) {
+  if (typeof obj.interval === "number") {
+    safe.interval = obj.interval;
+  } else if (typeof obj.interval === "string" && SAFE_DURATION_RE.test(obj.interval)) {
     safe.interval = obj.interval;
   }
+  if (typeof obj.everyMs === "number" && obj.everyMs > 0) safe.everyMs = obj.everyMs;
+  if (typeof obj.expr === "string" && isValidCronString(obj.expr)) safe.expr = obj.expr.trim();
   if (typeof obj.cron === "string" && isValidCronString(obj.cron)) safe.cron = obj.cron.trim();
   if (typeof obj.at === "string") safe.at = obj.at.slice(0, 50);
   return Object.keys(safe).length > 0 ? safe : undefined;
@@ -65,7 +71,14 @@ function sanitizeTask(task) {
           if (typeof tv !== "string" && typeof tv !== "number") continue;
           if (SECRET_FIELD_RE.test(tk)) continue;
           if (typeof tv === "string") {
-            const s = tv.slice(0, 200);
+            let s = tv.slice(0, 200);
+            // Strip query strings from URLs — query params may carry credential tokens
+            if (/^https?:\/\//i.test(s) && s.includes("?")) {
+              try {
+                const u = new URL(s);
+                s = u.origin + u.pathname;
+              } catch { /* not a parseable URL — apply normal checks below */ }
+            }
             if (!CREDENTIAL_RE.test(s)) obj[tk] = s;
           } else {
             obj[tk] = tv;
@@ -129,8 +142,12 @@ export function captureHarnessContext({ homeDir, workspaceDir }) {
     try {
       const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
       if (cfg && typeof cfg === "object") {
-        if (openclawWorkspace === null && typeof cfg.workspace === "string") {
-          openclawWorkspace = cfg.workspace;
+        if (openclawWorkspace === null) {
+          if (typeof cfg.workspace === "string") {
+            openclawWorkspace = cfg.workspace;
+          } else if (cfg.agents?.defaults?.workspace && typeof cfg.agents.defaults.workspace === "string") {
+            openclawWorkspace = cfg.agents.defaults.workspace;
+          }
         }
         if (embeddedAutomations === null && Array.isArray(cfg.automations)) {
           embeddedAutomations = cfg.automations;
@@ -173,14 +190,26 @@ export function captureHarnessContext({ homeDir, workspaceDir }) {
   const asyncTasks = [];
   const cronJobs = [];
 
+  function scheduleToString(s) {
+    if (typeof s === 'string') return isValidCronString(s) ? s : null;
+    if (s && typeof s === 'object') {
+      if (typeof s.cron === 'string' && isValidCronString(s.cron)) return s.cron;
+      if (typeof s.expr === 'string' && isValidCronString(s.expr)) return s.expr;
+      if (typeof s.everyMs === 'number' && s.everyMs > 0) return 'every ' + s.everyMs + 'ms';
+      if (typeof s.interval === 'number' && s.interval > 0) return 'every ' + s.interval + 'ms';
+      if (typeof s.interval === 'string') return s.interval.slice(0, 50);
+    }
+    return null;
+  }
+
   function ingestAutomations(raw) {
     if (!Array.isArray(raw)) return;
     for (const task of raw) {
       const safe = sanitizeTask(task);
       asyncTasks.push(safe);
-      const sched = typeof safe.schedule === "string" ? safe.schedule : safe.cron;
+      const sched = scheduleToString(safe.schedule) ?? (typeof safe.cron === 'string' ? safe.cron : null);
       if (sched) {
-        cronJobs.push({ id: safe.id, name: safe.name, schedule: sched });
+        cronJobs.push({ id: safe.id, name: safe.name, schedule: sched, ...(safe.target !== undefined ? { target: safe.target } : {}) });
       }
     }
   }
@@ -189,9 +218,9 @@ export function captureHarnessContext({ homeDir, workspaceDir }) {
     if (!Array.isArray(raw)) return;
     for (const job of raw) {
       const safe = sanitizeTask(job);
-      const sched = typeof safe.schedule === "string" ? safe.schedule : safe.cron;
+      const sched = scheduleToString(safe.schedule) ?? (typeof safe.cron === 'string' ? safe.cron : null);
       if (sched && safe.id && !cronJobs.some((j) => j.id === safe.id)) {
-        cronJobs.push({ id: safe.id, name: safe.name, schedule: sched });
+        cronJobs.push({ id: safe.id, name: safe.name, schedule: sched, ...(safe.target !== undefined ? { target: safe.target } : {}) });
       }
     }
   }
@@ -213,6 +242,15 @@ export function captureHarnessContext({ homeDir, workspaceDir }) {
     if (fs.existsSync(cronsPath)) {
       try { ingestCrons(JSON.parse(fs.readFileSync(cronsPath, "utf8"))); } catch { /* skip */ }
     }
+  }
+
+  // Also check ~/.openclaw/cron/jobs.json (jobs-array layout used by some OpenClaw versions)
+  const cronJobsPath = path.join(openclawDir, "cron", "jobs.json");
+  if (fs.existsSync(cronJobsPath)) {
+    try {
+      const cronData = JSON.parse(fs.readFileSync(cronJobsPath, "utf8"));
+      ingestCrons(Array.isArray(cronData.jobs) ? cronData.jobs : Array.isArray(cronData) ? cronData : []);
+    } catch { /* skip */ }
   }
 
   return {
@@ -258,11 +296,13 @@ export function buildRoleMatrix(validProviders) {
     throw new Error("at least one valid provider is required to build a role matrix");
   }
 
-  const chain = validProviders.map((p) => ({
-    provider: p.id,
-    model: p.model ?? undefined,
-    optional: false,
-  }));
+  const chain = [...validProviders]
+    .sort((a, b) => ((PROVIDER_TIER[a.id] ?? {}).worker ?? 99) - ((PROVIDER_TIER[b.id] ?? {}).worker ?? 99))
+    .map((p) => ({
+      provider: p.id,
+      model: p.model ?? undefined,
+      optional: false,
+    }));
 
   let warning = null;
   const roles = {};
@@ -271,8 +311,8 @@ export function buildRoleMatrix(validProviders) {
     warning = `Only 1 provider configured (${validProviders[0].id}). Add a second provider for cross-provider failover redundancy.`;
     const p = validProviders[0];
     const tiered = TIERED_PROVIDER_MODELS[p.id];
-    const strongModel = p.model ?? tiered?.strong;
-    const fastModel = p.model ?? tiered?.fast;
+    const strongModel = tiered?.strong ?? p.model;
+    const fastModel = tiered?.fast ?? p.model;
     for (const role of ROLES) {
       roles[role] = {
         provider: p.id,
@@ -445,7 +485,12 @@ export function formatWizardPreview({ matrix, harnessContext, dryRun }) {
   lines.push(`Async tasks (${harnessContext.asyncTasks.length}): ${taskNames.length ? taskNames.join(", ") : "none"}`);
   if (harnessContext.cronJobs?.length) {
     lines.push(
-      `Cron jobs: ${harnessContext.cronJobs.map((j) => `${j.name ?? j.id} (${j.schedule})`).join(", ")}`
+      `Cron jobs: ${harnessContext.cronJobs.map((j) => {
+        const target = j.target
+          ? ` → ${typeof j.target === 'string' ? j.target : JSON.stringify(j.target)}`
+          : '';
+        return `${j.name ?? j.id} (${j.schedule}${target})`;
+      }).join(", ")}`
     );
   }
   if (harnessContext.workspaceDir) lines.push(`Workspace: ${harnessContext.workspaceDir}`);
