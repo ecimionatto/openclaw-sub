@@ -254,6 +254,8 @@ function collectFiles({ stateDir, workspace, homeDir }) {
   return entries;
 }
 
+const TAR_ENV = { ...process.env, COPYFILE_DISABLE: "1" };
+
 export function createBackup({
   stateDir,
   workspace,
@@ -303,7 +305,7 @@ export function createBackup({
     const tmpOutDir = fs.mkdtempSync(path.join(parentDir, ".clawsub-backup-"));
     try {
       const tmpOutput = path.join(tmpOutDir, "archive.tar.gz");
-      const result = spawnSync("tar", ["-czf", tmpOutput, "-C", tmpDir, "."], { encoding: "utf8" });
+      const result = spawnSync("tar", ["-czf", tmpOutput, "-C", tmpDir, "."], { encoding: "utf8", env: TAR_ENV });
       if (result.status !== 0) throw new Error(`tar failed: ${result.stderr || result.error}`);
       fs.chmodSync(tmpOutput, 0o600);
       fs.renameSync(tmpOutput, outputPath);
@@ -318,13 +320,13 @@ export function createBackup({
 }
 
 export function readBackupManifest({ archivePath }) {
-  const result = spawnSync("tar", ["-xOf", archivePath, "./manifest.json"], { encoding: "utf8" });
+  const result = spawnSync("tar", ["-xOf", archivePath, "./manifest.json"], { encoding: "utf8", env: TAR_ENV });
   if (result.status !== 0) throw new Error(`Cannot read manifest: ${result.stderr || result.error}`);
   return JSON.parse(result.stdout);
 }
 
 export function listBackupContents({ archivePath }) {
-  const result = spawnSync("tar", ["-tzf", archivePath], { encoding: "utf8" });
+  const result = spawnSync("tar", ["-tzf", archivePath], { encoding: "utf8", env: TAR_ENV });
   if (result.status !== 0) throw new Error(`Cannot list archive: ${result.stderr || result.error}`);
   return result.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
 }
@@ -415,7 +417,7 @@ function extractTarMemberName(line) {
 function validateArchiveMembers(archivePath, manifestPaths) {
   if (manifestPaths.length === 0) return;
 
-  const result = spawnSync("tar", ["-tvf", archivePath], { encoding: "utf8" });
+  const result = spawnSync("tar", ["-tvf", archivePath], { encoding: "utf8", env: TAR_ENV });
   if (result.status !== 0) throw new Error(`Cannot inspect archive: ${result.stderr}`);
 
   const expectedRegular = new Set(manifestPaths.map((p) => p.replace(/^\.\//, "")));
@@ -427,6 +429,9 @@ function validateArchiveMembers(archivePath, manifestPaths) {
     if (!memberRaw) continue;
     const member = memberRaw.replace(/^\.\//, "").replace(/\/$/, "");
     if (!member || member === ".") continue;
+    // macOS extended-attribute sidecar files are benign; skip them
+    const basename = path.basename(member);
+    if (basename.startsWith("._")) continue;
 
     if (mode === "d") {
       if (expectedRegular.has(member)) {
@@ -461,7 +466,9 @@ export function planRestore({ archivePath, stateDir, workspace, homeDir = os.hom
 
   validateArchiveMembers(archivePath, manifest.files.map((f) => f.path));
 
-  const memberList = listBackupContents({ archivePath }).map((m) => m.replace(/^\.\//, ""));
+  const memberList = listBackupContents({ archivePath })
+    .map((m) => m.replace(/^\.\//, ""))
+    .filter((m) => !path.basename(m).startsWith("._"));
   const memberDupCheck = new Map();
   for (const m of memberList) {
     if (memberDupCheck.has(m)) throw new Error(`Duplicate archive member: ${m}`);
@@ -491,7 +498,7 @@ export function planRestore({ archivePath, stateDir, workspace, homeDir = os.hom
   try {
     const extractResult = spawnSync(
       "tar", ["-xzf", archivePath, "-C", verifyDir, "--no-recursion", ...extractPaths],
-      { encoding: "utf8" }
+      { encoding: "utf8", env: TAR_ENV }
     );
     if (extractResult.status !== 0) {
       throw new Error(`Archive extraction failed: ${extractResult.stderr || extractResult.error}`);
