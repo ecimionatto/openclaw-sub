@@ -676,7 +676,7 @@ test("versioning, skill installer, and Ubuntu OpenClaw installer work end-to-end
   // Split on ";" so each command-to-version pairing is verified independently (swapping versions must fail)
   const compatParts = compatLine.split(";");
   const npxCompatPart = compatParts.find(p => p.includes("npx skills add"));
-  assert.ok(npxCompatPart && />=22\.20/.test(npxCompatPart),
+  assert.ok(npxCompatPart && />=22\.20(?!\d)/.test(npxCompatPart),
     "frontmatter compatibility must pair `npx skills add` with >=22.20 in its own segment");
   assert.ok(npxCompatPart && !/>=18(?![\d.])/.test(npxCompatPart),
     "frontmatter compatibility must not assign >=18 to `npx skills add` (swapped-version guard)");
@@ -694,32 +694,35 @@ test("versioning, skill installer, and Ubuntu OpenClaw installer work end-to-end
   const sec5End = skillLines.findIndex((l, i) => i > sec5Start && l.startsWith("## "));
   const sec5Lines = skillLines.slice(sec5Start, sec5End === -1 ? undefined : sec5End);
 
-  // Section 5 must contain an actual Markdown table with header and separator rows
-  const tableHeaderRow = sec5Lines.find(l => l.includes("|") && l.includes("Minimum Node"));
-  assert.ok(tableHeaderRow, "Section 5 prerequisites table must have a header row with a 'Minimum Node' column");
-  const tableSepRow = sec5Lines.find(l => /\|[\s:]*-{2,}[\s:]*\|/.test(l.replace(/^>\s*/, "")));
-  assert.ok(tableSepRow, "Section 5 prerequisites table must have a separator row (|---|)");
+  // Section 5 must contain an actual Markdown table: header, separator, and data rows contiguous
+  const tableHeaderIdx = sec5Lines.findIndex(l => l.includes("|") && l.includes("Minimum Node"));
+  assert.ok(tableHeaderIdx !== -1, "Section 5 prerequisites table must have a header row with a 'Minimum Node' column");
+  const tableSepLine = sec5Lines[tableHeaderIdx + 1];
+  assert.ok(tableSepLine && /\|[\s:]*-{2,}[\s:]*\|/.test(tableSepLine.replace(/^>\s*/, "")),
+    "Section 5 prerequisites table separator row must immediately follow the header row");
 
-  // Section 5 must have a table row pairing `npx skills add` with 22.20 exactly in the version cell
+  // npx skills add row must be contiguous (header+1=sep, header+2=npx row); version cell exactly 22.20 (not 122.20 or 22.200)
   // Rows may be inside a blockquote ("> | col | col |"), so strip the leading "> " before splitting cells
-  const npxSkillsRow = sec5Lines.find(l => l.includes("|") && l.includes("npx skills add") && l.includes("22.20"));
-  assert.ok(npxSkillsRow, "Section 5 must have a Markdown table row (|...|) pairing `npx skills add` with 22.20");
+  const npxSkillsRow = sec5Lines[tableHeaderIdx + 2];
+  assert.ok(npxSkillsRow && npxSkillsRow.includes("|") && npxSkillsRow.includes("npx skills add"),
+    "Section 5 must have a Markdown table row (|...|) for `npx skills add` immediately after the separator");
   const npxCells = npxSkillsRow.replace(/^>\s*/, "").split("|");
-  assert.ok(npxCells[2] && /22\.20(?!\d)/.test(npxCells[2]),
+  assert.ok(npxCells[2] && /(?<!\d)22\.20(?!\d)/.test(npxCells[2]),
     "Section 5: 22.20 must appear as the exact minimum version in the `npx skills add` row version cell");
 
-  // Section 5 must have a table row pairing `clawsub install-skill` with 18 exactly (not 180) in the version cell
-  const clawsubInstallRow = sec5Lines.find(l => l.includes("|") && l.includes("clawsub install-skill"));
-  assert.ok(clawsubInstallRow, "Section 5 must have a Markdown table row (|...|) for `clawsub install-skill`");
+  // clawsub install-skill row must be contiguous; version cell exactly 18 (not 18.5 or 180)
+  const clawsubInstallRow = sec5Lines[tableHeaderIdx + 3];
+  assert.ok(clawsubInstallRow && clawsubInstallRow.includes("|") && clawsubInstallRow.includes("clawsub install-skill"),
+    "Section 5 must have a Markdown table row (|...|) for `clawsub install-skill` immediately after the npx row");
   const clawsubCells = clawsubInstallRow.replace(/^>\s*/, "").split("|");
-  assert.ok(clawsubCells[2] && /(?<!\d)18(?!\d)/.test(clawsubCells[2]),
-    "Section 5: 18 must appear as the exact minimum version (not 180) in the `clawsub install-skill` row version cell");
+  assert.ok(clawsubCells[2] && /(?<!\d)18(?![\d.])/.test(clawsubCells[2]),
+    "Section 5: 18 must appear as the exact minimum version (not 18.5 or 180) in the `clawsub install-skill` row version cell");
 
   // Section 5 must direct users below Node 22.20 to SKIP `npx skills add` and USE `clawsub install-skill`
   // (guards against reversed guidance such as "Use `npx skills add` instead of `clawsub install-skill`")
   const fallbackLine = sec5Lines.find(l =>
     /skip\s+`npx\s+skills\s+add`/i.test(l) &&
-    l.includes("clawsub install-skill") &&
+    /use\s+`clawsub\s+install-skill`/i.test(l) &&
     (l.includes("22.19") || l.includes("below 22.20") || /18[–\-]22/.test(l))
   );
   assert.ok(fallbackLine,
