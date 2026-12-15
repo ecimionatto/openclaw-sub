@@ -2289,6 +2289,11 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
         ),
         "awesome-claude-code source note must contain the official CONTRIBUTING.md Markdown link immediately followed by its dated citation within the blockquote"
       );
+      const sourceNoteText = sliceLines.filter(l => /^>/.test(l)).map(l => l.replace(/^>\s*/, '')).join(' ');
+      assert.ok(
+        /\brequires?\s+human\s+web.?form\s+recommendations?\b/i.test(sourceNoteText),
+        "awesome-claude-code source note must expressly require human web-form recommendations"
+      );
       assert.ok(
         sliceLines.some(l => /- \[ \]/.test(l) && /\byou\s+are\s+submit\w*\b.*\bofficial web.?form\b/i.test(l)),
         "awesome-claude-code must have a checklist item affirmatively requiring human submission via the official web form"
@@ -2313,7 +2318,7 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
       );
       const repoEligLine = sliceLines.find(l => /- \[ \]/.test(l) && /repository eligibility/i.test(l));
       assert.ok(repoEligLine, "awesome-claude-code must have a repository eligibility checklist item");
-      assert.ok(/license/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require LICENSE verification");
+      assert.ok(/\bverify\b.*\blicense\b/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require an explicit instruction to verify the license");
       assert.ok(/default.?branch/i.test(repoEligLine), "awesome-claude-code eligibility checklist must specify the default branch for first-commit age");
       assert.ok(/at least 14 days/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require first-commit age of AT LEAST 14 days");
       assert.ok(/subsequent development/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require subsequent development activity");
