@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
   compactBatonSession,
@@ -10,7 +11,7 @@ import {
 } from "../src/baton.mjs";
 import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
 import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard } from "../src/onboarding.mjs";
-import { PROVIDERS, detectBinary, inspectProvider } from "../src/providers.mjs";
+import { PROVIDERS, detectBinary, inspectProvider, probeProvider } from "../src/providers.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import {
@@ -108,6 +109,37 @@ const DEFAULT_MODELS = {
   ollama: "llama3.2",
 };
 
+function discoverModel(id, homeDir) {
+  try {
+    if (id === "claude") {
+      const p = path.join(homeDir, ".claude.json");
+      if (fs.existsSync(p)) {
+        const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+        return cfg?.primaryModel ?? cfg?.model ?? null;
+      }
+    } else if (id === "codex") {
+      const p = path.join(homeDir, ".codex", "config.json");
+      if (fs.existsSync(p)) {
+        const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+        return cfg?.model ?? null;
+      }
+    } else if (id === "agy") {
+      for (const sub of [path.join(".gemini", "config.json"), path.join(".agy", "config.json")]) {
+        const p = path.join(homeDir, sub);
+        if (fs.existsSync(p)) {
+          const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+          if (cfg?.model) return cfg.model;
+        }
+      }
+    } else if (id === "ollama") {
+      return DEFAULT_MODELS.ollama;
+    }
+  } catch {
+    // ignore read/parse errors
+  }
+  return null;
+}
+
 function readStdinIfPiped() {
   if (process.stdin.isTTY) return "";
   try {
@@ -154,35 +186,55 @@ function cmdInitWizard(flags) {
     console.log(`Probing ${providerList.length} provider(s): ${providerList.join(", ")}`);
   }
 
-  // Live probe: check binary installation and auth state; report safe diagnostics only.
-  // In dry-run mode, auth config alone is sufficient (no binary needed to preview the matrix).
-  // Model is left null so the provider CLI uses its own default rather than a hardcoded guess.
+  // In dry-run mode use local config check only; in live mode run authenticated binary probe.
   const probeResults = providerList.map((id) => {
     try {
-      const info = inspectProvider(id, { homeDir });
-      const ok = dryRun ? info.configured : (info.installed && info.configured);
-      return {
-        id,
-        ok,
-        error: ok
-          ? null
-          : info.installed
-          ? `auth required — run: ${info.loginHint ?? id + " login"}`
-          : `not installed — ${info.installHint ?? "see docs"}`,
-        model: null,
-      };
+      if (dryRun) {
+        const info = inspectProvider(id, { homeDir });
+        return {
+          id,
+          ok: info.configured,
+          error: info.configured ? null : `auth required — run: ${info.loginHint ?? id + " login"}`,
+          model: null,
+          _status: info.configured ? "success" : "auth",
+        };
+      }
+      const lp = probeProvider(id, { homeDir, timeoutMs: 15000 });
+      const ok = lp.status === "success";
+      const model = ok ? (discoverModel(id, homeDir) ?? DEFAULT_MODELS[id] ?? null) : null;
+      const prov = PROVIDERS[id];
+      let error = null;
+      if (!ok) {
+        if (lp.status === "auth") error = `auth required — run: ${prov?.loginHint ?? id + " login"}`;
+        else if (lp.status === "timeout") error = `probe timed out`;
+        else error = `not installed — ${prov?.installHint ?? "see docs"}`;
+      }
+      return { id, ok, error, model, _status: lp.status };
     } catch {
-      return { id, ok: false, error: `probe failed for ${id}`, model: null };
+      return { id, ok: false, error: `probe failed for ${id}`, model: null, _status: "unavailable" };
     }
   });
 
   if (!json) {
     for (const r of probeResults) {
       const badge = r.ok ? "✓" : "✗";
-      console.log(`  ${badge} ${r.id.padEnd(8)} — ${r.ok ? "auth OK" : r.error}`);
-      if (!r.ok && interactive) {
+      console.log(`  ${badge} ${r.id.padEnd(8)} — ${r.ok ? `auth OK${r.model ? ` (${r.model})` : ""}` : r.error}`);
+      if (!r.ok && r._status === "auth" && interactive) {
         const prov = PROVIDERS[r.id];
-        if (prov?.loginHint) console.log(`    → To fix: ${prov.loginHint}`);
+        if (prov?.loginHint) {
+          process.stderr.write(`    → Run: ${prov.loginHint}\n    → Press Enter after logging in to retry... `);
+          try {
+            spawnSync("bash", ["-c", "read -r _"], { stdio: ["inherit", "inherit", "inherit"], timeout: 60000 });
+            const retry = probeProvider(r.id, { homeDir, timeoutMs: 15000 });
+            if (retry.status === "success") {
+              r.ok = true;
+              r.error = null;
+              r.model = discoverModel(r.id, homeDir) ?? DEFAULT_MODELS[r.id] ?? null;
+              r._status = "success";
+              console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after retry${r.model ? ` (${r.model})` : ""}`);
+            }
+          } catch { /* stdin not available */ }
+        }
       }
     }
   }

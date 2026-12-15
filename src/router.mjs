@@ -57,6 +57,7 @@ export function routePrompt(prompt, opts = {}) {
   const now = opts.now || new Date();
   const stateDir = opts.stateDir;
   const config = opts.config || loadConfig(stateDir);
+  const harnessContext = config.harnessContext ?? null;
   const topLevelFailover = config.failover !== undefined ? config.failover : true;
   const state = opts.state || loadState(stateDir);
   const batonStore = opts.batonStore || loadBatonStore(stateDir);
@@ -171,8 +172,9 @@ export function routePrompt(prompt, opts = {}) {
     const effectiveTimeoutMs = remaining !== null ? Math.min(perAttemptTimeoutMs, remaining) : perAttemptTimeoutMs;
 
     const provOpts = config.providerOptions?.[providerId] || {};
+    const effectiveWorkspace = opts.workspace ?? config.workspace ?? harnessContext?.workspaceDir ?? undefined;
     const cmdSpec = provider.buildCommand(baton.prompt, {
-      workspace: config.workspace,
+      workspace: effectiveWorkspace,
       ...provOpts,
       ...(entry.model !== undefined ? { model: entry.model } : {}),
       ...(entry.args !== undefined ? { extraArgs: entry.args } : {}),
@@ -180,7 +182,7 @@ export function routePrompt(prompt, opts = {}) {
 
     const result = runner({
       ...cmdSpec,
-      cwd: config.workspace,
+      cwd: effectiveWorkspace,
       timeoutMs: effectiveTimeoutMs,
     });
 
@@ -347,6 +349,7 @@ export function routePrompt(prompt, opts = {}) {
       latencyMs: result.latencyMs,
       handoffInjected: baton.handoffInjected,
       authExpiredHints: authExpiredHints.length ? authExpiredHints : undefined,
+      harnessContext: harnessContext ?? undefined,
       attempts,
     };
     break;

@@ -16,7 +16,7 @@ export function redactSecrets(obj) {
 }
 
 // Allowlist of safe scalar task fields — blocks arbitrary payloads and nested credentials
-const ALLOWED_TASK_FIELDS = ["id", "name", "schedule", "type", "description", "cron", "enabled"];
+const ALLOWED_TASK_FIELDS = ["id", "name", "schedule", "type", "description", "cron", "enabled", "target"];
 
 // A valid cron expression: 5 or 6 whitespace-separated tokens using only cron-safe chars
 function isValidCronString(s) {
@@ -28,19 +28,58 @@ function isValidCronString(s) {
 // A long unbroken base64/hex run is likely a credential, not a name or description
 const CREDENTIAL_RE = /[A-Za-z0-9+/=_-]{40,}/;
 
+function sanitizeScheduleObject(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return undefined;
+  const safe = {};
+  if (typeof obj.type === "string") safe.type = obj.type.slice(0, 50);
+  if (obj.interval !== undefined && (typeof obj.interval === "number" || typeof obj.interval === "string")) {
+    safe.interval = obj.interval;
+  }
+  if (typeof obj.cron === "string" && isValidCronString(obj.cron)) safe.cron = obj.cron.trim();
+  if (typeof obj.at === "string") safe.at = obj.at.slice(0, 50);
+  return Object.keys(safe).length > 0 ? safe : undefined;
+}
+
 function sanitizeTask(task) {
   if (!task || typeof task !== "object" || Array.isArray(task)) return {};
   const safe = {};
   for (const k of ALLOWED_TASK_FIELDS) {
     const v = task[k];
-    if (v === undefined || typeof v === "object") continue;
-    if (k === "schedule" || k === "cron") {
-      if (isValidCronString(v)) safe[k] = String(v).trim();
+    if (v === undefined) continue;
+    if (k === "schedule") {
+      if (typeof v === "string") {
+        if (isValidCronString(v)) safe[k] = v.trim();
+      } else if (typeof v === "object" && !Array.isArray(v)) {
+        const obj = sanitizeScheduleObject(v);
+        if (obj) safe[k] = obj;
+      }
+    } else if (k === "cron") {
+      if (typeof v === "string" && isValidCronString(v)) safe[k] = v.trim();
+    } else if (k === "target") {
+      if (typeof v === "string") {
+        const s = v.slice(0, 200);
+        if (!CREDENTIAL_RE.test(s)) safe[k] = s;
+      } else if (typeof v === "object" && !Array.isArray(v)) {
+        const obj = {};
+        for (const [tk, tv] of Object.entries(v)) {
+          if (typeof tv !== "string" && typeof tv !== "number") continue;
+          if (SECRET_FIELD_RE.test(tk)) continue;
+          if (typeof tv === "string") {
+            const s = tv.slice(0, 200);
+            if (!CREDENTIAL_RE.test(s)) obj[tk] = s;
+          } else {
+            obj[tk] = tv;
+          }
+        }
+        if (Object.keys(obj).length > 0) safe[k] = obj;
+      }
     } else if (k === "name" || k === "description") {
-      const s = String(v).slice(0, 200);
-      if (!CREDENTIAL_RE.test(s)) safe[k] = s;
+      if (typeof v !== "object") {
+        const s = String(v).slice(0, 200);
+        if (!CREDENTIAL_RE.test(s)) safe[k] = s;
+      }
     } else {
-      safe[k] = v;
+      if (typeof v !== "object") safe[k] = v;
     }
   }
   return safe;
@@ -78,20 +117,32 @@ function listSkillsFromDir(dir) {
 export function captureHarnessContext({ homeDir, workspaceDir }) {
   const openclawDir = path.join(homeDir, ".openclaw");
 
-  // Resolve the OpenClaw-configured workspace first so skill scanning uses the effective workspace.
-  // If workspaceDir is explicitly provided (e.g. via --workspace) it takes precedence; otherwise
-  // fall back to the workspace recorded in the OpenClaw harness config.
+  // Resolve the OpenClaw-configured workspace and embedded automations/crons.
+  // openclaw.json is the primary harness config; config.json is legacy fallback.
   let openclawWorkspace = null;
-  const harnessConfigPath = path.join(openclawDir, "config.json");
-  if (fs.existsSync(harnessConfigPath)) {
+  let embeddedAutomations = null;
+  let embeddedCrons = null;
+
+  for (const cfgName of ["openclaw.json", "config.json"]) {
+    const cfgPath = path.join(openclawDir, cfgName);
+    if (!fs.existsSync(cfgPath)) continue;
     try {
-      const cfg = JSON.parse(fs.readFileSync(harnessConfigPath, "utf8"));
-      if (cfg && typeof cfg === "object" && typeof cfg.workspace === "string") {
-        openclawWorkspace = cfg.workspace;
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+      if (cfg && typeof cfg === "object") {
+        if (openclawWorkspace === null && typeof cfg.workspace === "string") {
+          openclawWorkspace = cfg.workspace;
+        }
+        if (embeddedAutomations === null && Array.isArray(cfg.automations)) {
+          embeddedAutomations = cfg.automations;
+        }
+        if (embeddedCrons === null && Array.isArray(cfg.crons)) {
+          embeddedCrons = cfg.crons;
+        }
       }
     } catch {
-      // malformed harness config — skip
+      // malformed config — skip
     }
+    if (openclawWorkspace !== null && embeddedAutomations !== null && embeddedCrons !== null) break;
   }
 
   const effectiveWorkspaceDir = workspaceDir ?? openclawWorkspace;
@@ -122,42 +173,45 @@ export function captureHarnessContext({ homeDir, workspaceDir }) {
   const asyncTasks = [];
   const cronJobs = [];
 
-  // Automations store
-  const automationsPath = path.join(openclawDir, "automations.json");
-  if (fs.existsSync(automationsPath)) {
-    try {
-      const raw = JSON.parse(fs.readFileSync(automationsPath, "utf8"));
-      if (Array.isArray(raw)) {
-        for (const task of raw) {
-          const safe = sanitizeTask(task);
-          asyncTasks.push(safe);
-          const sched = safe.schedule ?? safe.cron;
-          if (sched) {
-            cronJobs.push({ id: safe.id, name: safe.name, schedule: sched });
-          }
-        }
+  function ingestAutomations(raw) {
+    if (!Array.isArray(raw)) return;
+    for (const task of raw) {
+      const safe = sanitizeTask(task);
+      asyncTasks.push(safe);
+      const sched = typeof safe.schedule === "string" ? safe.schedule : safe.cron;
+      if (sched) {
+        cronJobs.push({ id: safe.id, name: safe.name, schedule: sched });
       }
-    } catch {
-      // malformed automations.json — skip
     }
   }
 
-  // Dedicated cron store (separate from automations, if present)
-  const cronsPath = path.join(openclawDir, "crons.json");
-  if (fs.existsSync(cronsPath)) {
-    try {
-      const raw = JSON.parse(fs.readFileSync(cronsPath, "utf8"));
-      if (Array.isArray(raw)) {
-        for (const job of raw) {
-          const safe = sanitizeTask(job);
-          const sched = safe.schedule ?? safe.cron;
-          if (sched && safe.id && !cronJobs.some((j) => j.id === safe.id)) {
-            cronJobs.push({ id: safe.id, name: safe.name, schedule: sched });
-          }
-        }
+  function ingestCrons(raw) {
+    if (!Array.isArray(raw)) return;
+    for (const job of raw) {
+      const safe = sanitizeTask(job);
+      const sched = typeof safe.schedule === "string" ? safe.schedule : safe.cron;
+      if (sched && safe.id && !cronJobs.some((j) => j.id === safe.id)) {
+        cronJobs.push({ id: safe.id, name: safe.name, schedule: sched });
       }
-    } catch {
-      // malformed crons.json — skip
+    }
+  }
+
+  // Prefer embedded arrays from openclaw.json; fall back to dedicated files
+  if (embeddedAutomations) {
+    ingestAutomations(embeddedAutomations);
+  } else {
+    const automationsPath = path.join(openclawDir, "automations.json");
+    if (fs.existsSync(automationsPath)) {
+      try { ingestAutomations(JSON.parse(fs.readFileSync(automationsPath, "utf8"))); } catch { /* skip */ }
+    }
+  }
+
+  if (embeddedCrons) {
+    ingestCrons(embeddedCrons);
+  } else {
+    const cronsPath = path.join(openclawDir, "crons.json");
+    if (fs.existsSync(cronsPath)) {
+      try { ingestCrons(JSON.parse(fs.readFileSync(cronsPath, "utf8"))); } catch { /* skip */ }
     }
   }
 
@@ -168,6 +222,14 @@ export function captureHarnessContext({ homeDir, workspaceDir }) {
     cronJobs,
   };
 }
+
+// Per-provider tiered model names: strong (high-capability) and fast (low-latency/cheap)
+const TIERED_PROVIDER_MODELS = {
+  claude:  { strong: "claude-sonnet-4-5", fast: "claude-haiku-4-5" },
+  codex:   { strong: "gpt-4o",            fast: "gpt-4o-mini" },
+  agy:     { strong: "gemini-2.0-pro",    fast: "gemini-2.0-flash" },
+  ollama:  { strong: "llama3.2",          fast: "llama3.2:1b" },
+};
 
 // Priority order: worker prefers strong reasoning, heartbeat prefers fast/cheap
 const PROVIDER_TIER = {
@@ -207,8 +269,15 @@ export function buildRoleMatrix(validProviders) {
 
   if (validProviders.length === 1) {
     warning = `Only 1 provider configured (${validProviders[0].id}). Add a second provider for cross-provider failover redundancy.`;
+    const p = validProviders[0];
+    const tiered = TIERED_PROVIDER_MODELS[p.id];
+    const strongModel = p.model ?? tiered?.strong;
+    const fastModel = p.model ?? tiered?.fast;
     for (const role of ROLES) {
-      roles[role] = { provider: validProviders[0].id, model: validProviders[0].model ?? undefined };
+      roles[role] = {
+        provider: p.id,
+        model: role === "heartbeat" ? fastModel : strongModel,
+      };
     }
     return { chain, roles, warning };
   }
@@ -368,7 +437,11 @@ export function formatWizardPreview({ matrix, harnessContext, dryRun }) {
   }
   const skillNames = harnessContext.skills.map((s) => s.name);
   lines.push(`Skills (${harnessContext.skills.length}): ${skillNames.length ? skillNames.join(", ") : "none"}`);
-  const taskNames = harnessContext.asyncTasks.map((t) => t.name ?? t.id ?? "?");
+  const taskNames = harnessContext.asyncTasks.map((t) => {
+    const base = t.name ?? t.id ?? "?";
+    const target = typeof t.target === "string" ? t.target : (t.target && typeof t.target === "object" ? JSON.stringify(t.target) : null);
+    return target ? `${base} (target: ${target})` : base;
+  });
   lines.push(`Async tasks (${harnessContext.asyncTasks.length}): ${taskNames.length ? taskNames.join(", ") : "none"}`);
   if (harnessContext.cronJobs?.length) {
     lines.push(

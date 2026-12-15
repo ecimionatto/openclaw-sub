@@ -11,6 +11,7 @@ import {
   redactSecrets,
   runWizard,
 } from "../src/onboarding.mjs";
+import { routePrompt } from "../src/router.mjs";
 
 function makeTmpHome(label = "wizard") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `clawsub-${label}-`));
@@ -429,7 +430,11 @@ test("captureHarnessContext: nested secret fields in automations are excluded fr
   assert.ok(!serialized.includes("sk-secret"), "nested token must be excluded");
   assert.ok(!serialized.includes("key-456"), "apiKey must be excluded");
   assert.ok(!serialized.includes("hunter2"), "nested password must be excluded");
-  assert.ok(!serialized.includes("target"), "nested object fields must be excluded");
+  // target object is now included but with secret fields stripped; safe fields like 'url' remain
+  if (serialized.includes("target")) {
+    assert.ok(!serialized.includes("sk-secret"), "token inside target must still be excluded");
+    assert.ok(!serialized.includes("hunter2"), "password inside target must still be excluded");
+  }
 });
 
 test("planWizard: returns matrix and harnessContext without writing files", () => {
@@ -631,6 +636,93 @@ test("CLI --wizard --json: emits preview JSON line before success JSON line", ()
   assert.equal(firstLine.ok, true, "first JSON line must have ok:true");
   assert.equal(firstLine.preview, true, "first JSON line must be the preview");
   assert.ok(firstLine.matrix, "preview must include matrix");
+});
+
+test("buildRoleMatrix: single provider uses tiered models for worker vs heartbeat", () => {
+  const result = buildRoleMatrix([{ id: "claude", model: undefined }]);
+  assert.ok(result.roles.worker.model, "worker should have a strong model");
+  assert.ok(result.roles.heartbeat.model, "heartbeat should have a fast model");
+  assert.notEqual(result.roles.worker.model, result.roles.heartbeat.model, "worker and heartbeat should use different tiered models");
+});
+
+test("buildRoleMatrix: single provider with explicit model uses that model for all roles", () => {
+  const result = buildRoleMatrix([{ id: "claude", model: "claude-custom" }]);
+  assert.equal(result.roles.worker.model, "claude-custom");
+  assert.equal(result.roles.heartbeat.model, "claude-custom");
+});
+
+test("buildRoleMatrix: success probe with model preserves model in roles", () => {
+  const result = buildRoleMatrix([{ id: "claude", model: "claude-sonnet-4-5" }]);
+  assert.equal(result.roles.worker.model, "claude-sonnet-4-5");
+});
+
+test("sanitizeTask: target string field is captured via captureHarnessContext", () => {
+  const homeDir = makeTmpHome("target-str");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  fs.writeFileSync(path.join(openclawDir, "automations.json"), JSON.stringify([
+    { id: "t1", name: "deploy", schedule: "0 * * * *", target: "apps/web" },
+  ]));
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  assert.ok(ctx.asyncTasks.length > 0, "should capture automation");
+  assert.equal(ctx.asyncTasks[0].target, "apps/web", "target string should be preserved");
+  fs.rmSync(homeDir, { recursive: true, force: true });
+});
+
+test("captureHarnessContext: discovers workspace from openclaw.json", () => {
+  const homeDir = makeTmpHome("wksp-json");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  fs.writeFileSync(path.join(openclawDir, "openclaw.json"), JSON.stringify({ workspace: "/my/workspace" }));
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  assert.equal(ctx.workspaceDir, "/my/workspace");
+  fs.rmSync(homeDir, { recursive: true, force: true });
+});
+
+test("captureHarnessContext: openclaw.json automations key is preferred over automations.json", () => {
+  const homeDir = makeTmpHome("embedded-auto");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  fs.writeFileSync(path.join(openclawDir, "openclaw.json"), JSON.stringify({
+    automations: [{ id: "embedded", name: "Embedded Task", schedule: "0 1 * * *" }],
+  }));
+  fs.writeFileSync(path.join(openclawDir, "automations.json"), JSON.stringify([
+    { id: "file-task", name: "File Task", schedule: "0 2 * * *" },
+  ]));
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  assert.ok(ctx.asyncTasks.some((t) => t.id === "embedded"), "embedded task from openclaw.json must be used");
+  assert.ok(!ctx.asyncTasks.some((t) => t.id === "file-task"), "automations.json must be ignored when openclaw.json has automations");
+  fs.rmSync(homeDir, { recursive: true, force: true });
+});
+
+test("planWizard: all-failed probeResults returns ok=false with safe error", () => {
+  const homeDir = makeTmpHome("plan-fail");
+  const probeResults = [
+    { id: "claude", ok: false, error: "auth required", model: null },
+    { id: "codex", ok: false, error: "auth required", model: null },
+  ];
+  const plan = planWizard({ homeDir, workspaceDir: null, probeResults });
+  assert.equal(plan.ok, false);
+  assert.ok(plan.error.includes("0 valid providers"));
+  fs.rmSync(homeDir, { recursive: true, force: true });
+});
+
+test("routePrompt: harnessContext from config is included in success result", () => {
+  const harnessContext = { workspaceDir: "/test/workspace", skills: [], asyncTasks: [], cronJobs: [] };
+  const result = routePrompt("hello", {
+    config: {
+      chain: ["claude"],
+      failover: false,
+      enableSessionBaton: false,
+      harnessContext,
+    },
+    state: { providers: {} },
+    batonStore: { sessions: {} },
+    runner: () => ({ exitCode: 0, stdout: "pong", stderr: "", latencyMs: 10, timedOut: false, error: null }),
+    detectBinary: () => ({ installed: true, binary: "claude", version: "1.0" }),
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.harnessContext, harnessContext, "harnessContext must be passed through to routing result");
 });
 
 test("CLI --wizard --non-interactive: boolean --workspace does not throw", () => {
