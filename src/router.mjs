@@ -463,3 +463,15 @@ export function routePrompt(prompt, opts = {}) {
     attempts,
   };
 }
+
+export function route({ providers, prompt, stateDir, runner, ...rest }) {
+  const chainEntries = providers.map(({ id }) => ({
+    key: id,
+    provider: id,
+    model: undefined,
+    optional: false,
+    failover: undefined,
+    args: undefined,
+  }));
+  return routePrompt(prompt, { stateDir, runner, config: { chainEntries }, ...rest });
+}

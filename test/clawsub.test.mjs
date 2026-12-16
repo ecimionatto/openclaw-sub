@@ -31,6 +31,7 @@ import {
   PROVIDERS,
   recordTurnSavings,
   recordVersionSnapshot,
+  route,
   routePrompt,
   runDoctor,
   saveState,
