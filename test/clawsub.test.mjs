@@ -1974,7 +1974,7 @@ test("routePrompt records savings stats on successful turn", () => {
 });
 
 test("route: savings increments are persisted to stateDir after a successful turn", async () => {
-  const tmpDir = fs.mkdtempSync(require('os').tmpdir() + '/clawsub-sv-');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawsub-sv-'));
   try {
     await route({
       providers: [{ id: "claude", type: "claude" }],
