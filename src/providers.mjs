@@ -177,6 +177,20 @@ export const PROVIDERS = {
 };
 
 /**
+ * Returns native CLI re-authentication hint and the OpenClaw command for a provider.
+ * @param {string} providerId
+ * @returns {{ nativeHint: string, openclawCommand: string }}
+ */
+export function formatAuthRemediation(providerId) {
+  const provider = PROVIDERS[providerId];
+  const nativeHint = provider?.loginHint ?? `${providerId} login`;
+  return {
+    nativeHint,
+    openclawCommand: `openclaw models auth login --provider ${providerId} --force`,
+  };
+}
+
+/**
  * Checks if a binary exists on PATH and returns its version output.
  * @param {string} binary
  * @returns {{ installed: boolean, binary: string, version: string | null }}
