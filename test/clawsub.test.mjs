@@ -51,7 +51,7 @@ import {
   compactBatonSession,
 } from "../src/baton.mjs";
 import { inspectOpenClawJson } from "../src/openclaw-config.mjs";
-import { inspectProvider } from "../src/providers.mjs";
+import { inspectProvider, formatAuthRemediation } from "../src/providers.mjs";
 import { generateSystemdService, installSystemdService, resolvePATHDirs, resolveConfigRoot } from "../src/ubuntu-systemd.mjs";
 import pluginEntry, { buildAgyCliBackend, parseAgyJsonlEvent, parseGeminiJsonlEvent, parseJSONL, resolveAgyCommand } from "../src/plugin.mjs";
 
@@ -62,6 +62,80 @@ test("isQuotaError detects Claude 5-hour/weekly limits, Codex 429s, and Gemini R
   assert.equal(isQuotaError("Error: HTTP 429 Too Many Requests"), true);
   assert.equal(isQuotaError("GoogleGenerativeAIError: ResourceExhausted: Quota exceeded"), true);
   assert.equal(isQuotaError("Normal assistant response with 200 OK"), false);
+});
+
+test("isQuotaError detects gRPC RESOURCE_EXHAUSTED, MODEL_CAPACITY_EXHAUSTED, bare limit, and Rate limit reached", () => {
+  assert.equal(isQuotaError("RESOURCE_EXHAUSTED: quota exceeded for project"), true);
+  assert.equal(isQuotaError('{"error":{"status":"RESOURCE_EXHAUSTED","message":"quota exceeded"}}'), true);
+  assert.equal(isQuotaError("Error: MODEL_CAPACITY_EXHAUSTED"), true);
+  assert.equal(isQuotaError("You’ve hit your limit"), true);
+  assert.equal(isQuotaError("You've hit your limit"), true);
+  assert.equal(isQuotaError("Rate limit reached for this model"), true);
+  assert.equal(isQuotaError("Normal assistant response with 200 OK"), false);
+  assert.equal(isQuotaError("The transfer rate limits this feature"), false);
+});
+
+test("isAuthError detects refresh_token_reused, OAuth token has expired, invalid_grant, and UNAUTHENTICATED", () => {
+  assert.equal(isAuthError("Error: refresh_token_reused - token already consumed"), true);
+  assert.equal(isAuthError("OAuth token has expired, please re-authenticate"), true);
+  assert.equal(isAuthError('{"error":"invalid_grant","error_description":"Token has been expired"}'), true);
+  assert.equal(isAuthError("UNAUTHENTICATED: Request had invalid authentication credentials"), true);
+  assert.equal(isAuthError("Normal assistant response with 200 OK"), false);
+  assert.equal(isAuthError("The unauthenticated endpoint returned data"), false);
+});
+
+test("formatAuthRemediation returns nativeHint and openclawCommand for known providers", () => {
+  const claude = formatAuthRemediation("claude");
+  assert.equal(claude.nativeHint, "claude login");
+  assert.equal(claude.openclawCommand, "openclaw models auth login --provider anthropic --force");
+
+  const codex = formatAuthRemediation("codex");
+  assert.equal(codex.nativeHint, "codex login");
+  assert.equal(codex.openclawCommand, "openclaw models auth login --provider codex --force");
+
+  const agy = formatAuthRemediation("agy");
+  assert.ok(agy.nativeHint.includes("agy"));
+  assert.equal(agy.openclawCommand, "openclaw models auth login --provider agy-cli --force");
+
+  const unknown = formatAuthRemediation("unknown-provider");
+  assert.equal(unknown.nativeHint, "unknown-provider login");
+  assert.equal(unknown.openclawCommand, "openclaw models auth login --provider unknown-provider --force");
+});
+
+test("routePrompt classifies refresh_token_reused output as auth_expired with 6h cooldown", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs67-"));
+  const origHome = process.env.HOME;
+  process.env.HOME = tmpDir;
+  try {
+    const mockRunner = () => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: "Error: refresh_token_reused - OAuth token already consumed",
+      latencyMs: 50,
+      timedOut: false,
+      error: null,
+    });
+    const before = Date.now();
+    const result = await routePrompt("test prompt", {
+      config: { promptTimeoutMs: 5000, workspace: tmpDir, chain: ["claude"], enableSessionBaton: false },
+      state: { providers: {} },
+      batonStore: {},
+      runner: mockRunner,
+    });
+    const attempt = result.attempts.find(a => a.provider === "claude");
+    assert.ok(attempt, "expected an attempt entry for claude");
+    assert.equal(attempt.status, "auth_expired");
+    const cooldownUntilMs = new Date(attempt.cooldownUntil).getTime();
+    assert.ok(cooldownUntilMs > before + 5.9 * 3600_000, "cooldownUntil should be at least 5.9h from now");
+    assert.ok(cooldownUntilMs < before + 6.1 * 3600_000, "cooldownUntil should be within 6.1h from now");
+    assert.ok(attempt.remediationHints?.nativeHint, "expected nativeHint in remediationHints");
+    assert.ok(attempt.remediationHints?.openclawCommand.includes("--provider anthropic"), "expected mapped OpenClaw provider ID in openclawCommand");
+    assert.ok(attempt.remediation.includes(attempt.remediationHints.nativeHint), "remediation should include nativeHint");
+    assert.ok(attempt.remediation.includes(attempt.remediationHints.openclawCommand), "remediation should include openclawCommand");
+  } finally {
+    process.env.HOME = origHome;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("parseResetTime parses same-day, next-day, multi-day date, and relative durations", () => {
@@ -355,7 +429,7 @@ test("routePrompt sets auth_expired status with 6h cooldown and remediation on a
   assert.equal(result.ok, false);
   assert.equal(result.attempts[0].status, "auth_expired");
   assert.ok(result.attempts[0].remediation.includes("openclaw models auth login"));
-  assert.ok(result.attempts[0].remediation.includes("--provider claude"));
+  assert.ok(result.attempts[0].remediation.includes("--provider anthropic"));
   assert.ok(result.attempts[0].remediation.includes("--force"));
   const cooldownUntil = new Date(state.providers.claude.cooldownUntil);
   assert.ok(cooldownUntil.getTime() - now.getTime() >= 6 * 3600_000 - 1000);
@@ -2472,7 +2546,7 @@ test("routePrompt preserves auth_expired status and remediation on second-turn c
     "skipped attempt must include remediation"
   );
   assert.ok(
-    turn2.output.includes("openclaw models auth login --provider claude --force"),
+    turn2.output.includes("openclaw models auth login --provider anthropic --force"),
     "human-readable output must reference remediation"
   );
 });
