@@ -1113,6 +1113,38 @@ test("restoreBackup merges existing dotenv secrets back when restoring redacted 
   assert.ok(restoredEnv.includes("OPENAI_API_KEY=existing-key"), "existing dotenv secret must be restored");
 });
 
+test("restoreBackup preserves nested secrets when archived parent is a non-null scalar", () => {
+  const tmp = tmpDir();
+  const { stateDir, workspace, homeDir } = makeFixture(tmp);
+
+  // Archive has auth: false (the token was removed)
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"], auth: false }, null, 2)
+  );
+  const outputPath = path.join(tmp, "backup-scalar-parent.tar.gz");
+  createBackup({ stateDir, workspace, outputPath, homeDir, includeSecrets: false });
+
+  const targetTmp = tmpDir();
+  const targetStateDir = path.join(targetTmp, ".openclaw");
+  const targetWorkspace = path.join(targetTmp, "workspace");
+  fs.mkdirSync(targetStateDir, { recursive: true });
+  fs.mkdirSync(targetWorkspace, { recursive: true });
+  // Existing has auth: { token: "keep" }
+  fs.writeFileSync(
+    path.join(targetStateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"], auth: { token: "keep" } }, null, 2)
+  );
+
+  restoreBackup({ archivePath: outputPath, stateDir: targetStateDir, workspace: targetWorkspace, homeDir: targetTmp });
+
+  const restored = JSON.parse(fs.readFileSync(path.join(targetStateDir, "clawsub.json"), "utf8"));
+  assert.ok(
+    typeof restored.auth === "object" && restored.auth !== null && restored.auth.token === "keep",
+    "nested secret must be preserved when archived parent is a non-null scalar"
+  );
+});
+
 test("createBackup excludes config file that is a symlink", () => {
   const tmp = tmpDir();
   const { stateDir, workspace, homeDir } = makeFixture(tmp);

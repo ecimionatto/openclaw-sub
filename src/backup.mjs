@@ -138,8 +138,14 @@ function mergeSecretsDeep(src, dst) {
     if (v == null || v === "[REDACTED]") continue;
     if (SECRET_KEYS_RE.test(k)) {
       result[k] = v;
-    } else if (k in result && typeof v === "object" && typeof result[k] === "object") {
-      result[k] = mergeSecretsDeep(v, result[k]);
+    } else if (k in result && typeof v === "object") {
+      if (typeof result[k] === "object") {
+        result[k] = mergeSecretsDeep(v, result[k]);
+      } else {
+        // dst[k] is a non-null scalar; apply scalar-preservation logic to src[k]
+        const sub = extractSecretsOnly(v);
+        if (sub !== null) result[k] = sub;
+      }
     } else if (!(k in result)) {
       const sub = extractSecretsOnly(v);
       if (sub !== null) result[k] = sub;
@@ -344,7 +350,7 @@ function validateManifestPath(destPath) {
     // restrict to supported agent files and directory trees only
     if (AGENT_FILES_SET.has(sub)) return true;
     for (const dir of AGENT_DIRS_ARCHIVE) {
-      if (sub === dir || sub.startsWith(dir + "/")) return true;
+      if (sub.startsWith(dir + "/")) return true;
     }
     return false;
   }
@@ -380,27 +386,42 @@ function mapDestToAbsolute({ destPath, stateDir, workspace, homeDir }) {
   return null;
 }
 
-function checkDestForSymlinks(absPath, stopAt = []) {
-  let p = path.resolve(absPath);
+function checkDestForSymlinks(absPath, controlledRoots = []) {
+  const targetPath = path.resolve(absPath);
+  const resolvedRoots = controlledRoots.map((r) => path.resolve(r));
+
+  function isUnderControlledRoot(p) {
+    return resolvedRoots.some((r) => p === r || p.startsWith(r + path.sep));
+  }
+
+  let p = targetPath;
   const checked = new Set();
-  const stopPaths = new Set(stopAt.map((r) => path.resolve(r)));
   while (true) {
     if (checked.has(p)) break;
     checked.add(p);
     try {
       const st = fs.lstatSync(p);
-      if (st.isSymbolicLink()) throw new Error(`Destination path contains a symlink: ${p}`);
-      if (st.isFIFO() || st.isCharacterDevice() || st.isBlockDevice() || st.isSocket()) {
+      if (st.isSymbolicLink()) {
+        // Reject any symlink within controlled space; outside controlled space only reject
+        // if the symlink resolves back into controlled space (blocks OS-level remappings
+        // like macOS /tmp → /private/tmp which are outside controlled roots and benign).
+        if (isUnderControlledRoot(p)) {
+          throw new Error(`Destination path contains a symlink: ${p}`);
+        }
+        const real = safeRealpath(p);
+        if (!real || isUnderControlledRoot(real)) {
+          throw new Error(`Destination path contains a symlink leading into controlled directories: ${p}`);
+        }
+      } else if (st.isFIFO() || st.isCharacterDevice() || st.isBlockDevice() || st.isSocket()) {
         throw new Error(`Destination path contains a special file: ${p}`);
-      }
-      if (p === path.resolve(absPath) && st.isDirectory()) {
+      } else if (p === targetPath && st.isDirectory()) {
         throw new Error(`Destination path is a directory: ${p}`);
+      } else if (p !== targetPath && st.isFile()) {
+        throw new Error(`Ancestor of destination is a regular file: ${p}`);
       }
     } catch (e) {
       if (e.code !== "ENOENT") throw e;
     }
-    // Stop at controlled roots — no need to check system ancestors that may be symlinks (e.g. /var on macOS)
-    if (stopPaths.has(p)) break;
     const parent = path.dirname(p);
     if (parent === p) break;
     p = parent;
@@ -418,27 +439,35 @@ function extractTarMemberName(line) {
 }
 
 function validateArchiveMembers(archivePath, manifestPaths) {
-  if (manifestPaths.length === 0) return;
-
   const result = spawnSync("tar", ["-tvf", archivePath], { encoding: "utf8", env: TAR_ENV });
   if (result.status !== 0) throw new Error(`Cannot inspect archive: ${result.stderr}`);
 
   const expectedRegular = new Set(manifestPaths.map((p) => p.replace(/^\.\//, "")));
   expectedRegular.add("manifest.json");
 
+  // Build the exact set of ancestor directories that must exist in the archive
+  const expectedDirs = new Set(["."]);
+  for (const f of expectedRegular) {
+    let d = path.dirname(f);
+    while (d && d !== ".") {
+      expectedDirs.add(d);
+      d = path.dirname(d);
+    }
+  }
+
   for (const line of result.stdout.split("\n").filter(Boolean)) {
     const mode = line[0];
     const memberRaw = extractTarMemberName(line);
-    if (!memberRaw) continue;
+    if (!memberRaw) throw new Error(`Archive listing contains unparseable entry: ${line.trim()}`);
     const member = memberRaw.replace(/^\.\//, "").replace(/\/$/, "");
     if (!member || member === ".") continue;
-    // macOS extended-attribute sidecar files are benign; skip them
+
     const basename = path.basename(member);
-    if (basename.startsWith("._")) continue;
+    if (basename.startsWith("._")) throw new Error(`Archive contains unexpected extended-attribute file: ${member}`);
 
     if (mode === "d") {
-      if (expectedRegular.has(member)) {
-        throw new Error(`Archive contains directory at expected file path: ${member}`);
+      if (!expectedDirs.has(member)) {
+        throw new Error(`Archive contains unexpected directory: ${member}`);
       }
       continue;
     }
@@ -463,11 +492,11 @@ export function planRestore({ archivePath, stateDir, workspace, homeDir = os.hom
     throw new Error("Malformed manifest: includeSecrets must be a boolean");
   }
 
+  validateArchiveMembers(archivePath, manifest.files.map((f) => f.path));
+
   if (manifest.files.length === 0) {
     return [];
   }
-
-  validateArchiveMembers(archivePath, manifest.files.map((f) => f.path));
 
   const memberList = listBackupContents({ archivePath })
     .map((m) => m.replace(/^\.\//, ""))
@@ -494,6 +523,19 @@ export function planRestore({ archivePath, stateDir, workspace, homeDir = os.hom
     if (!memberSet.has(destPath)) {
       throw new Error(`Manifest references missing archive member: ${destPath}`);
     }
+  }
+
+  // Reject file-vs-directory conflicts across the complete resolved destination set
+  const absDestSet = new Set();
+  for (const { path: destPath } of manifest.files) {
+    const absPath = mapDestToAbsolute({ destPath, stateDir, workspace, homeDir });
+    if (!absPath) continue;
+    for (const existing of absDestSet) {
+      if (existing.startsWith(absPath + path.sep) || absPath.startsWith(existing + path.sep)) {
+        throw new Error(`File-vs-directory conflict in destination set: ${existing} and ${absPath}`);
+      }
+    }
+    absDestSet.add(absPath);
   }
 
   const extractPaths = manifest.files.map((f) => `./${f.path}`);
@@ -525,7 +567,7 @@ export function planRestore({ archivePath, stateDir, workspace, homeDir = os.hom
       if (seenAbs.has(absPath)) throw new Error(`Duplicate destination: ${absPath}`);
       seenAbs.add(absPath);
 
-      checkDestForSymlinks(absPath, [stateDir, workspace, path.join(homeDir, ".openclaw")]);
+      checkDestForSymlinks(absPath, [stateDir, workspace, path.join(homeDir, ".openclaw"), homeDir]);
 
       let archivedContent = fs.readFileSync(srcPath);
       let finalContent = archivedContent;
