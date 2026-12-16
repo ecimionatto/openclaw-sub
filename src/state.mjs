@@ -203,7 +203,7 @@ function withStateLock(stateDir, fn) {
       break;
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
-      if (i === Math.floor(RETRIES / 2)) {
+      if (i >= Math.floor(RETRIES / 2)) {
         const reclaimPath = `${lockPath}.reclaim`;
         try {
           fs.writeFileSync(reclaimPath, String(process.pid), { flag: "wx", encoding: "utf8" });
@@ -218,11 +218,21 @@ function withStateLock(stateDir, fn) {
                 acquired = true;
               }
             }
+          } catch (statErr) {
+            if (statErr.code !== "ENOENT") throw statErr;
+            // lock was released between EEXIST and stat — treat as normal contention
           } finally {
             try { fs.unlinkSync(reclaimPath); } catch {}
           }
         } catch (re) {
           if (re.code !== "EEXIST") throw re;
+          // .reclaim left by a crashed reclaimer — if owner is dead, clear it so next retry can reclaim
+          try {
+            const reclaimPid = parseInt(fs.readFileSync(reclaimPath, "utf8").trim(), 10);
+            if (!isNaN(reclaimPid) && !isPidAlive(reclaimPid)) {
+              try { fs.unlinkSync(reclaimPath); } catch {}
+            }
+          } catch {}
         }
         if (acquired) break;
       }

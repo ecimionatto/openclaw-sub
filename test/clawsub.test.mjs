@@ -6085,3 +6085,26 @@ test("updateState: genuinely overlapping writers in separate processes do not lo
     fs.rmSync(tmpDir, { recursive: true });
   }
 });
+
+test("withStateLock: recovers when .reclaim is left by a crashed reclaimer", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-zombie-reclaim-"));
+  try {
+    const lockPath = path.join(tmpDir, "clawsub-state.json.lock");
+    const reclaimPath = `${lockPath}.reclaim`;
+    // Get a known-dead PID by spawning a process that exits immediately
+    const deadChild = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+    const deadPid = deadChild.pid;
+    // Plant an abandoned main lock with the dead PID, backdated past STALE_MS (5s)
+    fs.writeFileSync(lockPath, String(deadPid), "utf8");
+    const past = new Date(Date.now() - 10000);
+    fs.utimesSync(lockPath, past, past);
+    // Plant a zombie .reclaim left by a crashed reclaimer (also dead PID)
+    fs.writeFileSync(reclaimPath, String(deadPid), "utf8");
+    // updateState must succeed despite the zombie .reclaim
+    const result = updateState((s) => ({ ...s, _reclaimTest: true }), tmpDir);
+    assert.ok(result._reclaimTest, "updateState must succeed when zombie .reclaim is present");
+    assert.ok(!fs.existsSync(reclaimPath), ".reclaim must be cleaned up after reclamation");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
