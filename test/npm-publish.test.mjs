@@ -36,7 +36,7 @@ describe('npm-publish.sh OIDC trusted publishing', () => {
     writeFileSync(logFile, '');
     const stub = join(dir, 'npm');
     writeFileSync(stub, `#!/usr/bin/env bash
-printf '%s|TOKEN=%s|USERCONFIG=%s|lc=%s\n' "$1" "\${NODE_AUTH_TOKEN:-UNSET}" "\${NPM_CONFIG_USERCONFIG:-UNSET}" "\${npm_config_userconfig:-UNSET}" >> "${logFile}"
+printf '%s|ARGS=%s|TOKEN=%s|USERCONFIG=%s|lc=%s\n' "$1" "$*" "\${NODE_AUTH_TOKEN:-UNSET}" "\${NPM_CONFIG_USERCONFIG:-UNSET}" "\${npm_config_userconfig:-UNSET}" >> "${logFile}"
 [ "$1" = "view" ] && exit 1
 [ "$1" = "publish" ] && exit 0
 `);
@@ -51,6 +51,7 @@ printf '%s|TOKEN=%s|USERCONFIG=%s|lc=%s\n' "$1" "\${NODE_AUTH_TOKEN:-UNSET}" "\$
     assert.match(publishLine, /TOKEN=UNSET/, 'NODE_AUTH_TOKEN must be unset for OIDC attempt');
     assert.match(publishLine, /USERCONFIG=UNSET/, 'NPM_CONFIG_USERCONFIG must be unset for OIDC attempt');
     assert.match(publishLine, /lc=UNSET/, 'npm_config_userconfig must be unset for OIDC attempt');
+    assert.match(publishLine, /ARGS=publish.*--loglevel verbose/, 'OIDC attempt must pass --loglevel verbose');
     assert.match(result.stdout, /Published via OIDC/);
   });
 
@@ -59,7 +60,7 @@ printf '%s|TOKEN=%s|USERCONFIG=%s|lc=%s\n' "$1" "\${NODE_AUTH_TOKEN:-UNSET}" "\$
     writeFileSync(stateFile, '0');
     const stub = join(dir, 'npm');
     writeFileSync(stub, `#!/usr/bin/env bash
-printf '%s|TOKEN=%s|USERCONFIG=%s|lc=%s\n' "$1" "\${NODE_AUTH_TOKEN:-UNSET}" "\${NPM_CONFIG_USERCONFIG:-UNSET}" "\${npm_config_userconfig:-UNSET}" >> "${logFile}"
+printf '%s|ARGS=%s|TOKEN=%s|USERCONFIG=%s|lc=%s\n' "$1" "$*" "\${NODE_AUTH_TOKEN:-UNSET}" "\${NPM_CONFIG_USERCONFIG:-UNSET}" "\${npm_config_userconfig:-UNSET}" >> "${logFile}"
 [ "$1" = "view" ] && exit 1
 if [ "$1" = "publish" ]; then
   COUNT=\$(cat "${stateFile}" 2>/dev/null || echo 0)
