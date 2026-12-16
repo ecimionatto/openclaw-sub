@@ -194,8 +194,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           VERSION="${{ needs.release.outputs.version }}"
-          NPM_VIEW_OUT=$(npm view openclaw-sub dist-tags.latest 2>&1); NPM_VIEW_EXIT=$?
-          if [ $NPM_VIEW_EXIT -eq 0 ]; then
+          if NPM_VIEW_OUT=$(npm view openclaw-sub dist-tags.latest 2>&1); then
             CURRENT_LATEST="$NPM_VIEW_OUT"
           elif echo "$NPM_VIEW_OUT" | grep -qE 'E404|not in the npm registry'; then
             CURRENT_LATEST="0.0.0"
@@ -216,7 +215,10 @@ jobs:
             elif echo "$DIST_TAG_OUT" | grep -qE 'ENEEDAUTH|code E401|code E403'; then
               echo "$DIST_TAG_OUT"
               if [ -n "$NODE_AUTH_TOKEN" ]; then
-                npm dist-tag add "openclaw-sub@$VERSION" latest
+                TMPRC=$(mktemp)
+                printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$TMPRC"
+                npm dist-tag add "openclaw-sub@$VERSION" latest --userconfig "$TMPRC"
+                rm -f "$TMPRC"
                 echo "Promoted openclaw-sub@$VERSION to latest via NPM_TOKEN"
               else
                 echo "::notice::Neither OIDC nor NPM_TOKEN available — skipping dist-tag"

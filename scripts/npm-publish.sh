@@ -10,7 +10,10 @@ else
   elif echo "$PUBLISH_OUT" | grep -qE 'ENEEDAUTH|code E401|code E403|code E404'; then
     echo "$PUBLISH_OUT"
     if [ -n "$NODE_AUTH_TOKEN" ]; then
-      npm publish --tag next --access public
+      TMPRC=$(mktemp)
+      printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$TMPRC"
+      npm publish --tag next --access public --userconfig "$TMPRC" --loglevel verbose
+      rm -f "$TMPRC"
     else
       echo "::notice::Neither OIDC trusted publisher nor NPM_TOKEN available — skipping npm publish"
     fi

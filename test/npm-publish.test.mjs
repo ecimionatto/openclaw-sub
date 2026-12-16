@@ -55,12 +55,20 @@ printf '%s|ARGS=%s|TOKEN=%s|USERCONFIG=%s|lc=%s\n' "$1" "$*" "\${NODE_AUTH_TOKEN
     assert.match(result.stdout, /Published via OIDC/);
   });
 
-  it('fallback branch preserves NODE_AUTH_TOKEN and NPM_CONFIG_USERCONFIG when OIDC returns E404', () => {
+  it('fallback writes a scoped npmrc with auth token when OIDC returns E404', () => {
     writeFileSync(logFile, '');
     writeFileSync(stateFile, '0');
     const stub = join(dir, 'npm');
     writeFileSync(stub, `#!/usr/bin/env bash
-printf '%s|ARGS=%s|TOKEN=%s|USERCONFIG=%s|lc=%s\n' "$1" "$*" "\${NODE_AUTH_TOKEN:-UNSET}" "\${NPM_CONFIG_USERCONFIG:-UNSET}" "\${npm_config_userconfig:-UNSET}" >> "${logFile}"
+# Capture --userconfig path and log its contents alongside other env
+UC_PATH=""
+args=("$@")
+for ((i=0; i<\${#args[@]}; i++)); do
+  if [[ "\${args[i]}" == "--userconfig" ]]; then UC_PATH="\${args[i+1]}"; fi
+done
+UC_CONTENT=""
+[ -n "$UC_PATH" ] && [ -f "$UC_PATH" ] && UC_CONTENT=$(cat "$UC_PATH")
+printf '%s|ARGS=%s|TOKEN=%s|USERCONFIG=%s|lc=%s|UCONTENT=%s\n' "$1" "$*" "\${NODE_AUTH_TOKEN:-UNSET}" "\${NPM_CONFIG_USERCONFIG:-UNSET}" "\${npm_config_userconfig:-UNSET}" "$UC_CONTENT" >> "${logFile}"
 [ "$1" = "view" ] && exit 1
 if [ "$1" = "publish" ]; then
   COUNT=\$(cat "${stateFile}" 2>/dev/null || echo 0)
@@ -84,7 +92,53 @@ fi
     assert.match(publishLines[0], /TOKEN=UNSET/, 'OIDC attempt must not carry NODE_AUTH_TOKEN');
     assert.match(publishLines[0], /USERCONFIG=UNSET/, 'OIDC attempt must not carry NPM_CONFIG_USERCONFIG');
 
-    assert.match(publishLines[1], /TOKEN=secret-token/, 'fallback must carry NODE_AUTH_TOKEN');
-    assert.match(publishLines[1], /USERCONFIG=\/tmp\/.npmrc-ci/, 'fallback must carry NPM_CONFIG_USERCONFIG');
+    assert.match(publishLines[1], /TOKEN=secret-token/, 'fallback must carry NODE_AUTH_TOKEN in env');
+    assert.match(publishLines[1], /ARGS=publish.*--userconfig /, 'fallback must pass --userconfig to configure auth');
+    assert.match(publishLines[1], /UCONTENT=\/\/registry\.npmjs\.org\/:_authToken=secret-token/, 'fallback npmrc must contain scoped auth token');
+  });
+
+  it('emits a notice and exits 0 when OIDC fails and NODE_AUTH_TOKEN is absent', () => {
+    writeFileSync(logFile, '');
+    const stub = join(dir, 'npm');
+    writeFileSync(stub, `#!/usr/bin/env bash
+printf '%s|ARGS=%s\n' "$1" "$*" >> "${logFile}"
+[ "$1" = "view" ] && exit 1
+if [ "$1" = "publish" ]; then
+  echo "npm ERR! code E401"
+  exit 1
+fi
+`);
+    chmodSync(stub, 0o755);
+
+    const result = run(dir, { NODE_AUTH_TOKEN: '' });
+
+    assert.equal(result.status, 0, `should exit 0 when no token: stderr: ${result.stderr}`);
+    assert.match(result.stdout, /::notice::/, 'should emit a workflow notice');
+    assert.match(result.stdout, /skipping npm publish/, 'should mention skipping');
+    const lines = readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean);
+    const publishLines = lines.filter(l => l.startsWith('publish|'));
+    assert.equal(publishLines.length, 1, 'must not retry publish when no token is available');
+  });
+
+  it('propagates non-authentication failures with exit 1', () => {
+    writeFileSync(logFile, '');
+    const stub = join(dir, 'npm');
+    writeFileSync(stub, `#!/usr/bin/env bash
+printf '%s|ARGS=%s\n' "$1" "$*" >> "${logFile}"
+[ "$1" = "view" ] && exit 1
+if [ "$1" = "publish" ]; then
+  echo "npm ERR! code ECONNREFUSED"
+  exit 1
+fi
+`);
+    chmodSync(stub, 0o755);
+
+    const result = run(dir);
+
+    assert.equal(result.status, 1, 'must exit 1 on non-auth npm publish failure');
+    assert.match(result.stdout, /::error::npm publish failed/, 'must emit error annotation');
+    const lines = readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean);
+    const publishLines = lines.filter(l => l.startsWith('publish|'));
+    assert.equal(publishLines.length, 1, 'must not retry on non-auth error');
   });
 });
