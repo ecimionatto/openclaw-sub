@@ -204,15 +204,27 @@ function withStateLock(stateDir, fn) {
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
       if (i === Math.floor(RETRIES / 2)) {
+        const reclaimPath = `${lockPath}.reclaim`;
         try {
-          const st = fs.statSync(lockPath);
-          if (Date.now() - st.mtimeMs > STALE_MS) {
-            const lockPid = parseInt(fs.readFileSync(lockPath, "utf8").trim(), 10);
-            if (!isNaN(lockPid) && !isPidAlive(lockPid)) {
-              fs.unlinkSync(lockPath);
+          fs.writeFileSync(reclaimPath, String(process.pid), { flag: "wx", encoding: "utf8" });
+          try {
+            const st = fs.statSync(lockPath);
+            if (Date.now() - st.mtimeMs > STALE_MS) {
+              const lockPid = parseInt(fs.readFileSync(lockPath, "utf8").trim(), 10);
+              if (!isNaN(lockPid) && !isPidAlive(lockPid)) {
+                const tmpClaim = `${lockPath}.claiming.${process.pid}`;
+                fs.writeFileSync(tmpClaim, String(process.pid), "utf8");
+                fs.renameSync(tmpClaim, lockPath);
+                acquired = true;
+              }
             }
+          } finally {
+            try { fs.unlinkSync(reclaimPath); } catch {}
           }
-        } catch {}
+        } catch (re) {
+          if (re.code !== "EEXIST") throw re;
+        }
+        if (acquired) break;
       }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, DELAY_MS);
     }

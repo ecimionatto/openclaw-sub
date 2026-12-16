@@ -1973,6 +1973,24 @@ test("routePrompt records savings stats on successful turn", () => {
   }
 });
 
+test("route: savings increments are persisted to stateDir after a successful turn", async () => {
+  const tmpDir = fs.mkdtempSync(require('os').tmpdir() + '/clawsub-sv-');
+  try {
+    await route({
+      providers: [{ id: "claude", type: "claude" }],
+      prompt: "hello",
+      stateDir: tmpDir,
+      runner: () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 5 }),
+    });
+    const persisted = loadState(tmpDir);
+    assert.ok(persisted.savings?.providers?.claude, "savings.providers.claude must be persisted");
+    assert.equal(persisted.savings.providers.claude.turnCount, 1, "turnCount must be 1");
+    assert.ok(persisted.savings.providers.claude.promptChars > 0, "promptChars must be > 0");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
 test("computeSavings projects conservatively when idle time follows the last turn", () => {
   // 1 day of heavy use then 29 idle days — projection should be much less than 30x daily use
   const firstRecordedAt = "2026-11-01T00:00:00Z";

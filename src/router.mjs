@@ -115,6 +115,7 @@ export function routePrompt(prompt, opts = {}) {
   let stoppedByFailover = false;
   const dirtyProviderKeys = new Set();
   let lastActiveProviderChanged = false;
+  let savingsRecord = null;
 
   for (const entry of chain) {
     const { key: entryKey, provider: providerId } = entry;
@@ -324,11 +325,9 @@ export function routePrompt(prompt, opts = {}) {
       batonDirty = true;
     }
 
-    recordTurnSavings(state, providerId, {
-      promptChars: baton.prompt.length,
-      responseChars: (result.stdout || "").length,
-      now,
-    });
+    const savingsArgs = { promptChars: baton.prompt.length, responseChars: (result.stdout || "").length, now };
+    savingsRecord = { providerId, ...savingsArgs };
+    recordTurnSavings(state, providerId, savingsArgs);
 
     attempts.push({
       provider: providerId,
@@ -363,11 +362,15 @@ export function routePrompt(prompt, opts = {}) {
   if (stateDirty && (stateDir || !opts.state)) {
     const dirtyProviders = Object.fromEntries([...dirtyProviderKeys].map((k) => [k, state.providers[k]]));
     const newLastActive = lastActiveProviderChanged ? state.lastActiveProvider : undefined;
-    updateState((fresh) => ({
-      ...fresh,
-      providers: { ...fresh.providers, ...dirtyProviders },
-      ...(newLastActive !== undefined ? { lastActiveProvider: newLastActive } : {}),
-    }), stateDir);
+    updateState((fresh) => {
+      const next = {
+        ...fresh,
+        providers: { ...fresh.providers, ...dirtyProviders },
+        ...(newLastActive !== undefined ? { lastActiveProvider: newLastActive } : {}),
+      };
+      if (savingsRecord) recordTurnSavings(next, savingsRecord.providerId, savingsRecord);
+      return next;
+    }, stateDir);
   }
   if (batonDirty && (stateDir || !opts.batonStore)) {
     saveBatonStore(batonStore, stateDir);
