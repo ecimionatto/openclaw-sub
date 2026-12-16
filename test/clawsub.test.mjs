@@ -104,8 +104,6 @@ test("formatAuthRemediation returns nativeHint and openclawCommand for known pro
 test("routePrompt classifies refresh_token_reused output as auth_expired with 6h cooldown", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs67-"));
   try {
-    const chain = [{ provider: "claude" }];
-    const config = { promptTimeoutMs: 5000, workspace: tmpDir };
     const mockRunner = () => ({
       exitCode: 1,
       stdout: "",
@@ -114,7 +112,12 @@ test("routePrompt classifies refresh_token_reused output as auth_expired with 6h
       timedOut: false,
       error: null,
     });
-    const result = await routePrompt("test prompt", chain, {}, config, { commandRunner: mockRunner, homeDir: tmpDir });
+    const result = await routePrompt("test prompt", {
+      config: { promptTimeoutMs: 5000, workspace: tmpDir, chain: ["claude"], enableSessionBaton: false },
+      state: { providers: {} },
+      batonStore: {},
+      runner: mockRunner,
+    });
     const attempt = result.attempts.find(a => a.provider === "claude");
     assert.ok(attempt, "expected an attempt entry for claude");
     assert.equal(attempt.status, "auth_expired");
