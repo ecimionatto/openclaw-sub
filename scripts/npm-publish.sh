@@ -4,7 +4,7 @@ VERSION="$1"
 if npm view "openclaw-sub@$VERSION" version >/dev/null 2>&1; then
   echo "Version $VERSION already published — skipping"
 else
-  if PUBLISH_OUT=$(unset NODE_AUTH_TOKEN; npm publish --tag next --access public --provenance 2>&1); then
+  if PUBLISH_OUT=$(unset NODE_AUTH_TOKEN NPM_CONFIG_USERCONFIG npm_config_userconfig; npm publish --tag next --access public --provenance 2>&1); then
     echo "Published via OIDC trusted publisher"
     echo "$PUBLISH_OUT"
   elif echo "$PUBLISH_OUT" | grep -qE 'ENEEDAUTH|code E401|code E403|code E404'; then
