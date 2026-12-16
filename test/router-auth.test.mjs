@@ -188,7 +188,8 @@ test("second call result still includes authExpiredHints for the skipped provide
     "second call should still surface hint for auth_expired claude");
   assert.equal(result2.authExpiredHints[0].provider, "claude");
   assert.equal(result2.authExpiredHints[0].loginHint, "claude login");
-  assert.equal(result2.authExpiredHints[0].remediation, "openclaw models auth login --provider claude --force");
+  assert.ok(result2.authExpiredHints[0].remediation.includes("openclaw models auth login --provider anthropic --force"), "remediation should contain mapped OpenClaw provider ID");
+  assert.ok(result2.authExpiredHints[0].remediation.includes("claude login"), "remediation should contain native login hint");
 });
 
 test("success with no auth errors has no authExpiredHints", () => {

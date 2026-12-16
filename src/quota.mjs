@@ -7,7 +7,7 @@ export const LIMIT_PATTERNS = [
   /usage_limit_reached/i,
   /hit your (?:5-hour|weekly|daily|monthly|session|usage) limit/i,
   /You[\x27‘’]ve hit your (?:usage|session|weekly|daily|monthly|5-hour|Opus|Sonnet|model) limit/i,
-  /You[‘‘’]ve hit your limit\b/i,
+  /You[\x27’’]ve hit your limit\b/i,
   /\bRate limit reached\b/i,
   /rate_limit_error/i,
   /quota[ _-]?exceeded/i,

@@ -69,6 +69,7 @@ test("isQuotaError detects gRPC RESOURCE_EXHAUSTED, MODEL_CAPACITY_EXHAUSTED, ba
   assert.equal(isQuotaError('{"error":{"status":"RESOURCE_EXHAUSTED","message":"quota exceeded"}}'), true);
   assert.equal(isQuotaError("Error: MODEL_CAPACITY_EXHAUSTED"), true);
   assert.equal(isQuotaError("You’ve hit your limit"), true);
+  assert.equal(isQuotaError("You've hit your limit"), true);
   assert.equal(isQuotaError("Rate limit reached for this model"), true);
   assert.equal(isQuotaError("Normal assistant response with 200 OK"), false);
   assert.equal(isQuotaError("The transfer rate limits this feature"), false);
@@ -86,7 +87,7 @@ test("isAuthError detects refresh_token_reused, OAuth token has expired, invalid
 test("formatAuthRemediation returns nativeHint and openclawCommand for known providers", () => {
   const claude = formatAuthRemediation("claude");
   assert.equal(claude.nativeHint, "claude login");
-  assert.equal(claude.openclawCommand, "openclaw models auth login --provider claude --force");
+  assert.equal(claude.openclawCommand, "openclaw models auth login --provider anthropic --force");
 
   const codex = formatAuthRemediation("codex");
   assert.equal(codex.nativeHint, "codex login");
@@ -94,7 +95,7 @@ test("formatAuthRemediation returns nativeHint and openclawCommand for known pro
 
   const agy = formatAuthRemediation("agy");
   assert.ok(agy.nativeHint.includes("agy"));
-  assert.equal(agy.openclawCommand, "openclaw models auth login --provider agy --force");
+  assert.equal(agy.openclawCommand, "openclaw models auth login --provider agy-cli --force");
 
   const unknown = formatAuthRemediation("unknown-provider");
   assert.equal(unknown.nativeHint, "unknown-provider login");
@@ -103,6 +104,8 @@ test("formatAuthRemediation returns nativeHint and openclawCommand for known pro
 
 test("routePrompt classifies refresh_token_reused output as auth_expired with 6h cooldown", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs67-"));
+  const origHome = process.env.HOME;
+  process.env.HOME = tmpDir;
   try {
     const mockRunner = () => ({
       exitCode: 1,
@@ -112,6 +115,7 @@ test("routePrompt classifies refresh_token_reused output as auth_expired with 6h
       timedOut: false,
       error: null,
     });
+    const before = Date.now();
     const result = await routePrompt("test prompt", {
       config: { promptTimeoutMs: 5000, workspace: tmpDir, chain: ["claude"], enableSessionBaton: false },
       state: { providers: {} },
@@ -122,9 +126,14 @@ test("routePrompt classifies refresh_token_reused output as auth_expired with 6h
     assert.ok(attempt, "expected an attempt entry for claude");
     assert.equal(attempt.status, "auth_expired");
     const cooldownUntilMs = new Date(attempt.cooldownUntil).getTime();
-    assert.ok(cooldownUntilMs > Date.now(), "cooldownUntil should be in the future");
-    assert.ok(cooldownUntilMs < Date.now() + 6.1 * 3600_000, "cooldownUntil should be within 6h");
+    assert.ok(cooldownUntilMs > before + 5.9 * 3600_000, "cooldownUntil should be at least 5.9h from now");
+    assert.ok(cooldownUntilMs < before + 6.1 * 3600_000, "cooldownUntil should be within 6.1h from now");
+    assert.ok(attempt.remediationHints?.nativeHint, "expected nativeHint in remediationHints");
+    assert.ok(attempt.remediationHints?.openclawCommand.includes("--provider anthropic"), "expected mapped OpenClaw provider ID in openclawCommand");
+    assert.ok(attempt.remediation.includes(attempt.remediationHints.nativeHint), "remediation should include nativeHint");
+    assert.ok(attempt.remediation.includes(attempt.remediationHints.openclawCommand), "remediation should include openclawCommand");
   } finally {
+    process.env.HOME = origHome;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
@@ -420,7 +429,7 @@ test("routePrompt sets auth_expired status with 6h cooldown and remediation on a
   assert.equal(result.ok, false);
   assert.equal(result.attempts[0].status, "auth_expired");
   assert.ok(result.attempts[0].remediation.includes("openclaw models auth login"));
-  assert.ok(result.attempts[0].remediation.includes("--provider claude"));
+  assert.ok(result.attempts[0].remediation.includes("--provider anthropic"));
   assert.ok(result.attempts[0].remediation.includes("--force"));
   const cooldownUntil = new Date(state.providers.claude.cooldownUntil);
   assert.ok(cooldownUntil.getTime() - now.getTime() >= 6 * 3600_000 - 1000);
@@ -2537,7 +2546,7 @@ test("routePrompt preserves auth_expired status and remediation on second-turn c
     "skipped attempt must include remediation"
   );
   assert.ok(
-    turn2.output.includes("openclaw models auth login --provider claude --force"),
+    turn2.output.includes("openclaw models auth login --provider anthropic --force"),
     "human-readable output must reference remediation"
   );
 });

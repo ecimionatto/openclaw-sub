@@ -181,12 +181,20 @@ export const PROVIDERS = {
  * @param {string} providerId
  * @returns {{ nativeHint: string, openclawCommand: string }}
  */
+const OPENCLAW_PROVIDER_IDS = {
+  claude: "anthropic",
+  codex: "codex",
+  agy: "agy-cli",
+  ollama: "ollama",
+};
+
 export function formatAuthRemediation(providerId) {
   const provider = PROVIDERS[providerId];
   const nativeHint = provider?.loginHint ?? `${providerId} login`;
+  const openclawId = OPENCLAW_PROVIDER_IDS[providerId] ?? providerId;
   return {
     nativeHint,
-    openclawCommand: `openclaw models auth login --provider ${providerId} --force`,
+    openclawCommand: `openclaw models auth login --provider ${openclawId} --force`,
   };
 }
 
