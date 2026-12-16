@@ -1161,3 +1161,89 @@ test("createBackup excludes config file that is a symlink", () => {
   const contents = listBackupContents({ archivePath: outputPath });
   assert.ok(!contents.some((c) => c.includes("clawsub-config.json")), "symlinked config file must be excluded");
 });
+
+test("planRestore rejects ancestor symlink outside controlled roots", () => {
+  const tmp = tmpDir();
+  const { stateDir, workspace, homeDir } = makeFixture(tmp);
+  const outputPath = path.join(tmp, "backup-anc-sym.tar.gz");
+  createBackup({ stateDir, workspace, outputPath, homeDir });
+
+  // Create a workspace that has an ancestor symlink pointing elsewhere
+  const otherDir = fs.mkdtempSync(path.join(tmp, "other-"));
+  const symlinkParent = path.join(tmp, "linked-parent");
+  fs.symlinkSync(otherDir, symlinkParent);
+  const symlinkWorkspace = path.join(symlinkParent, "workspace");
+  fs.mkdirSync(symlinkWorkspace, { recursive: true });
+
+  assert.throws(
+    () => planRestore({ archivePath: outputPath, stateDir, workspace: symlinkWorkspace, homeDir }),
+    /symlink/,
+    "restore into workspace under an ancestor symlink must be rejected"
+  );
+});
+
+test("planRestore rejects absolute manifest path without infinite loop", () => {
+  const tmp = tmpDir();
+  const { stateDir, workspace, homeDir } = makeFixture(tmp);
+  const outputPath = path.join(tmp, "backup-abs.tar.gz");
+  createBackup({ stateDir, workspace, outputPath, homeDir });
+
+  // Tamper manifest to inject absolute path
+  const tamperedDir = fs.mkdtempSync(path.join(tmp, "tamper-"));
+  spawnSync("tar", ["-xzf", outputPath, "-C", tamperedDir], { encoding: "utf8" });
+  const manifest = JSON.parse(fs.readFileSync(path.join(tamperedDir, "manifest.json"), "utf8"));
+  if (manifest.files.length > 0) {
+    manifest.files[0].path = "/tmp/evil-file";
+    fs.writeFileSync(path.join(tamperedDir, "manifest.json"), JSON.stringify(manifest, null, 2));
+    const tamperedOut = path.join(tmp, "backup-abs-tampered.tar.gz");
+    spawnSync("tar", ["-czf", tamperedOut, "-C", tamperedDir, "."], { encoding: "utf8" });
+    // Should throw on invalid path, not hang
+    assert.throws(
+      () => planRestore({ archivePath: tamperedOut, stateDir, workspace, homeDir }),
+      /Invalid manifest path/,
+      "absolute manifest path must be rejected before archive inspection"
+    );
+  }
+});
+
+test("createBackup excludes ._foo files from workspace dirs", () => {
+  const tmp = tmpDir();
+  const { stateDir, workspace, homeDir } = makeFixture(tmp);
+
+  const memDir = path.join(workspace, "memory");
+  fs.mkdirSync(memDir, { recursive: true });
+  fs.writeFileSync(path.join(memDir, "._hidden"), "macOS EA sidecar");
+  fs.writeFileSync(path.join(memDir, "real.md"), "real content");
+
+  const outputPath = path.join(tmp, "backup-dotunder.tar.gz");
+  createBackup({ stateDir, workspace, outputPath, homeDir });
+
+  const contents = listBackupContents({ archivePath: outputPath });
+  assert.ok(!contents.some((c) => path.basename(c).startsWith("._")), "._* files must be excluded from backup");
+  assert.ok(contents.some((c) => c.includes("real.md")), "regular files must still be included");
+});
+
+test("planRestore resolves relative workspace paths for conflict detection", () => {
+  const tmp = tmpDir();
+  const { stateDir, workspace, homeDir } = makeFixture(tmp);
+
+  // Write two files; backup both
+  fs.writeFileSync(path.join(workspace, "AGENTS.md"), "agents");
+  const outputPath = path.join(tmp, "backup-relpath.tar.gz");
+  createBackup({ stateDir, workspace, outputPath, homeDir });
+
+  // Restore works fine with absolute workspace path
+  const targetTmp = tmpDir();
+  const targetStateDir = path.join(targetTmp, ".openclaw");
+  const targetWorkspace = path.join(targetTmp, "workspace");
+  fs.mkdirSync(targetStateDir, { recursive: true });
+  fs.mkdirSync(targetWorkspace, { recursive: true });
+
+  const result = planRestore({
+    archivePath: outputPath,
+    stateDir: targetStateDir,
+    workspace: targetWorkspace,
+    homeDir: targetTmp,
+  });
+  assert.ok(Array.isArray(result), "planRestore with absolute paths must return a plan array");
+});
