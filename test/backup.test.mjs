@@ -1162,23 +1162,27 @@ test("createBackup excludes config file that is a symlink", () => {
   assert.ok(!contents.some((c) => c.includes("clawsub-config.json")), "symlinked config file must be excluded");
 });
 
-test("planRestore rejects ancestor symlink outside controlled roots", () => {
+test("planRestore rejects ancestor symlink under controlled roots (homeDir)", () => {
+  // A symlink created inside homeDir (a controlled root) must still be rejected.
+  // This differs from macOS OS-level symlinks (/var -> /private/var) which sit ABOVE
+  // all controlled roots and are therefore allowed by the fixed ancestor-walk logic.
   const tmp = tmpDir();
   const { stateDir, workspace, homeDir } = makeFixture(tmp);
   const outputPath = path.join(tmp, "backup-anc-sym.tar.gz");
   createBackup({ stateDir, workspace, outputPath, homeDir });
 
-  // Create a workspace that has an ancestor symlink pointing elsewhere
+  // Create a workspace that has a symlink-parent inside homeDir (= tmp)
   const otherDir = fs.mkdtempSync(path.join(tmp, "other-"));
   const symlinkParent = path.join(tmp, "linked-parent");
   fs.symlinkSync(otherDir, symlinkParent);
   const symlinkWorkspace = path.join(symlinkParent, "workspace");
   fs.mkdirSync(symlinkWorkspace, { recursive: true });
 
+  // linked-parent is inside homeDir (a controlled root) → must throw
   assert.throws(
     () => planRestore({ archivePath: outputPath, stateDir, workspace: symlinkWorkspace, homeDir }),
     /symlink/,
-    "restore into workspace under an ancestor symlink must be rejected"
+    "restore into workspace under a symlink inside homeDir must be rejected"
   );
 });
 

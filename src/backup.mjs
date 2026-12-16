@@ -404,7 +404,10 @@ function checkDestForSymlinks(absPath, controlledRoots = []) {
       const st = fs.lstatSync(p);
       if (st.isSymbolicLink()) {
         if (p !== targetPath) {
-          // Ancestor symlink: always reject — it redirects the actual write destination
+          // Ancestor symlink: reject only when the symlink sits inside a controlled root.
+          // Symlinks above all controlled roots are OS-level (e.g. /var -> /private/var on
+          // macOS) and must not cause false rejections for valid temp-dir workspaces.
+          if (!isUnderControlledRoot(p)) break;
           throw new Error(`Destination ancestor is a symlink: ${p}`);
         }
         if (isUnderControlledRoot(p)) {
