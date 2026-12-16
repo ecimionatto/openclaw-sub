@@ -910,31 +910,31 @@ test("planRestore rejects manifest path with traversal sequences", () => {
   );
 });
 
-test("planRestore rejects destination with symlink in ancestor path", () => {
+test("planRestore rejects destination with symlink inside the workspace", () => {
   const tmp = tmpDir();
   const { stateDir, workspace, homeDir } = makeFixture(tmp);
   const outputPath = path.join(tmp, "backup.tar.gz");
   createBackup({ stateDir, workspace, outputPath, homeDir });
 
-  // Build: realBase/real/workspace (real dir), and linkBase/link -> realBase/real
-  const realBase = tmpDir();
-  const realDir = path.join(realBase, "real");
-  fs.mkdirSync(path.join(realDir, "workspace"), { recursive: true });
+  // Set up restore target where a directory INSIDE the workspace is a symlink
+  // so that writing workspace/memory/note.md would follow the symlink
+  const restoreBase = tmpDir();
+  const restoreHome = path.join(restoreBase, "home");
+  const restoreStateDir = path.join(restoreBase, "state");
+  const restoreWorkspace = path.join(restoreBase, "workspace");
+  fs.mkdirSync(restoreHome, { recursive: true });
+  fs.mkdirSync(restoreStateDir, { recursive: true });
+  fs.mkdirSync(restoreWorkspace, { recursive: true });
 
-  const linkBase = tmpDir();
-  const symlinkDir = path.join(linkBase, "link");
-  fs.symlinkSync(realDir, symlinkDir);
-
-  const targetStateDir = path.join(realDir, ".openclaw");
-  fs.mkdirSync(targetStateDir, { recursive: true });
-
-  // workspace under symlinkDir has a symlink ancestor
-  const symlinkWorkspace = path.join(symlinkDir, "workspace");
+  // workspace/memory is a symlink → writing workspace/memory/note.md should be rejected
+  const externalDir = path.join(restoreBase, "external");
+  fs.mkdirSync(externalDir, { recursive: true });
+  fs.symlinkSync(externalDir, path.join(restoreWorkspace, "memory"));
 
   assert.throws(
-    () => planRestore({ archivePath: outputPath, stateDir: targetStateDir, workspace: symlinkWorkspace, homeDir: realBase }),
+    () => planRestore({ archivePath: outputPath, stateDir: restoreStateDir, workspace: restoreWorkspace, homeDir: restoreHome }),
     /symlink/,
-    "should reject destination with symlink in ancestor path"
+    "should reject destination with symlink inside the workspace"
   );
 });
 

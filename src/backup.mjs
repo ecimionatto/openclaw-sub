@@ -380,9 +380,10 @@ function mapDestToAbsolute({ destPath, stateDir, workspace, homeDir }) {
   return null;
 }
 
-function checkDestForSymlinks(absPath) {
+function checkDestForSymlinks(absPath, stopAt = []) {
   let p = path.resolve(absPath);
   const checked = new Set();
+  const stopPaths = new Set(stopAt.map((r) => path.resolve(r)));
   while (true) {
     if (checked.has(p)) break;
     checked.add(p);
@@ -398,6 +399,8 @@ function checkDestForSymlinks(absPath) {
     } catch (e) {
       if (e.code !== "ENOENT") throw e;
     }
+    // Stop at controlled roots — no need to check system ancestors that may be symlinks (e.g. /var on macOS)
+    if (stopPaths.has(p)) break;
     const parent = path.dirname(p);
     if (parent === p) break;
     p = parent;
@@ -522,7 +525,7 @@ export function planRestore({ archivePath, stateDir, workspace, homeDir = os.hom
       if (seenAbs.has(absPath)) throw new Error(`Duplicate destination: ${absPath}`);
       seenAbs.add(absPath);
 
-      checkDestForSymlinks(absPath);
+      checkDestForSymlinks(absPath, [stateDir, workspace, path.join(homeDir, ".openclaw")]);
 
       let archivedContent = fs.readFileSync(srcPath);
       let finalContent = archivedContent;
