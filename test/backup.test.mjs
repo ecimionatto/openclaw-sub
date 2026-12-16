@@ -1186,6 +1186,36 @@ test("planRestore rejects ancestor symlink under controlled roots (homeDir)", ()
   );
 });
 
+test("planRestore rejects external ancestor symlink that redirects only the workspace", () => {
+  // /tmp/link -> /tmp/other with workspace=/tmp/link/workspace must be rejected because
+  // the symlink redirects only workspace, not homeDir/stateDir (unlike macOS /tmp -> /private/tmp
+  // which is an OS-level redirect that all controlled roots share).
+  const tmp = tmpDir();
+  const { stateDir, homeDir } = makeFixture(tmp);
+  const outputPath = path.join(tmp, "backup-ext-anc.tar.gz");
+  const { workspace: baseWorkspace } = makeFixture(tmp);
+  createBackup({ stateDir, workspace: baseWorkspace, outputPath, homeDir });
+
+  // Create symlink OUTSIDE homeDir pointing to another dir also outside homeDir
+  const outerBase = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-outer-"));
+  const otherDir = path.join(outerBase, "other");
+  fs.mkdirSync(otherDir, { recursive: true });
+  const linkPath = path.join(outerBase, "link");
+  fs.symlinkSync(otherDir, linkPath);
+  const symlinkWorkspace = path.join(linkPath, "workspace");
+  fs.mkdirSync(symlinkWorkspace, { recursive: true });
+
+  try {
+    assert.throws(
+      () => planRestore({ archivePath: outputPath, stateDir, workspace: symlinkWorkspace, homeDir }),
+      /symlink/,
+      "restore into workspace under an external ancestor symlink must be rejected"
+    );
+  } finally {
+    fs.rmSync(outerBase, { recursive: true, force: true });
+  }
+});
+
 test("planRestore rejects absolute manifest path without infinite loop", () => {
   const tmp = tmpDir();
   const { stateDir, workspace, homeDir } = makeFixture(tmp);
