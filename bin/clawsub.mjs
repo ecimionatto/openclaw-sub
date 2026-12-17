@@ -35,7 +35,9 @@ import { evalReplay } from "../src/eval/replay.mjs";
 import { runEval, normalizeProvider } from "../src/eval.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
-import { createBackup, planRestore, readBackupManifest, restoreBackup } from "../src/backup.mjs";
+import { fileURLToPath } from "node:url";
+import { createBackup, planRestore, pruneBackups, readBackupManifest, restoreBackup, scheduleBackup } from "../src/backup.mjs";
+const __clawsubPath = fileURLToPath(import.meta.url);
 
 function printHelp() {
   console.log(`🦞 clawsub (openclaw-sub v${CLAWSUB_VERSION})
@@ -58,7 +60,8 @@ Usage:
   clawsub run [--session <key>] <prompt>
   clawsub exec <provider> [--session <key>] [--] <prompt>
   clawsub test [--chain claude,codex,agy]
-  clawsub backup [--output <file.tar.gz>] [--include-secrets]
+  clawsub backup [--output <file.tar.gz>] [--include-secrets] [--keep <N>]
+  clawsub backup --schedule <daily|weekly> [--keep <N>] [--dry-run]
   clawsub restore <file.tar.gz> [--dry-run] [--yes] [--workspace <path>]
   clawsub uninstall [--dry-run]
   clawsub reset [provider]
@@ -634,13 +637,45 @@ function cmdBackup(flags) {
   const stateDir = getDefaultStateDir();
   const config = (() => { try { return loadConfig(stateDir); } catch { return {}; } })();
   const workspace = flags.workspace || config.workspace;
+  const dryRun = Boolean(flags["dry-run"]);
+  const schedule = flags.schedule;
+  const keep = flags.keep !== undefined ? parseInt(String(flags.keep), 10) : 7;
+
+  if (schedule && schedule !== "daily" && schedule !== "weekly") {
+    console.error(`Invalid --schedule value: '${schedule}'. Use 'daily' or 'weekly'.`);
+    process.exit(1);
+  }
+
+  if (schedule) {
+    console.log(`🦞 clawsub backup --schedule ${schedule}${dryRun ? " (dry-run)" : ""}\n`);
+    const result = scheduleBackup({
+      schedule,
+      keep,
+      nodePath: process.execPath,
+      clawsubPath: __clawsubPath,
+      dryRun,
+    });
+    if (dryRun) {
+      console.log(`  Cron entry that would be added:`);
+      console.log(`  ${result.cronLine}`);
+    } else {
+      console.log(`✓ Scheduled backup registered in crontab (${schedule}, keep=${keep}):`);
+      console.log(`  ${result.cronLine}`);
+    }
+    return;
+  }
+
   if (!workspace) {
     console.error("Cannot determine workspace: use --workspace <path> to specify the backup source.");
     process.exit(1);
   }
-  const outputPath =
-    flags.output ||
-    `${stateDir}/clawsub-backup-${new Date().toISOString().replace(/[:.]/g, "-")}.tar.gz`;
+
+  const useBackupsDir = flags.keep !== undefined;
+  const backupsDir = `${stateDir}/backups`;
+  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const outputPath = flags.output || (useBackupsDir
+    ? `${backupsDir}/clawsub-backup-${timestamp}.tar.gz`
+    : `${stateDir}/clawsub-backup-${timestamp}.tar.gz`);
   const includeSecrets = Boolean(flags["include-secrets"]);
 
   console.log(`🦞 clawsub backup\n`);
@@ -650,6 +685,13 @@ function cmdBackup(flags) {
 
   const result = createBackup({ stateDir, workspace, outputPath, includeSecrets });
   console.log(`\n✓ Backup created: ${result.outputPath} (${result.fileCount} file(s))`);
+
+  if (useBackupsDir) {
+    const pruned = pruneBackups({ backupsDir, keep });
+    if (pruned.removed > 0) {
+      console.log(`✓ Pruned ${pruned.removed} old backup(s) (kept ${pruned.kept})`);
+    }
+  }
 }
 
 function cmdRestore(archivePath, flags) {

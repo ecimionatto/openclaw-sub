@@ -16,7 +16,14 @@ import {
   planRestore,
   readBackupManifest,
   restoreBackup,
+  listManagedBackups,
+  pruneBackups,
+  getBackupStaleness,
+  buildCronLine,
+  scheduleBackup,
+  BACKUP_STALE_DAYS,
 } from "../src/backup.mjs";
+import { runDoctor } from "../src/openclaw-config.mjs";
 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-backup-test-"));
@@ -1375,4 +1382,171 @@ test("planRestore resolves relative workspace paths for conflict detection", () 
     homeDir: targetTmp,
   });
   assert.ok(Array.isArray(result), "planRestore with absolute paths must return a plan array");
+});
+
+// ── Scheduled backup & retention tests ──────────────────────────────────────
+
+test("listManagedBackups returns empty array when dir does not exist", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-list-test-"));
+  const result = listManagedBackups({ backupsDir: path.join(tmp, "nonexistent") });
+  assert.deepEqual(result, []);
+});
+
+test("listManagedBackups returns only clawsub-backup-*.tar.gz files sorted newest first", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-list-test-"));
+  fs.writeFileSync(path.join(tmp, "clawsub-backup-2024-01-01.tar.gz"), "a");
+  fs.writeFileSync(path.join(tmp, "clawsub-backup-2024-01-03.tar.gz"), "b");
+  fs.writeFileSync(path.join(tmp, "clawsub-backup-2024-01-02.tar.gz"), "c");
+  fs.writeFileSync(path.join(tmp, "unrelated.tar.gz"), "d");
+  fs.writeFileSync(path.join(tmp, "other.txt"), "e");
+
+  // Force distinct mtimes
+  const base = Date.now();
+  fs.utimesSync(path.join(tmp, "clawsub-backup-2024-01-01.tar.gz"), new Date(base), new Date(base));
+  fs.utimesSync(path.join(tmp, "clawsub-backup-2024-01-02.tar.gz"), new Date(base + 1000), new Date(base + 1000));
+  fs.utimesSync(path.join(tmp, "clawsub-backup-2024-01-03.tar.gz"), new Date(base + 2000), new Date(base + 2000));
+
+  const result = listManagedBackups({ backupsDir: tmp });
+  assert.strictEqual(result.length, 3);
+  assert.ok(result[0].name === "clawsub-backup-2024-01-03.tar.gz", "newest first");
+  assert.ok(result[2].name === "clawsub-backup-2024-01-01.tar.gz", "oldest last");
+});
+
+test("pruneBackups removes oldest files beyond keep count", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-prune-test-"));
+  const base = Date.now();
+  for (let i = 0; i < 5; i++) {
+    const p = path.join(tmp, `clawsub-backup-2024-01-0${i + 1}.tar.gz`);
+    fs.writeFileSync(p, `content${i}`);
+    fs.utimesSync(p, new Date(base + i * 1000), new Date(base + i * 1000));
+  }
+
+  const result = pruneBackups({ backupsDir: tmp, keep: 3 });
+  assert.strictEqual(result.kept, 3);
+  assert.strictEqual(result.removed, 2);
+  assert.strictEqual(listManagedBackups({ backupsDir: tmp }).length, 3);
+});
+
+test("pruneBackups keeps all files when fewer than keep", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-prune-test-"));
+  fs.writeFileSync(path.join(tmp, "clawsub-backup-2024-01-01.tar.gz"), "x");
+  const result = pruneBackups({ backupsDir: tmp, keep: 7 });
+  assert.strictEqual(result.kept, 1);
+  assert.strictEqual(result.removed, 0);
+});
+
+test("pruneBackups is a no-op on empty / nonexistent dir", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-prune-test-"));
+  const result = pruneBackups({ backupsDir: path.join(tmp, "missing"), keep: 7 });
+  assert.strictEqual(result.removed, 0);
+});
+
+test("getBackupStaleness returns hasBackup=false when backupsDir is empty", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stale-test-"));
+  const result = getBackupStaleness({ backupsDir: tmp });
+  assert.strictEqual(result.hasBackup, false);
+  assert.strictEqual(result.ageDays, null);
+});
+
+test("getBackupStaleness returns ageDays=0 for a just-created backup", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stale-test-"));
+  const p = path.join(tmp, "clawsub-backup-now.tar.gz");
+  fs.writeFileSync(p, "fresh");
+  const now = new Date();
+  const result = getBackupStaleness({ backupsDir: tmp, now });
+  assert.strictEqual(result.hasBackup, true);
+  assert.ok(result.ageDays < 1, "fresh backup should be < 1 day old");
+});
+
+test("getBackupStaleness returns correct ageDays for a stale backup", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stale-test-"));
+  const p = path.join(tmp, "clawsub-backup-old.tar.gz");
+  fs.writeFileSync(p, "old");
+  const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+  fs.utimesSync(p, eightDaysAgo, eightDaysAgo);
+  const result = getBackupStaleness({ backupsDir: tmp });
+  assert.ok(result.ageDays > BACKUP_STALE_DAYS, `expected ageDays > ${BACKUP_STALE_DAYS}, got ${result.ageDays}`);
+});
+
+test("buildCronLine generates a daily cron expression", () => {
+  const line = buildCronLine({ schedule: "daily", nodePath: "/usr/bin/node", clawsubPath: "/usr/bin/clawsub.mjs", keep: 7 });
+  assert.ok(line.startsWith("0 2 * * *"), `expected daily cron prefix, got: ${line}`);
+  assert.ok(line.includes("backup"), "should include backup subcommand");
+  assert.ok(line.includes("--keep 7"), "should include --keep flag");
+});
+
+test("buildCronLine generates a weekly cron expression", () => {
+  const line = buildCronLine({ schedule: "weekly", nodePath: "/usr/bin/node", clawsubPath: "/usr/bin/clawsub.mjs", keep: 14 });
+  assert.ok(line.startsWith("0 2 * * 0"), `expected weekly cron prefix, got: ${line}`);
+  assert.ok(line.includes("--keep 14"), "should include --keep 14");
+});
+
+test("scheduleBackup dry-run returns cronLine without modifying crontab", () => {
+  const result = scheduleBackup({
+    schedule: "daily",
+    keep: 7,
+    nodePath: "/usr/bin/node",
+    clawsubPath: "/usr/local/bin/clawsub.mjs",
+    dryRun: true,
+  });
+  assert.strictEqual(result.dryRun, true);
+  assert.ok(typeof result.cronLine === "string", "cronLine should be a string");
+  assert.ok(result.cronLine.includes("backup"), "cronLine includes backup");
+});
+
+test("runDoctor recommendations include backup staleness warning when backups dir is empty", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-doc-stale-"));
+  const stateDir = path.join(tmp, ".openclaw");
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"], workspace: tmp })
+  );
+
+  const report = runDoctor({ stateDir, homeDir: tmp });
+  const hasBackupWarning = report.recommendations.some((r) =>
+    r.includes("No scheduled backup found")
+  );
+  assert.ok(hasBackupWarning, `Expected backup warning in recommendations: ${report.recommendations.join("; ")}`);
+});
+
+test("runDoctor recommendations include staleness warning when newest backup is older than BACKUP_STALE_DAYS", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-doc-stale2-"));
+  const stateDir = path.join(tmp, ".openclaw");
+  const backupsDir = path.join(stateDir, "backups");
+  fs.mkdirSync(backupsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"], workspace: tmp })
+  );
+
+  const oldBackup = path.join(backupsDir, "clawsub-backup-old.tar.gz");
+  fs.writeFileSync(oldBackup, "stale");
+  const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+  fs.utimesSync(oldBackup, eightDaysAgo, eightDaysAgo);
+
+  const report = runDoctor({ stateDir, homeDir: tmp });
+  const hasStalenessWarning = report.recommendations.some((r) =>
+    r.includes("day(s) old")
+  );
+  assert.ok(hasStalenessWarning, `Expected staleness warning in recommendations: ${report.recommendations.join("; ")}`);
+});
+
+test("runDoctor does NOT warn about backup staleness when fresh backup exists", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-doc-fresh-"));
+  const stateDir = path.join(tmp, ".openclaw");
+  const backupsDir = path.join(stateDir, "backups");
+  fs.mkdirSync(backupsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"], workspace: tmp })
+  );
+
+  fs.writeFileSync(path.join(backupsDir, "clawsub-backup-fresh.tar.gz"), "fresh");
+
+  const report = runDoctor({ stateDir, homeDir: tmp });
+  const hasBackupWarning = report.recommendations.some(
+    (r) => r.includes("No scheduled backup found") || r.includes("day(s) old")
+  );
+  assert.ok(!hasBackupWarning, `Should not warn about backups when fresh: ${report.recommendations.join("; ")}`);
 });

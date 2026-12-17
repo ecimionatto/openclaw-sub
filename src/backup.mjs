@@ -620,6 +620,65 @@ export function planRestore({ archivePath, stateDir, workspace, homeDir = os.hom
   }
 }
 
+const BACKUP_FILENAME_RE = /^clawsub-backup-.+\.tar\.gz$/;
+export const BACKUP_STALE_DAYS = 7;
+
+export function listManagedBackups({ backupsDir }) {
+  if (!fs.existsSync(backupsDir)) return [];
+  let items;
+  try { items = fs.readdirSync(backupsDir); } catch { return []; }
+  return items
+    .filter((f) => BACKUP_FILENAME_RE.test(f))
+    .map((f) => {
+      const p = path.join(backupsDir, f);
+      try {
+        const { mtime } = fs.statSync(p);
+        return { name: f, path: p, mtime };
+      } catch { return null; }
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.mtime - a.mtime);
+}
+
+export function pruneBackups({ backupsDir, keep = 7 }) {
+  const all = listManagedBackups({ backupsDir });
+  const toRemove = all.slice(keep);
+  for (const { path: p } of toRemove) {
+    try { fs.rmSync(p, { force: true }); } catch {}
+  }
+  return { kept: Math.min(all.length, keep), removed: toRemove.length };
+}
+
+export function getBackupStaleness({ backupsDir, now = new Date() }) {
+  const all = listManagedBackups({ backupsDir });
+  if (all.length === 0) return { hasBackup: false, ageDays: null };
+  const ageMs = now.getTime() - all[0].mtime.getTime();
+  return { hasBackup: true, ageDays: ageMs / (1000 * 60 * 60 * 24) };
+}
+
+export function buildCronLine({ schedule, nodePath, clawsubPath, keep }) {
+  const when = schedule === "weekly" ? "0 2 * * 0" : "0 2 * * *";
+  return `${when} "${nodePath}" "${clawsubPath}" backup --keep ${keep}`;
+}
+
+export function scheduleBackup({ schedule, keep = 7, nodePath, clawsubPath, dryRun = false }) {
+  const cronLine = buildCronLine({ schedule, nodePath, clawsubPath, keep });
+  if (dryRun) return { dryRun: true, cronLine };
+
+  const listResult = spawnSync("crontab", ["-l"], { encoding: "utf8" });
+  const existing = listResult.status === 0 ? listResult.stdout : "";
+  const filtered = existing
+    .split("\n")
+    .filter((l) => !(l.includes(clawsubPath) && l.includes("backup")))
+    .join("\n")
+    .trimEnd();
+  const newCron = (filtered ? filtered + "\n" : "") + cronLine + "\n";
+
+  const writeResult = spawnSync("crontab", ["-"], { input: newCron, encoding: "utf8" });
+  if (writeResult.status !== 0) throw new Error(`crontab: ${writeResult.stderr || "write failed"}`);
+  return { dryRun: false, cronLine };
+}
+
 export function restoreBackup({
   archivePath,
   stateDir,
