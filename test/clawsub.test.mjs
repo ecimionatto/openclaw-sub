@@ -729,6 +729,79 @@ test("versioning, skill installer, and Ubuntu OpenClaw installer work end-to-end
     "Root SKILL.md must be byte-identical to skills/clawsub/SKILL.md"
   );
 
+  // 2d. SKILL.md must document the Node prerequisites distinction:
+  //     installer floor (npx skills → Node >=22.20) vs runtime floor (clawsub → Node >=18)
+  const rootSkillContent = fs.readFileSync(rootSkillPath, "utf8");
+  const skillLines = rootSkillContent.split("\n");
+
+  // Extract YAML frontmatter — must start at line 0 (delimiters anywhere else are not frontmatter)
+  const fmStart = skillLines.indexOf("---");
+  const fmEnd = skillLines.indexOf("---", fmStart + 1);
+  assert.equal(fmStart, 0, "SKILL.md frontmatter must start at the first line of the file");
+  assert.ok(fmEnd > fmStart, "SKILL.md must have a closing frontmatter delimiter");
+  const frontmatterLines = skillLines.slice(fmStart + 1, fmEnd);
+
+  // compatibility must be exactly one plain-string field (not a YAML mapping or flow sequence)
+  const compatLineMatches = frontmatterLines.filter(l => l.startsWith("compatibility:"));
+  assert.equal(compatLineMatches.length, 1, "SKILL.md frontmatter must have exactly one compatibility field");
+  const compatLine = compatLineMatches[0];
+  assert.ok(!/^\s*[\[{]/.test(compatLine.replace(/^compatibility:\s*/, "")),
+    "compatibility field must be a plain string, not a YAML flow sequence or mapping");
+  // Split on ";" so each command-to-version pairing is verified independently (swapping versions must fail)
+  const compatParts = compatLine.split(";");
+  const npxCompatPart = compatParts.find(p => p.includes("npx skills add"));
+  assert.ok(npxCompatPart && />=22\.20(?![\d.])/.test(npxCompatPart),
+    "frontmatter compatibility must pair `npx skills add` with >=22.20 in its own segment");
+  assert.ok(npxCompatPart && !/>=18(?![\d.])/.test(npxCompatPart),
+    "frontmatter compatibility must not assign >=18 to `npx skills add` (swapped-version guard)");
+  const clawsubCompatPart = compatParts.find(p => p.includes("clawsub install-skill"));
+  assert.ok(clawsubCompatPart && />=18(?![\d.])/.test(clawsubCompatPart),
+    "frontmatter compatibility must pair `clawsub install-skill` with >=18 in its own segment");
+  assert.ok(clawsubCompatPart && !/>=22/.test(clawsubCompatPart),
+    "frontmatter compatibility must not assign >=22 to `clawsub install-skill` (swapped-version guard)");
+  assert.ok(clawsubCompatPart && clawsubCompatPart.includes("fallback"),
+    "frontmatter compatibility must identify clawsub install-skill as the bundled fallback");
+
+  // Extract Section 5 (from "## 5." header to the next "## " header)
+  const sec5Start = skillLines.findIndex(l => l.startsWith("## 5."));
+  assert.ok(sec5Start !== -1, "SKILL.md must contain a Section 5 (Installing This Skill)");
+  const sec5End = skillLines.findIndex((l, i) => i > sec5Start && l.startsWith("## "));
+  const sec5Lines = skillLines.slice(sec5Start, sec5End === -1 ? undefined : sec5End);
+
+  // Section 5 must contain an actual Markdown table: header, separator, and data rows contiguous
+  const tableHeaderIdx = sec5Lines.findIndex(l => l.includes("|") && l.includes("Minimum Node"));
+  assert.ok(tableHeaderIdx !== -1, "Section 5 prerequisites table must have a header row with a 'Minimum Node' column");
+  const tableSepLine = sec5Lines[tableHeaderIdx + 1];
+  assert.ok(tableSepLine && /\|[\s:]*-{2,}[\s:]*\|/.test(tableSepLine.replace(/^>\s*/, "")),
+    "Section 5 prerequisites table separator row must immediately follow the header row");
+
+  // npx skills add row must be contiguous (header+1=sep, header+2=npx row); version cell exactly 22.20 (not 122.20 or 22.200)
+  // Rows may be inside a blockquote ("> | col | col |"), so strip the leading "> " before splitting cells
+  const npxSkillsRow = sec5Lines[tableHeaderIdx + 2];
+  assert.ok(npxSkillsRow && npxSkillsRow.includes("|") && npxSkillsRow.includes("npx skills add"),
+    "Section 5 must have a Markdown table row (|...|) for `npx skills add` immediately after the separator");
+  const npxCells = npxSkillsRow.replace(/^>\s*/, "").split("|");
+  assert.ok(npxCells[2] && /(?<!\d)22\.20(?![\d.])/.test(npxCells[2]),
+    "Section 5: 22.20 must appear as the exact minimum version in the `npx skills add` row version cell");
+
+  // clawsub install-skill row must be contiguous; version cell exactly 18 (not 18.5 or 180)
+  const clawsubInstallRow = sec5Lines[tableHeaderIdx + 3];
+  assert.ok(clawsubInstallRow && clawsubInstallRow.includes("|") && clawsubInstallRow.includes("clawsub install-skill"),
+    "Section 5 must have a Markdown table row (|...|) for `clawsub install-skill` immediately after the npx row");
+  const clawsubCells = clawsubInstallRow.replace(/^>\s*/, "").split("|");
+  assert.ok(clawsubCells[2] && /(?<!\d)18(?![\d.])/.test(clawsubCells[2]),
+    "Section 5: 18 must appear as the exact minimum version (not 18.5 or 180) in the `clawsub install-skill` row version cell");
+
+  // Section 5 must direct users below Node 22.20 to SKIP `npx skills add` and USE `clawsub install-skill`
+  // (guards against reversed guidance such as "Use `npx skills add` instead of `clawsub install-skill`")
+  const fallbackLine = sec5Lines.find(l =>
+    /skip\s+`npx\s+skills\s+add`/i.test(l) &&
+    /(?<!not )use\s+`clawsub\s+install-skill`/i.test(l) &&
+    /18[–\-]22\.19/.test(l)
+  );
+  assert.ok(fallbackLine,
+    "Section 5 must affirmatively direct users on Node 18–22.19 to skip `npx skills add` and use `clawsub install-skill`");
+
   // 3. Ubuntu installer dry-run and mocked execution with version pinning
   const dry = installOpenClawUbuntu({
     openclawVersion: "2026.11.0",
