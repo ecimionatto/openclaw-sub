@@ -324,6 +324,31 @@ Providers:
 
 ---
 
+## Run a Solo Software Factory on Your Existing Subscriptions (`loop-pack`)
+
+`clawsub` is the **core runtime layer** — zero-dependency failover router + cross-model context
+baton. That is the complete scope of this package for `v1.0.0 GA`.
+
+For engineers who want an autonomous PR-loop on top — pulling tasks from an issue tracker,
+opening branches, running the agent chain, and merging pull requests with no human in the loop —
+`loop-pack` is a separate optional package that wraps `clawsub`:
+
+```
+loop-pack  (autonomous PR-loop — optional)
+  │  reads task queue → calls clawsub per turn → opens / merges PRs
+  ▼
+clawsub  (this package — the runtime layer)
+  │  routes each turn: claude → codex → agy → …
+  │  hands off cross-model context baton on every failover
+  ▼
+Your existing flat-rate subscriptions  ($0 extra API bills)
+```
+
+`clawsub` runs standalone. You do not need `loop-pack` to use it. When you are ready to wire up
+the factory loop, see the `loop-pack` repository for setup instructions.
+
+---
+
 ## Documentation
 
 - [Technical Architecture & Failover Internals](docs/ARCHITECTURE.md)
