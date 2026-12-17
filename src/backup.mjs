@@ -672,7 +672,7 @@ const CRON_MARKER = "# clawsub-managed";
 
 function shellEscape(str) {
   if (/[\r\n]/.test(str)) throw new Error(`Path contains line breaks, cannot encode for cron: ${str}`);
-  return "'" + str.replace(/'/g, "'\\''") + "'";
+  return ("'" + str.replace(/'/g, "'\\''") + "'").replace(/%/g, "\\%");
 }
 
 export function buildCronLine({ schedule, nodePath, clawsubPath, keep, stateDir }) {

@@ -1577,15 +1577,26 @@ test("listManagedBackups skips directories and symlinks", () => {
 });
 
 test("pruneBackups surfaces removal errors and reports accurate counts", () => {
+  if (process.getuid && process.getuid() === 0) return; // root bypasses chmod; skip
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-prune-err-"));
-  fs.writeFileSync(path.join(tmp, "clawsub-backup-a.tar.gz"), "a");
-  fs.writeFileSync(path.join(tmp, "clawsub-backup-b.tar.gz"), "b");
-  fs.writeFileSync(path.join(tmp, "clawsub-backup-c.tar.gz"), "c");
-  const result = pruneBackups({ backupsDir: tmp, keep: 7 });
-  assert.strictEqual(result.removed, 0);
-  assert.strictEqual(result.kept, 3);
-  assert.ok(Array.isArray(result.errors));
-  fs.rmSync(tmp, { recursive: true, force: true });
+  const now = Date.now();
+  const keepPath = path.join(tmp, "clawsub-backup-new.tar.gz");
+  fs.writeFileSync(keepPath, "new");
+  fs.utimesSync(keepPath, new Date(now), new Date(now));
+  const oldPath = path.join(tmp, "clawsub-backup-old.tar.gz");
+  fs.writeFileSync(oldPath, "old");
+  fs.utimesSync(oldPath, new Date(now - 3000), new Date(now - 3000));
+  fs.chmodSync(tmp, 0o555);
+  try {
+    const result = pruneBackups({ backupsDir: tmp, keep: 1 });
+    assert.strictEqual(result.errors.length, 1, "one deletion error for unwritable directory");
+    assert.ok(result.errors[0].path.includes("clawsub-backup-old"), "error path is old entry");
+    assert.strictEqual(result.removed, 0, "nothing successfully removed");
+    assert.strictEqual(result.kept, 2, "both entries still on disk");
+  } finally {
+    fs.chmodSync(tmp, 0o755);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("scheduleBackup non-dry-run with injected runner preserves unrelated entries and replaces managed", () => {
@@ -1640,6 +1651,63 @@ test("scheduleBackup handles no existing crontab gracefully", () => {
   assert.strictEqual(result.dryRun, false);
   assert.ok(written.includes("# clawsub-managed"), "managed marker in written crontab");
   assert.ok(written.includes("--keep 14"), "keep value in cron");
+});
+
+test("scheduleBackup propagates crontab write failure", () => {
+  const fakeSpawn = (cmd, args) => {
+    if (args[0] === "-l") return { status: 0, stdout: "", stderr: "" };
+    if (args[0] === "-") return { status: 1, stderr: "disk full" };
+    return { status: 1, stderr: "unexpected" };
+  };
+  assert.throws(() => scheduleBackup({
+    schedule: "daily", keep: 7, nodePath: "/usr/bin/node", clawsubPath: "/clawsub.mjs",
+    dryRun: false, _spawnSync: fakeSpawn,
+  }), /crontab write failed/);
+});
+
+test("scheduleBackup rejects invalid keep before invoking runner", () => {
+  let called = false;
+  const fakeSpawn = () => { called = true; return { status: 0, stdout: "", stderr: "" }; };
+  assert.throws(() => scheduleBackup({
+    schedule: "daily", keep: 0, nodePath: "/usr/bin/node", clawsubPath: "/clawsub.mjs",
+    dryRun: false, _spawnSync: fakeSpawn,
+  }), /positive/i);
+  assert.strictEqual(called, false, "runner must not be invoked for invalid keep");
+});
+
+test("CLI backup rejects malformed --keep value (1.5)", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-keep-err-"));
+  const result = spawnSync(
+    process.execPath,
+    [path.join(repoRoot, "bin", "clawsub.mjs"), "backup", "--keep", "1.5", "--workspace", tmp],
+    { encoding: "utf8", env: { ...process.env, CLAWSUB_HOME: tmp, HOME: tmp } }
+  );
+  assert.notStrictEqual(result.status, 0, "should exit nonzero for malformed --keep");
+  assert.ok(result.stderr.includes("Invalid --keep"), "stderr mentions invalid --keep");
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("CLI backup rejects malformed --keep value (1abc)", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-keep-err-"));
+  const result = spawnSync(
+    process.execPath,
+    [path.join(repoRoot, "bin", "clawsub.mjs"), "backup", "--keep", "1abc", "--workspace", tmp],
+    { encoding: "utf8", env: { ...process.env, CLAWSUB_HOME: tmp, HOME: tmp } }
+  );
+  assert.notStrictEqual(result.status, 0, "should exit nonzero for malformed --keep");
+  assert.ok(result.stderr.includes("Invalid --keep"), "stderr mentions invalid --keep");
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("buildCronLine encodes percent signs for cron", () => {
+  const line = buildCronLine({
+    schedule: "daily",
+    nodePath: "/usr/bin/node",
+    clawsubPath: "/home/user%name/clawsub.mjs",
+    keep: 7,
+  });
+  assert.ok(line.includes("\\%"), "percent must be encoded as \\% for cron");
+  assert.ok(!/(?<!\\)%/.test(line), "no unescaped percent in cron line");
 });
 
 test("buildCronLine single-quotes paths and embeds CLAWSUB_HOME", () => {

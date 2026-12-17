@@ -641,8 +641,9 @@ function cmdBackup(flags) {
   const schedule = flags.schedule;
   let keep = 7;
   if (flags.keep !== undefined) {
-    const raw = parseInt(String(flags.keep), 10);
-    if (!Number.isInteger(raw) || raw < 1) {
+    const str = String(flags.keep).trim();
+    const raw = parseInt(str, 10);
+    if (!Number.isSafeInteger(raw) || raw < 1 || String(raw) !== str) {
       console.error(`Invalid --keep value: '${flags.keep}'. Must be a positive integer.`);
       process.exit(1);
     }
@@ -700,6 +701,10 @@ function cmdBackup(flags) {
     if (pruned.removed > 0) {
       console.log(`✓ Pruned ${pruned.removed} old backup(s) (kept ${pruned.kept})`);
     }
+    for (const { path: p, error } of pruned.errors) {
+      console.error(`✗ Failed to remove backup: ${p} — ${error}`);
+    }
+    if (pruned.errors.length > 0) process.exitCode = 1;
   }
 }
 
