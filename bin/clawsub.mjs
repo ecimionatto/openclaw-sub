@@ -639,7 +639,15 @@ function cmdBackup(flags) {
   const workspace = flags.workspace || config.workspace;
   const dryRun = Boolean(flags["dry-run"]);
   const schedule = flags.schedule;
-  const keep = flags.keep !== undefined ? parseInt(String(flags.keep), 10) : 7;
+  let keep = 7;
+  if (flags.keep !== undefined) {
+    const raw = parseInt(String(flags.keep), 10);
+    if (!Number.isInteger(raw) || raw < 1) {
+      console.error(`Invalid --keep value: '${flags.keep}'. Must be a positive integer.`);
+      process.exit(1);
+    }
+    keep = raw;
+  }
 
   if (schedule && schedule !== "daily" && schedule !== "weekly") {
     console.error(`Invalid --schedule value: '${schedule}'. Use 'daily' or 'weekly'.`);
@@ -653,6 +661,7 @@ function cmdBackup(flags) {
       keep,
       nodePath: process.execPath,
       clawsubPath: __clawsubPath,
+      stateDir: stateDir,
       dryRun,
     });
     if (dryRun) {

@@ -21,6 +21,7 @@ import {
   getBackupStaleness,
   buildCronLine,
   scheduleBackup,
+  validateKeep,
   BACKUP_STALE_DAYS,
 } from "../src/backup.mjs";
 import { runDoctor } from "../src/openclaw-config.mjs";
@@ -1549,4 +1550,113 @@ test("runDoctor does NOT warn about backup staleness when fresh backup exists", 
     (r) => r.includes("No scheduled backup found") || r.includes("day(s) old")
   );
   assert.ok(!hasBackupWarning, `Should not warn about backups when fresh: ${report.recommendations.join("; ")}`);
+});
+
+test("validateKeep rejects zero, negative, NaN, and non-integer values", () => {
+  assert.throws(() => validateKeep(0), RangeError);
+  assert.throws(() => validateKeep(-1), RangeError);
+  assert.throws(() => validateKeep(NaN), RangeError);
+  assert.throws(() => validateKeep(1.5), RangeError);
+  assert.throws(() => validateKeep("abc"), RangeError);
+  assert.strictEqual(validateKeep(1), 1);
+  assert.strictEqual(validateKeep(7), 7);
+});
+
+test("listManagedBackups skips directories and symlinks", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-listmgd-"));
+  const realFile = path.join(tmp, "clawsub-backup-real.tar.gz");
+  const dirEntry = path.join(tmp, "clawsub-backup-dir.tar.gz");
+  const symEntry = path.join(tmp, "clawsub-backup-sym.tar.gz");
+  fs.writeFileSync(realFile, "data");
+  fs.mkdirSync(dirEntry);
+  fs.symlinkSync(realFile, symEntry);
+  const results = listManagedBackups({ backupsDir: tmp });
+  assert.strictEqual(results.length, 1);
+  assert.strictEqual(results[0].name, "clawsub-backup-real.tar.gz");
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("pruneBackups surfaces removal errors and reports accurate counts", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-prune-err-"));
+  fs.writeFileSync(path.join(tmp, "clawsub-backup-a.tar.gz"), "a");
+  fs.writeFileSync(path.join(tmp, "clawsub-backup-b.tar.gz"), "b");
+  fs.writeFileSync(path.join(tmp, "clawsub-backup-c.tar.gz"), "c");
+  const result = pruneBackups({ backupsDir: tmp, keep: 7 });
+  assert.strictEqual(result.removed, 0);
+  assert.strictEqual(result.kept, 3);
+  assert.ok(Array.isArray(result.errors));
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("scheduleBackup non-dry-run with injected runner preserves unrelated entries and replaces managed", () => {
+  const calls = [];
+  let crontabState = "30 4 * * * /usr/bin/something\n0 2 * * * '/usr/bin/node' '/clawsub.mjs' backup --keep 7 # clawsub-managed\n";
+  const fakeSpawn = (cmd, args, opts) => {
+    calls.push({ cmd, args });
+    if (args[0] === "-l") return { status: 0, stdout: crontabState, stderr: "" };
+    if (args[0] === "-") { crontabState = opts.input; return { status: 0, stderr: "" }; }
+    return { status: 1, stderr: "unexpected" };
+  };
+  const result = scheduleBackup({
+    schedule: "daily",
+    keep: 5,
+    nodePath: "/usr/bin/node",
+    clawsubPath: "/clawsub.mjs",
+    stateDir: "/home/user/.openclaw",
+    dryRun: false,
+    _spawnSync: fakeSpawn,
+  });
+  assert.strictEqual(result.dryRun, false);
+  assert.ok(crontabState.includes("30 4 * * * /usr/bin/something"), "unrelated entry preserved");
+  assert.ok(crontabState.includes("# clawsub-managed"), "managed marker present");
+  const managedLines = crontabState.split("\n").filter((l) => l.includes("# clawsub-managed"));
+  assert.strictEqual(managedLines.length, 1, "only one managed entry");
+  assert.ok(managedLines[0].includes("--keep 5"), "updated keep value");
+  assert.ok(managedLines[0].includes("CLAWSUB_HOME="), "state dir embedded");
+});
+
+test("scheduleBackup aborts on crontab read failure that is not 'no crontab for'", () => {
+  const fakeSpawn = (cmd, args) => {
+    if (args[0] === "-l") return { status: 1, stdout: "", stderr: "permission denied" };
+    return { status: 0, stderr: "" };
+  };
+  assert.throws(() => scheduleBackup({
+    schedule: "daily", keep: 7, nodePath: "/usr/bin/node", clawsubPath: "/clawsub.mjs",
+    dryRun: false, _spawnSync: fakeSpawn,
+  }), /crontab -l failed/);
+});
+
+test("scheduleBackup handles no existing crontab gracefully", () => {
+  let written = "";
+  const fakeSpawn = (cmd, args, opts) => {
+    if (args[0] === "-l") return { status: 1, stdout: "", stderr: "no crontab for user" };
+    if (args[0] === "-") { written = opts.input; return { status: 0, stderr: "" }; }
+    return { status: 1, stderr: "unexpected" };
+  };
+  const result = scheduleBackup({
+    schedule: "weekly", keep: 14, nodePath: "/usr/bin/node", clawsubPath: "/clawsub.mjs",
+    dryRun: false, _spawnSync: fakeSpawn,
+  });
+  assert.strictEqual(result.dryRun, false);
+  assert.ok(written.includes("# clawsub-managed"), "managed marker in written crontab");
+  assert.ok(written.includes("--keep 14"), "keep value in cron");
+});
+
+test("buildCronLine single-quotes paths and embeds CLAWSUB_HOME", () => {
+  const line = buildCronLine({
+    schedule: "daily",
+    nodePath: "/usr/bin/node",
+    clawsubPath: "/home/user/.npm/clawsub.mjs",
+    keep: 3,
+    stateDir: "/home/user/.openclaw",
+  });
+  assert.ok(line.includes("CLAWSUB_HOME="), "contains CLAWSUB_HOME");
+  assert.ok(line.includes("# clawsub-managed"), "contains marker");
+  assert.ok(!line.includes('"'), "no double quotes");
+});
+
+test("buildCronLine rejects paths with line breaks", () => {
+  assert.throws(() => buildCronLine({
+    schedule: "daily", nodePath: "/usr/bin/node\n", clawsubPath: "/clawsub.mjs", keep: 7,
+  }), /line breaks/);
 });
