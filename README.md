@@ -100,6 +100,16 @@ flowchart TD
 
 ## Install
 
+> **Node.js prerequisites**
+>
+> | Path | Minimum Node |
+> | :--- | :--- |
+> | `npx skills add` (vercel-labs/skills skill installer) | **≥ 22.20** |
+> | `clawsub install-skill` and all runtime `clawsub` commands | **≥ 18** |
+>
+> If your machine runs Node 18–22.19, skip `npx skills add` and install the skill via
+> `clawsub install-skill` or the Option A bootstrapper (which installs Node 22 LTS).
+
 ### Option A: One-Line Ubuntu 22.04 / 24.04 Bootstrapper
 
 Installs Ubuntu system dependencies, Node.js 22+ LTS, OpenClaw, the subscription CLIs
@@ -169,6 +179,24 @@ openclaw plugins install openclaw-sub
 ```
 
 This registers `openclaw-sub` in `plugins.entries["openclaw-sub"]` inside `~/.openclaw/openclaw.json`. `clawsub doctor` detects this install automatically — no manual `plugins.load.paths` entry needed. If `plugins.deny` or a non-empty `plugins.allow` list blocks the plugin, `clawsub doctor` will report the issue with a remediation recommendation.
+
+### Option D: Native Claude Code Plugin Install
+
+If you use Claude Code and want the `clawsub` skill available via the plugin marketplace:
+
+```bash
+# From the Claude Code CLI
+/plugin marketplace add ecimionatto/openclaw-sub
+/plugin install openclaw-sub@openclaw-sub
+```
+
+Or manually via npx:
+
+```bash
+npx github:ecimionatto/openclaw-sub init --install-skill
+```
+
+The `.claude-plugin/plugin.json` manifest (included in the npm package) registers the bundled `skills/clawsub/SKILL.md` skill so Claude Code can discover it automatically via `/plugin marketplace add ecimionatto/openclaw-sub`.
 
 ---
 
@@ -301,7 +329,7 @@ Providers:
 - [Technical Architecture & Failover Internals](docs/ARCHITECTURE.md)
 - [30-Day Cost Model & Benchmarks](docs/BENCHMARKS.md)
 - [Terms of Use Guidance](docs/TERMS-OF-USE.md)
-- [Community & Launch Guide](docs/SOCIALIZATION.md)
+- [Community & Launch Guide](docs/SOCIALIZATION.md) — includes [awesome-claude-code submission handoff](docs/SOCIALIZATION.md#awesome-claude-code)
 - [Agent Skill Definition](skills/clawsub/SKILL.md)
 - [Changelog](CHANGELOG.md)
 

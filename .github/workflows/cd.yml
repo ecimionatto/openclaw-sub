@@ -69,9 +69,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "^22.14.0"
-          registry-url: "https://registry.npmjs.org"
 
-      - run: npm install -g npm@^11.5.1
+      - run: npm install -g npm@latest
 
       - name: Release guard
         id: guard
@@ -183,43 +182,16 @@ jobs:
     environment: production
     if: needs.release.outputs.skip != 'true'
     permissions:
+      contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "^22.14.0"
-          registry-url: "https://registry.npmjs.org"
-      - run: npm install -g npm@^11.5.1
+      - run: npm install -g npm@latest
 
       - name: Promote next -> latest
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::notice::NPM_TOKEN secret not set — skipping dist-tag promotion"
-          else
-            VERSION="${{ needs.release.outputs.version }}"
-            NPM_VIEW_OUT=$(npm view openclaw-sub dist-tags.latest 2>&1); NPM_VIEW_EXIT=$?
-            if [ $NPM_VIEW_EXIT -eq 0 ]; then
-              CURRENT_LATEST="$NPM_VIEW_OUT"
-            elif echo "$NPM_VIEW_OUT" | grep -qE 'E404|not in the npm registry'; then
-              CURRENT_LATEST="0.0.0"
-            else
-              echo "::error::npm registry lookup failed: $NPM_VIEW_OUT"
-              exit 1
-            fi
-            # Skip if latest is already >= VERSION to prevent rolling back a newer release.
-            SHOULD_PROMOTE=$(node -e "
-              const v = s => s.replace(/^v/,'').split('.').map(Number);
-              const a = v('$CURRENT_LATEST');
-              const b = v('$VERSION');
-              const cmp = a[0]!==b[0] ? a[0]-b[0] : a[1]!==b[1] ? a[1]-b[1] : a[2]-b[2];
-              process.stdout.write(cmp < 0 ? 'yes' : 'no');
-            ")
-            if [ "$SHOULD_PROMOTE" = "yes" ]; then
-              npm dist-tag add "openclaw-sub@$VERSION" latest
-              echo "Promoted openclaw-sub@$VERSION to latest"
-            else
-              echo "::notice::Skipping promotion: latest ($CURRENT_LATEST) is already >= $VERSION"
-            fi
-          fi
+        run: bash scripts/npm-promote.sh "${{ needs.release.outputs.version }}"

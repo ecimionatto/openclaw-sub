@@ -32,6 +32,13 @@ import {
   routePrompt,
   runDoctor,
   saveState,
+  normalizeQuotaTelemetry,
+  assessQuotaHealth,
+  DEFAULT_QUOTA_CONFIG,
+  QUOTA_STALE_MS,
+  recordQuotaHealthTransition,
+  getUnreadQuotaNotices,
+  markQuotaNoticesRead,
 } from "../src/index.mjs";
 import {
   buildSessionHandoffHeader,
@@ -44,7 +51,7 @@ import {
   compactBatonSession,
 } from "../src/baton.mjs";
 import { inspectOpenClawJson } from "../src/openclaw-config.mjs";
-import { inspectProvider } from "../src/providers.mjs";
+import { inspectProvider, formatAuthRemediation, isHeadless } from "../src/providers.mjs";
 import { generateSystemdService, installSystemdService, resolvePATHDirs, resolveConfigRoot } from "../src/ubuntu-systemd.mjs";
 import pluginEntry, { buildAgyCliBackend, parseAgyJsonlEvent, parseGeminiJsonlEvent, parseJSONL, resolveAgyCommand } from "../src/plugin.mjs";
 
@@ -55,6 +62,80 @@ test("isQuotaError detects Claude 5-hour/weekly limits, Codex 429s, and Gemini R
   assert.equal(isQuotaError("Error: HTTP 429 Too Many Requests"), true);
   assert.equal(isQuotaError("GoogleGenerativeAIError: ResourceExhausted: Quota exceeded"), true);
   assert.equal(isQuotaError("Normal assistant response with 200 OK"), false);
+});
+
+test("isQuotaError detects gRPC RESOURCE_EXHAUSTED, MODEL_CAPACITY_EXHAUSTED, bare limit, and Rate limit reached", () => {
+  assert.equal(isQuotaError("RESOURCE_EXHAUSTED: quota exceeded for project"), true);
+  assert.equal(isQuotaError('{"error":{"status":"RESOURCE_EXHAUSTED","message":"quota exceeded"}}'), true);
+  assert.equal(isQuotaError("Error: MODEL_CAPACITY_EXHAUSTED"), true);
+  assert.equal(isQuotaError("You’ve hit your limit"), true);
+  assert.equal(isQuotaError("You've hit your limit"), true);
+  assert.equal(isQuotaError("Rate limit reached for this model"), true);
+  assert.equal(isQuotaError("Normal assistant response with 200 OK"), false);
+  assert.equal(isQuotaError("The transfer rate limits this feature"), false);
+});
+
+test("isAuthError detects refresh_token_reused, OAuth token has expired, invalid_grant, and UNAUTHENTICATED", () => {
+  assert.equal(isAuthError("Error: refresh_token_reused - token already consumed"), true);
+  assert.equal(isAuthError("OAuth token has expired, please re-authenticate"), true);
+  assert.equal(isAuthError('{"error":"invalid_grant","error_description":"Token has been expired"}'), true);
+  assert.equal(isAuthError("UNAUTHENTICATED: Request had invalid authentication credentials"), true);
+  assert.equal(isAuthError("Normal assistant response with 200 OK"), false);
+  assert.equal(isAuthError("The unauthenticated endpoint returned data"), false);
+});
+
+test("formatAuthRemediation returns nativeHint and openclawCommand for known providers", () => {
+  const claude = formatAuthRemediation("claude");
+  assert.equal(claude.nativeHint, "claude login");
+  assert.equal(claude.openclawCommand, "openclaw models auth login --provider anthropic --force");
+
+  const codex = formatAuthRemediation("codex");
+  assert.equal(codex.nativeHint, "codex login");
+  assert.equal(codex.openclawCommand, "openclaw models auth login --provider codex --force");
+
+  const agy = formatAuthRemediation("agy");
+  assert.ok(agy.nativeHint.includes("agy"));
+  assert.equal(agy.openclawCommand, "openclaw models auth login --provider agy-cli --force");
+
+  const unknown = formatAuthRemediation("unknown-provider");
+  assert.equal(unknown.nativeHint, "unknown-provider login");
+  assert.equal(unknown.openclawCommand, "openclaw models auth login --provider unknown-provider --force");
+});
+
+test("routePrompt classifies refresh_token_reused output as auth_expired with 6h cooldown", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs67-"));
+  const origHome = process.env.HOME;
+  process.env.HOME = tmpDir;
+  try {
+    const mockRunner = () => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: "Error: refresh_token_reused - OAuth token already consumed",
+      latencyMs: 50,
+      timedOut: false,
+      error: null,
+    });
+    const before = Date.now();
+    const result = await routePrompt("test prompt", {
+      config: { promptTimeoutMs: 5000, workspace: tmpDir, chain: ["claude"], enableSessionBaton: false },
+      state: { providers: {} },
+      batonStore: {},
+      runner: mockRunner,
+    });
+    const attempt = result.attempts.find(a => a.provider === "claude");
+    assert.ok(attempt, "expected an attempt entry for claude");
+    assert.equal(attempt.status, "auth_expired");
+    const cooldownUntilMs = new Date(attempt.cooldownUntil).getTime();
+    assert.ok(cooldownUntilMs > before + 5.9 * 3600_000, "cooldownUntil should be at least 5.9h from now");
+    assert.ok(cooldownUntilMs < before + 6.1 * 3600_000, "cooldownUntil should be within 6.1h from now");
+    assert.ok(attempt.remediationHints?.nativeHint, "expected nativeHint in remediationHints");
+    assert.ok(attempt.remediationHints?.openclawCommand.includes("--provider anthropic"), "expected mapped OpenClaw provider ID in openclawCommand");
+    assert.ok(attempt.remediation.includes(attempt.remediationHints.nativeHint), "remediation should include nativeHint");
+    assert.ok(attempt.remediation.includes(attempt.remediationHints.openclawCommand), "remediation should include openclawCommand");
+  } finally {
+    process.env.HOME = origHome;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("parseResetTime parses same-day, next-day, multi-day date, and relative durations", () => {
@@ -348,7 +429,7 @@ test("routePrompt sets auth_expired status with 6h cooldown and remediation on a
   assert.equal(result.ok, false);
   assert.equal(result.attempts[0].status, "auth_expired");
   assert.ok(result.attempts[0].remediation.includes("openclaw models auth login"));
-  assert.ok(result.attempts[0].remediation.includes("--provider claude"));
+  assert.ok(result.attempts[0].remediation.includes("--provider anthropic"));
   assert.ok(result.attempts[0].remediation.includes("--force"));
   const cooldownUntil = new Date(state.providers.claude.cooldownUntil);
   assert.ok(cooldownUntil.getTime() - now.getTime() >= 6 * 3600_000 - 1000);
@@ -647,6 +728,79 @@ test("versioning, skill installer, and Ubuntu OpenClaw installer work end-to-end
     fs.readFileSync(pkgSkillPath, "utf8"),
     "Root SKILL.md must be byte-identical to skills/clawsub/SKILL.md"
   );
+
+  // 2d. SKILL.md must document the Node prerequisites distinction:
+  //     installer floor (npx skills → Node >=22.20) vs runtime floor (clawsub → Node >=18)
+  const rootSkillContent = fs.readFileSync(rootSkillPath, "utf8");
+  const skillLines = rootSkillContent.split("\n");
+
+  // Extract YAML frontmatter — must start at line 0 (delimiters anywhere else are not frontmatter)
+  const fmStart = skillLines.indexOf("---");
+  const fmEnd = skillLines.indexOf("---", fmStart + 1);
+  assert.equal(fmStart, 0, "SKILL.md frontmatter must start at the first line of the file");
+  assert.ok(fmEnd > fmStart, "SKILL.md must have a closing frontmatter delimiter");
+  const frontmatterLines = skillLines.slice(fmStart + 1, fmEnd);
+
+  // compatibility must be exactly one plain-string field (not a YAML mapping or flow sequence)
+  const compatLineMatches = frontmatterLines.filter(l => l.startsWith("compatibility:"));
+  assert.equal(compatLineMatches.length, 1, "SKILL.md frontmatter must have exactly one compatibility field");
+  const compatLine = compatLineMatches[0];
+  assert.ok(!/^\s*[\[{]/.test(compatLine.replace(/^compatibility:\s*/, "")),
+    "compatibility field must be a plain string, not a YAML flow sequence or mapping");
+  // Split on ";" so each command-to-version pairing is verified independently (swapping versions must fail)
+  const compatParts = compatLine.split(";");
+  const npxCompatPart = compatParts.find(p => p.includes("npx skills add"));
+  assert.ok(npxCompatPart && />=22\.20(?![\d.])/.test(npxCompatPart),
+    "frontmatter compatibility must pair `npx skills add` with >=22.20 in its own segment");
+  assert.ok(npxCompatPart && !/>=18(?![\d.])/.test(npxCompatPart),
+    "frontmatter compatibility must not assign >=18 to `npx skills add` (swapped-version guard)");
+  const clawsubCompatPart = compatParts.find(p => p.includes("clawsub install-skill"));
+  assert.ok(clawsubCompatPart && />=18(?![\d.])/.test(clawsubCompatPart),
+    "frontmatter compatibility must pair `clawsub install-skill` with >=18 in its own segment");
+  assert.ok(clawsubCompatPart && !/>=22/.test(clawsubCompatPart),
+    "frontmatter compatibility must not assign >=22 to `clawsub install-skill` (swapped-version guard)");
+  assert.ok(clawsubCompatPart && clawsubCompatPart.includes("fallback"),
+    "frontmatter compatibility must identify clawsub install-skill as the bundled fallback");
+
+  // Extract Section 5 (from "## 5." header to the next "## " header)
+  const sec5Start = skillLines.findIndex(l => l.startsWith("## 5."));
+  assert.ok(sec5Start !== -1, "SKILL.md must contain a Section 5 (Installing This Skill)");
+  const sec5End = skillLines.findIndex((l, i) => i > sec5Start && l.startsWith("## "));
+  const sec5Lines = skillLines.slice(sec5Start, sec5End === -1 ? undefined : sec5End);
+
+  // Section 5 must contain an actual Markdown table: header, separator, and data rows contiguous
+  const tableHeaderIdx = sec5Lines.findIndex(l => l.includes("|") && l.includes("Minimum Node"));
+  assert.ok(tableHeaderIdx !== -1, "Section 5 prerequisites table must have a header row with a 'Minimum Node' column");
+  const tableSepLine = sec5Lines[tableHeaderIdx + 1];
+  assert.ok(tableSepLine && /\|[\s:]*-{2,}[\s:]*\|/.test(tableSepLine.replace(/^>\s*/, "")),
+    "Section 5 prerequisites table separator row must immediately follow the header row");
+
+  // npx skills add row must be contiguous (header+1=sep, header+2=npx row); version cell exactly 22.20 (not 122.20 or 22.200)
+  // Rows may be inside a blockquote ("> | col | col |"), so strip the leading "> " before splitting cells
+  const npxSkillsRow = sec5Lines[tableHeaderIdx + 2];
+  assert.ok(npxSkillsRow && npxSkillsRow.includes("|") && npxSkillsRow.includes("npx skills add"),
+    "Section 5 must have a Markdown table row (|...|) for `npx skills add` immediately after the separator");
+  const npxCells = npxSkillsRow.replace(/^>\s*/, "").split("|");
+  assert.ok(npxCells[2] && /(?<!\d)22\.20(?![\d.])/.test(npxCells[2]),
+    "Section 5: 22.20 must appear as the exact minimum version in the `npx skills add` row version cell");
+
+  // clawsub install-skill row must be contiguous; version cell exactly 18 (not 18.5 or 180)
+  const clawsubInstallRow = sec5Lines[tableHeaderIdx + 3];
+  assert.ok(clawsubInstallRow && clawsubInstallRow.includes("|") && clawsubInstallRow.includes("clawsub install-skill"),
+    "Section 5 must have a Markdown table row (|...|) for `clawsub install-skill` immediately after the npx row");
+  const clawsubCells = clawsubInstallRow.replace(/^>\s*/, "").split("|");
+  assert.ok(clawsubCells[2] && /(?<!\d)18(?![\d.])/.test(clawsubCells[2]),
+    "Section 5: 18 must appear as the exact minimum version (not 18.5 or 180) in the `clawsub install-skill` row version cell");
+
+  // Section 5 must direct users below Node 22.20 to SKIP `npx skills add` and USE `clawsub install-skill`
+  // (guards against reversed guidance such as "Use `npx skills add` instead of `clawsub install-skill`")
+  const fallbackLine = sec5Lines.find(l =>
+    /skip\s+`npx\s+skills\s+add`/i.test(l) &&
+    /(?<!not )use\s+`clawsub\s+install-skill`/i.test(l) &&
+    /18[–\-]22\.19/.test(l)
+  );
+  assert.ok(fallbackLine,
+    "Section 5 must affirmatively direct users on Node 18–22.19 to skip `npx skills add` and use `clawsub install-skill`");
 
   // 3. Ubuntu installer dry-run and mocked execution with version pinning
   const dry = installOpenClawUbuntu({
@@ -2465,7 +2619,7 @@ test("routePrompt preserves auth_expired status and remediation on second-turn c
     "skipped attempt must include remediation"
   );
   assert.ok(
-    turn2.output.includes("openclaw models auth login --provider claude --force"),
+    turn2.output.includes("openclaw models auth login --provider anthropic --force"),
     "human-readable output must reference remediation"
   );
 });
@@ -2489,8 +2643,72 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
       slice.includes(`[openclaw-sub](${repoUrl})`),
       `${list} entry must include the full markdown link [openclaw-sub](${repoUrl})`
     );
-    assert.ok(slice.includes("Suggested PR title"), `${list} subsection must have a Suggested PR title`);
-    assert.ok(slice.includes("Suggested PR body"), `${list} subsection must have a Suggested PR body`);
+    if (list === "awesome-claude-code") {
+      assert.ok(
+        !slice.includes("Suggested PR title"),
+        "awesome-claude-code must NOT use a PR-based recipe (upstream requires human web-form)"
+      );
+      assert.ok(
+        !slice.includes("Suggested PR body"),
+        "awesome-claude-code must NOT include a PR body template"
+      );
+      const sliceLines = slice.split('\n');
+      assert.ok(
+        sliceLines.some(line =>
+          /^>/.test(line) &&
+          /\[.*?\]\(https:\/\/github\.com\/hesreallyhim\/awesome-claude-code\/blob\/main\/CONTRIBUTING\.md\)[^(]*\(source,\s*\d{4}-\d{2}-\d{2}\)/.test(line)
+        ),
+        "awesome-claude-code source note must contain the official CONTRIBUTING.md Markdown link immediately followed by its dated citation within the blockquote"
+      );
+      const sourceNoteText = sliceLines.filter(l => /^>/.test(l)).map(l => l.replace(/^>\s*/, '')).join(' ');
+      assert.ok(
+        /\brequires?\s+human\s+web.?form\s+recommendations?\b/i.test(sourceNoteText),
+        "awesome-claude-code source note must expressly require human web-form recommendations"
+      );
+      assert.ok(
+        sliceLines.some(l => /- \[ \]/.test(l) && /\byou\s+are\s+submit\w*\b.*\bofficial web.?form\b/i.test(l)),
+        "awesome-claude-code must have a checklist item affirmatively requiring human submission via the official web form"
+      );
+      assert.ok(
+        sliceLines.some(l =>
+          /^- \[ \]/.test(l) &&
+          (/\bnot\s+a\s+PR\b/i.test(l) || /\bno\s+PR\b/i.test(l) || /\b(?:prohibit|forbid)\w*.*\bPR\b/i.test(l))
+        ),
+        "awesome-claude-code must explicitly prohibit pull request submissions"
+      );
+      assert.ok(
+        sliceLines.some(l =>
+          /^- \[ \]/.test(l) &&
+          /\bnot\b.*\bautomat\w+\s+(?:script|tool\w*|submission|bot)\b/i.test(l)
+        ),
+        "awesome-claude-code must explicitly prohibit automated submissions (e.g. 'not … automated script')"
+      );
+      assert.ok(
+        sliceLines.some(l => /- \[ \]/.test(l) && /concrete example/i.test(l) && /firsthand/i.test(l)),
+        "awesome-claude-code eligibility checklist must require a concrete firsthand example"
+      );
+      const repoEligLine = sliceLines.find(l => /- \[ \]/.test(l) && /repository eligibility/i.test(l));
+      assert.ok(repoEligLine, "awesome-claude-code must have a repository eligibility checklist item");
+      assert.ok(/\bverify\b.*\blicense\b/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require an explicit instruction to verify the license");
+      assert.ok(/default.?branch/i.test(repoEligLine), "awesome-claude-code eligibility checklist must specify the default branch for first-commit age");
+      assert.ok(/at least 14 days/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require first-commit age of AT LEAST 14 days");
+      assert.ok(/subsequent development/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require subsequent development activity");
+      assert.ok(/at least 100\b.*star/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require AT LEAST 100 stars as the alternative");
+      assert.ok(/release.?tag/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require release-tag evidence");
+      assert.ok(/recent.?commit/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require recent-commit evidence");
+      assert.ok(/\bfirst\s+commit\b/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require first commit on the default branch");
+      assert.ok(/(either.*\bor\b)/i.test(repoEligLine), "awesome-claude-code eligibility checklist must use 'either … or' for the alternative eligibility criteria");
+      assert.ok(/\binclude\b/i.test(repoEligLine), "awesome-claude-code eligibility checklist must instruct to include release-tag and recent-commit as supporting evidence");
+      const readmePath = fileURLToPath(new URL("../README.md", import.meta.url));
+      const readme = fs.readFileSync(readmePath, "utf8");
+      assert.ok(
+        readme.match(/SOCIALIZATION\.md#awesome-claude-code/),
+        "README.md must link to the awesome-claude-code section of docs/SOCIALIZATION.md"
+      );
+    } else {
+      assert.ok(slice.includes("Suggested PR title"), `${list} subsection must have a Suggested PR title`);
+      assert.ok(slice.includes("Suggested PR body"), `${list} subsection must have a Suggested PR body`);
+    }
   }
 
   assert.ok(content.includes("## 6."), "SOCIALIZATION.md must contain Section 6 heading");
@@ -3511,6 +3729,850 @@ test("gate-v1.sh exits 1 when a blocked scenario unexpectedly passes", () => {
   });
   fs.rmSync(tmpDir, { recursive: true, force: true });
   assert.strictEqual(result.status, 1, `gate should exit 1 on unexpected pass; stderr: ${result.stderr}`);
+});
+
+// ── CS-53: Quota health assessment ──────────────────────────────────────────
+
+test("normalizeQuotaTelemetry: marks unknown when no allowance data provided", () => {
+  const result = normalizeQuotaTelemetry({ providerId: "claude", source: "anthropic" });
+  assert.equal(result.unknown, true);
+  assert.equal(result.pct, null);
+  assert.equal(result.allowanceUsed, null);
+  assert.equal(result.stale, true);
+});
+
+test("normalizeQuotaTelemetry: computes pct and not unknown when measured data present", () => {
+  const now = new Date("2026-12-01T10:00:00Z");
+  const checkedAt = new Date(now.getTime() - 60_000).toISOString();
+  const result = normalizeQuotaTelemetry(
+    { providerId: "claude", source: "anthropic", allowanceUsed: 800, allowanceTotal: 1000, checkedAt },
+    now
+  );
+  assert.equal(result.unknown, false);
+  assert.equal(result.pct, 80);
+  assert.equal(result.stale, false);
+});
+
+test("normalizeQuotaTelemetry: marks stale when checkedAt exceeds QUOTA_STALE_MS", () => {
+  const now = new Date("2026-12-01T10:00:00Z");
+  const checkedAt = new Date(now.getTime() - QUOTA_STALE_MS - 1000).toISOString();
+  const result = normalizeQuotaTelemetry(
+    { providerId: "claude", source: "anthropic", allowanceUsed: 500, allowanceTotal: 1000, checkedAt },
+    now
+  );
+  assert.equal(result.stale, true);
+  assert.equal(result.unknown, false);
+});
+
+test("normalizeQuotaTelemetry: not stale when checkedAt within QUOTA_STALE_MS", () => {
+  const now = new Date("2026-12-01T10:00:00Z");
+  const checkedAt = new Date(now.getTime() - QUOTA_STALE_MS + 5000).toISOString();
+  const result = normalizeQuotaTelemetry(
+    { providerId: "claude", source: "anthropic", allowanceUsed: 500, allowanceTotal: 1000, checkedAt },
+    now
+  );
+  assert.equal(result.stale, false);
+});
+
+test("assessQuotaHealth: ok when pct below warning threshold", () => {
+  const t = normalizeQuotaTelemetry({
+    providerId: "claude", accountId: "acct-claude", source: "src-a", allowanceUsed: 500, allowanceTotal: 1000,
+    checkedAt: new Date().toISOString(),
+  });
+  const t2 = normalizeQuotaTelemetry({
+    providerId: "codex", accountId: "acct-codex", source: "src-b", allowanceUsed: 500, allowanceTotal: 1000,
+    checkedAt: new Date().toISOString(),
+  });
+  const result = assessQuotaHealth([t, t2], {}, { claude: true, codex: true });
+  assert.equal(result.level, "ok");
+  assert.equal(result.shouldDeferBackground, false);
+});
+
+test("assessQuotaHealth: warning at warningPct threshold (default 80%)", () => {
+  const now = new Date();
+  const t = normalizeQuotaTelemetry({
+    providerId: "claude", source: "src-a", allowanceUsed: 800, allowanceTotal: 1000,
+    checkedAt: now.toISOString(),
+  });
+  const t2 = normalizeQuotaTelemetry({
+    providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000,
+    checkedAt: now.toISOString(),
+  });
+  const result = assessQuotaHealth([t, t2]);
+  assert.equal(result.level, "warning");
+  assert.equal(result.shouldDeferBackground, true);
+  assert.ok(result.reason.includes("80"));
+});
+
+test("assessQuotaHealth: critical at criticalPct threshold (default 90%)", () => {
+  const now = new Date();
+  const t = normalizeQuotaTelemetry({
+    providerId: "claude", source: "src-a", allowanceUsed: 900, allowanceTotal: 1000,
+    checkedAt: now.toISOString(),
+  });
+  const t2 = normalizeQuotaTelemetry({
+    providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000,
+    checkedAt: now.toISOString(),
+  });
+  const result = assessQuotaHealth([t, t2]);
+  assert.equal(result.level, "critical");
+  assert.equal(result.shouldDeferBackground, true);
+});
+
+test("assessQuotaHealth: shared-account models treated as one pool (same source)", () => {
+  const now = new Date();
+  // claude-sonnet and claude-opus share "anthropic-pro" subscription at 85% combined usage
+  const t1 = normalizeQuotaTelemetry({
+    providerId: "claude:sonnet", source: "anthropic-pro", allowanceUsed: 850, allowanceTotal: 1000,
+    checkedAt: now.toISOString(),
+  });
+  const t2 = normalizeQuotaTelemetry({
+    providerId: "claude:opus", source: "anthropic-pro", allowanceUsed: 820, allowanceTotal: 1000,
+    checkedAt: now.toISOString(),
+  });
+  const t3 = normalizeQuotaTelemetry({
+    providerId: "codex", source: "openai-sub", allowanceUsed: 300, allowanceTotal: 1000,
+    checkedAt: now.toISOString(),
+  });
+  // Pool for "anthropic-pro" uses max(85%, 82%) = 85% → warning
+  const result = assessQuotaHealth([t1, t2, t3]);
+  assert.equal(result.level, "warning");
+  assert.ok(result.reason.includes("anthropic-pro"));
+});
+
+test("assessQuotaHealth: ignores unknown entries for percentage thresholds", () => {
+  const now = new Date();
+  // claude has no telemetry (unknown), codex is healthy — single known-healthy pool → degraded warning
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a" });
+  const t2 = normalizeQuotaTelemetry({
+    providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000,
+    checkedAt: now.toISOString(),
+  });
+  const result = assessQuotaHealth([t1, t2]);
+  // unknown pool + 1 healthy pool = degraded redundancy → warning
+  assert.equal(result.level, "warning");
+  assert.ok(result.reason.toLowerCase().includes("redundancy"));
+});
+
+test("assessQuotaHealth: ignores stale entries for percentage thresholds", () => {
+  const now = new Date("2026-12-01T10:00:00Z");
+  const staleCheckedAt = new Date(now.getTime() - QUOTA_STALE_MS - 5000).toISOString();
+  const freshCheckedAt = now.toISOString();
+  // stale claude at 85% — should NOT trigger warning on its own
+  const t1 = normalizeQuotaTelemetry({
+    providerId: "claude", source: "src-a", allowanceUsed: 850, allowanceTotal: 1000,
+    checkedAt: staleCheckedAt,
+  }, now);
+  const t2 = normalizeQuotaTelemetry({
+    providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000,
+    checkedAt: freshCheckedAt,
+  }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  // stale t1 is excluded from percentage check; only 1 non-stale but known-healthy pool → degraded
+  assert.equal(result.level, "warning");
+  assert.ok(result.reason.toLowerCase().includes("redundancy"));
+});
+
+test("assessQuotaHealth: degraded redundancy warning when only one independent route remains", () => {
+  const now = new Date();
+  // All providers share same source — only one independent pool
+  const t1 = normalizeQuotaTelemetry({
+    providerId: "claude", source: "shared-src", allowanceUsed: 300, allowanceTotal: 1000,
+    checkedAt: now.toISOString(),
+  });
+  const t2 = normalizeQuotaTelemetry({
+    providerId: "codex", source: "shared-src", allowanceUsed: 300, allowanceTotal: 1000,
+    checkedAt: now.toISOString(),
+  });
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "warning");
+  assert.ok(result.reason.toLowerCase().includes("redundancy"));
+});
+
+test("assessQuotaHealth: configurable thresholds override defaults", () => {
+  const now = new Date();
+  const t = normalizeQuotaTelemetry({
+    providerId: "claude", source: "src-a", allowanceUsed: 750, allowanceTotal: 1000,
+    checkedAt: now.toISOString(),
+  });
+  const t2 = normalizeQuotaTelemetry({
+    providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000,
+    checkedAt: now.toISOString(),
+  });
+  // With tighter thresholds: warn at 70%, critical at 80%
+  const result = assessQuotaHealth([t, t2], { warningPct: 70, criticalPct: 80 });
+  assert.equal(result.level, "warning");
+  assert.ok(result.reason.includes("70"));
+});
+
+test("assessQuotaHealth: all-down scenario — all unknown pools returns warning (degraded)", () => {
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a" });
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b" });
+  const result = assessQuotaHealth([t1, t2]);
+  // No measurable healthy pools → degraded redundancy
+  assert.equal(result.level, "warning");
+});
+
+test("assessQuotaHealth: empty list returns ok (no providers configured)", () => {
+  const result = assessQuotaHealth([]);
+  assert.equal(result.level, "ok");
+  assert.equal(result.shouldDeferBackground, false);
+});
+
+test("assessQuotaHealth: DEFAULT_QUOTA_CONFIG has warningPct=80 and criticalPct=90", () => {
+  assert.equal(DEFAULT_QUOTA_CONFIG.warningPct, 80);
+  assert.equal(DEFAULT_QUOTA_CONFIG.criticalPct, 90);
+});
+
+// ── CS-53: Quota health state transitions ───────────────────────────────────
+
+test("recordQuotaHealthTransition: emits notice on first transition from null", () => {
+  const state = { providers: {} };
+  const { state: s2, emitted } = recordQuotaHealthTransition(state, "warning", "pool at 85%");
+  assert.equal(emitted, true);
+  assert.equal(s2.quotaHealth.level, "warning");
+  assert.equal(s2.quotaHealth.notices.length, 1);
+  assert.equal(s2.quotaHealth.notices[0].read, false);
+});
+
+test("recordQuotaHealthTransition: deduplicates same-level repeat (no new notice)", () => {
+  const state = { providers: {} };
+  const { state: s2 } = recordQuotaHealthTransition(state, "warning", "pool at 85%");
+  const { state: s3, emitted } = recordQuotaHealthTransition(s2, "warning", "pool at 86%");
+  assert.equal(emitted, false);
+  assert.equal(s3.quotaHealth.notices.length, 1);
+});
+
+test("recordQuotaHealthTransition: recovery to ok after warning emits new notice", () => {
+  const state = { providers: {} };
+  const { state: s2 } = recordQuotaHealthTransition(state, "warning", "pool at 85%");
+  const { state: s3, emitted } = recordQuotaHealthTransition(s2, "ok", "all quota pools healthy");
+  assert.equal(emitted, true);
+  assert.equal(s3.quotaHealth.level, "ok");
+  assert.equal(s3.quotaHealth.notices.length, 2);
+});
+
+test("recordQuotaHealthTransition: notices persist across restarts (pure function, no side effects)", () => {
+  const state = { providers: {}, quotaHealth: { level: "warning", lastTransitionAt: "2026-12-01T09:00:00.000Z", notices: [{ level: "warning", reason: "old", transitionedAt: "2026-12-01T09:00:00.000Z", read: false }] } };
+  const { state: s2, emitted } = recordQuotaHealthTransition(state, "warning", "same level");
+  assert.equal(emitted, false);
+  assert.equal(s2.quotaHealth.notices.length, 1);
+  const { state: s3, emitted: e3 } = recordQuotaHealthTransition(state, "critical", "escalation");
+  assert.equal(e3, true);
+  assert.equal(s3.quotaHealth.notices.length, 2);
+});
+
+test("getUnreadQuotaNotices: returns only unread notices", () => {
+  const state = {
+    quotaHealth: {
+      level: "warning",
+      lastTransitionAt: "2026-12-01T09:00:00.000Z",
+      notices: [
+        { level: "warning", reason: "r1", transitionedAt: "2026-12-01T09:00:00.000Z", read: true },
+        { level: "critical", reason: "r2", transitionedAt: "2026-12-01T10:00:00.000Z", read: false },
+      ],
+    },
+  };
+  const unread = getUnreadQuotaNotices(state);
+  assert.equal(unread.length, 1);
+  assert.equal(unread[0].level, "critical");
+});
+
+test("getUnreadQuotaNotices: afterIso filter excludes older notices", () => {
+  const state = {
+    quotaHealth: {
+      level: "warning",
+      notices: [
+        { level: "warning", reason: "r1", transitionedAt: "2026-12-01T09:00:00.000Z", read: false },
+        { level: "critical", reason: "r2", transitionedAt: "2026-12-01T11:00:00.000Z", read: false },
+      ],
+    },
+  };
+  const unread = getUnreadQuotaNotices(state, "2026-12-01T10:00:00.000Z");
+  assert.equal(unread.length, 1);
+  assert.equal(unread[0].level, "critical");
+});
+
+test("markQuotaNoticesRead: marks all notices as read", () => {
+  const state = {
+    quotaHealth: {
+      level: "warning",
+      notices: [
+        { level: "warning", reason: "r1", transitionedAt: "2026-12-01T09:00:00.000Z", read: false },
+        { level: "critical", reason: "r2", transitionedAt: "2026-12-01T10:00:00.000Z", read: false },
+      ],
+    },
+  };
+  const s2 = markQuotaNoticesRead(state);
+  assert.ok(s2.quotaHealth.notices.every((n) => n.read === true));
+  assert.equal(getUnreadQuotaNotices(s2).length, 0);
+});
+
+test("markQuotaNoticesRead: returns state unchanged when no notices", () => {
+  const state = { providers: {} };
+  const s2 = markQuotaNoticesRead(state);
+  assert.equal(s2, state);
+});
+
+// ── CS-53: normalizeQuotaTelemetry validation ────────────────────────────────
+
+test("normalizeQuotaTelemetry: rejects non-finite allowanceUsed", () => {
+  const now = new Date();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: Infinity, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  assert.equal(t.unknown, true);
+  assert.equal(t.ratio, null);
+});
+
+test("normalizeQuotaTelemetry: rejects negative allowanceUsed", () => {
+  const now = new Date();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: -1, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  assert.equal(t.unknown, true);
+});
+
+test("normalizeQuotaTelemetry: rejects non-finite allowanceTotal", () => {
+  const now = new Date();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: 500, allowanceTotal: NaN, checkedAt: now.toISOString() });
+  assert.equal(t.unknown, true);
+});
+
+test("normalizeQuotaTelemetry: missing checkedAt marks stale", () => {
+  const t = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 300, allowanceTotal: 1000 });
+  assert.equal(t.unknown, false);
+  assert.equal(t.stale, true);
+});
+
+test("normalizeQuotaTelemetry: future checkedAt marks stale", () => {
+  const now = new Date("2026-12-01T10:00:00Z");
+  const future = new Date(now.getTime() + 60_000).toISOString();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: future }, now);
+  assert.equal(t.stale, true);
+});
+
+test("normalizeQuotaTelemetry: invalid checkedAt string marks stale", () => {
+  const t = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: "not-a-date" });
+  assert.equal(t.stale, true);
+});
+
+test("normalizeQuotaTelemetry: missing checkedAt on unknown entry also marks stale", () => {
+  const t = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a" });
+  assert.equal(t.unknown, true);
+  assert.equal(t.stale, true);
+});
+
+test("normalizeQuotaTelemetry: fresh checkedAt on unknown entry is not stale (verified reachable)", () => {
+  const now = new Date();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  assert.equal(t.unknown, true);
+  assert.equal(t.stale, false);
+});
+
+test("normalizeQuotaTelemetry: accountId is preserved in output", () => {
+  const now = new Date();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-123", allowanceUsed: 500, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  assert.equal(t.accountId, "acct-123");
+});
+
+test("normalizeQuotaTelemetry: ratio is unrounded (79.5 not rounded to 80)", () => {
+  const now = new Date();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: 795, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  assert.equal(t.ratio, 79.5);
+  assert.equal(t.pct, 80);
+});
+
+// ── CS-53: threshold boundary comparisons ────────────────────────────────────
+
+test("assessQuotaHealth: 79.5% used does NOT trigger warning (unrounded ratio < 80)", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", allowanceUsed: 795, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2], {}, { claude: true, codex: true });
+  assert.equal(result.level, "ok");
+});
+
+test("assessQuotaHealth: exactly 80% used triggers warning", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 800, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "warning");
+});
+
+test("assessQuotaHealth: 89.5% used does NOT trigger critical (unrounded ratio < 90)", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 895, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "warning");
+  assert.notEqual(result.level, "critical");
+});
+
+test("assessQuotaHealth: exactly 90% used triggers critical", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 900, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "critical");
+});
+
+// ── CS-53: pool stale status and independent route counting ──────────────────
+
+test("assessQuotaHealth: pool with only stale measurements reports stale=true", () => {
+  const now = new Date("2026-12-01T10:00:00Z");
+  const staleCheckedAt = new Date(now.getTime() - QUOTA_STALE_MS - 1000).toISOString();
+  const t = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 500, allowanceTotal: 1000, checkedAt: staleCheckedAt }, now);
+  const result = assessQuotaHealth([t]);
+  const pool = result.pools[0];
+  assert.equal(pool.stale, true);
+  assert.equal(pool.unknown, false);
+});
+
+test("assessQuotaHealth: zero verified independent routes triggers degraded warning", () => {
+  const now = new Date("2026-12-01T10:00:00Z");
+  const staleAt = new Date(now.getTime() - QUOTA_STALE_MS - 1000).toISOString();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 500, allowanceTotal: 1000, checkedAt: staleAt }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: staleAt }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "warning");
+  assert.ok(result.reason.includes("0"));
+});
+
+test("assessQuotaHealth: one verified independent route triggers degraded warning", () => {
+  const now = new Date("2026-12-01T10:00:00Z");
+  const staleAt = new Date(now.getTime() - QUOTA_STALE_MS - 1000).toISOString();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: staleAt }, now);
+  const result = assessQuotaHealth([t1, t2], {}, { claude: true, codex: false });
+  assert.equal(result.level, "warning");
+  assert.ok(result.reason.toLowerCase().includes("redundancy"));
+  assert.ok(result.reason.includes("1"));
+});
+
+test("assessQuotaHealth: two verified independent routes is healthy (not degraded)", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2], {}, { claude: true, codex: true });
+  assert.equal(result.level, "ok");
+});
+
+test("assessQuotaHealth: fresh route with unknown quota does NOT count as verified for redundancy", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "warning");
+});
+
+test("assessQuotaHealth: recovery — stale pool becomes fresh, redundancy restored", () => {
+  const now = new Date("2026-12-01T10:00:00Z");
+  const staleAt = new Date(now.getTime() - QUOTA_STALE_MS - 1000).toISOString();
+  const t1_stale = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: staleAt }, now);
+  const t1_fresh = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const degraded = assessQuotaHealth([t1_stale, t2], {}, { codex: false, claude: true });
+  assert.equal(degraded.level, "warning");
+  const recovered = assessQuotaHealth([t1_fresh, t2], {}, { codex: true, claude: true });
+  assert.equal(recovered.level, "ok");
+});
+
+// ── CS-53: account identity and pool membership ──────────────────────────────
+
+test("assessQuotaHealth: shared accountId groups entries as one pool", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude:sonnet", accountId: "acct-pro", allowanceUsed: 850, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "claude:opus", accountId: "acct-pro", allowanceUsed: 820, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t3 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-oai", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2, t3]);
+  assert.equal(result.pools.length, 2);
+  assert.equal(result.level, "warning");
+  const sharedPool = result.pools.find((p) => p.accountId === "acct-pro");
+  const oaiPool = result.pools.find((p) => p.accountId === "acct-oai");
+  assert.ok(sharedPool, "shared pool for acct-pro must exist");
+  assert.ok(oaiPool, "oai pool for acct-oai must exist");
+  assert.equal(sharedPool.entries.length, 2, "shared pool must contain both t1 and t2");
+  assert.ok(sharedPool.entries.some((e) => e.providerId === "claude:sonnet"), "sonnet must be in shared pool");
+  assert.ok(sharedPool.entries.some((e) => e.providerId === "claude:opus"), "opus must be in shared pool");
+  assert.equal(oaiPool.entries.length, 1, "oai pool must contain only t3");
+  assert.equal(oaiPool.entries[0].providerId, "codex", "codex must be in oai pool");
+});
+
+test("assessQuotaHealth: distinct accountIds are independent pools", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2], {}, { claude: true });
+  assert.equal(result.pools.length, 2);
+  assert.equal(result.level, "ok");
+});
+
+test("assessQuotaHealth: same source different accountId stays in separate pools", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude:sonnet", source: "anthropic", accountId: "acct-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const t2 = normalizeQuotaTelemetry({ providerId: "claude:opus", source: "anthropic", accountId: "acct-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() });
+  const result = assessQuotaHealth([t1, t2], {}, { "claude:sonnet": true, "claude:opus": true });
+  assert.equal(result.pools.length, 2);
+  assert.equal(result.level, "ok");
+});
+
+// ── CS-53: saveState/loadState round trip for quotaHealth ────────────────────
+
+test("recordQuotaHealthTransition: warning and recovery notices survive saveState/loadState round trip", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-test-"));
+  try {
+    const s0 = loadState(tmpDir);
+    const { state: s1 } = recordQuotaHealthTransition(s0, "warning", "pool at 85%");
+    saveState(s1, tmpDir);
+    const s1r = loadState(tmpDir);
+    assert.equal(s1r.quotaHealth.level, "warning");
+    assert.equal(s1r.quotaHealth.notices.length, 1);
+    const { state: warningReplayState, emitted: warningReplay } = recordQuotaHealthTransition(s1r, "warning", "pool at 85%");
+    assert.equal(warningReplay, false);
+    assert.equal(warningReplayState.quotaHealth.notices.length, 1);
+    const { state: s2 } = recordQuotaHealthTransition(s1r, "ok", "all quota pools healthy");
+    saveState(s2, tmpDir);
+    const s2r = loadState(tmpDir);
+    assert.equal(s2r.quotaHealth.level, "ok");
+    assert.equal(s2r.quotaHealth.notices.length, 2);
+    assert.equal(s2r.quotaHealth.notices[0].level, "warning");
+    assert.equal(s2r.quotaHealth.notices[1].level, "ok");
+    const { state: s3, emitted } = recordQuotaHealthTransition(s2r, "ok", "still ok");
+    assert.equal(emitted, false);
+    assert.equal(s3.quotaHealth.notices.length, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("recordQuotaHealthTransition: critical notice survives reload; replaying same level emits no duplicate", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-test-"));
+  try {
+    const s0 = loadState(tmpDir);
+    const { state: s1 } = recordQuotaHealthTransition(s0, "critical", "pool at 95%");
+    saveState(s1, tmpDir);
+    const s1r = loadState(tmpDir);
+    assert.equal(s1r.quotaHealth.level, "critical");
+    assert.equal(s1r.quotaHealth.notices.length, 1);
+    const { emitted } = recordQuotaHealthTransition(s1r, "critical", "pool at 96%");
+    assert.equal(emitted, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+// ── CS-53: verified count consistency (issue #422) ───────────────────────────
+
+test("assessQuotaHealth: zero verified pools (all unknown quota) — degraded warning", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", checkedAt: now.toISOString() }, now);
+  assert.equal(t1.unknown, true);
+  assert.equal(t2.unknown, true);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /0 verified independent routes remain/);
+});
+
+test("assessQuotaHealth: one verified known pool, one unknown — degraded warning", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2], {}, { claude: true });
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /1 verified independent route remains/);
+});
+
+test("assessQuotaHealth: two verified known pools with low usage — ok", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", allowanceUsed: 200, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2], {}, { claude: true, codex: true });
+  assert.equal(result.level, "ok");
+});
+
+test("assessQuotaHealth: recovery driven by readiness — unknown quota becomes known", () => {
+  const now = new Date();
+  const tUnknown = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", allowanceUsed: 200, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const degraded = assessQuotaHealth([tUnknown, t2], {}, { claude: false, codex: true });
+  assert.equal(degraded.level, "warning");
+  const tKnown = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", allowanceUsed: 200, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const recovered = assessQuotaHealth([tKnown, t2], {}, { claude: true, codex: true });
+  assert.equal(recovered.level, "ok");
+});
+
+// ── CS-53: pool identity — missing identities (issue #357) ───────────────────
+
+test("assessQuotaHealth: routes with no accountId and no source group into one pool", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.pools.length, 1);
+});
+
+test("assessQuotaHealth: same source same accountId grouped into one pool", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude:sonnet", source: "anthropic", accountId: "acct-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "claude:opus", source: "anthropic", accountId: "acct-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.pools.length, 1);
+  const poolEntries = result.pools[0].entries;
+  assert.equal(poolEntries.length, 2, "pool must contain exactly two entries");
+  assert.ok(poolEntries.some((e) => e.providerId === "claude:sonnet"), "pool must contain claude:sonnet");
+  assert.ok(poolEntries.some((e) => e.providerId === "claude:opus"), "pool must contain claude:opus");
+});
+
+// ── CS-53: ratio overflow (issue #342) ───────────────────────────────────────
+
+test("normalizeQuotaTelemetry: ratio overflow is capped, unknown:false, serializes cleanly", () => {
+  const now = new Date();
+  const result = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: Number.MAX_VALUE, allowanceTotal: Number.MIN_VALUE, checkedAt: now.toISOString() }, now);
+  assert.equal(result.unknown, false);
+  assert.equal(result.ratio, "overflow", "overflow ratio must be sentinel string");
+  assert.equal(result.pct, "overflow", "overflow pct must be sentinel string");
+  const serialized = JSON.parse(JSON.stringify(result));
+  assert.equal(serialized.ratio, "overflow", "serialized ratio must be overflow sentinel");
+  assert.equal(serialized.pct, "overflow", "serialized pct must be overflow sentinel");
+});
+
+test("assessQuotaHealth: overflow pool triggers alert and serializes pool values and reason", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: Number.MAX_VALUE, allowanceTotal: Number.MIN_VALUE, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1]);
+  assert.equal(result.level, "critical");
+  const serialized = JSON.parse(JSON.stringify(result));
+  assert.equal(serialized.pools[0].pct, "overflow", "serialized pool pct must be overflow sentinel");
+  assert.equal(serialized.pools[0].isOverflow, true, "overflow pool must be marked with isOverflow");
+  assert.ok(serialized.reason.includes("overflow"), "reason must indicate overflow");
+});
+
+test("assessQuotaHealth: overflow pool inserted after legit-max pool — overflow still triggers before finite", () => {
+  const now = new Date();
+  // legitMax inserted first so its pool appears first in Map iteration order
+  const legitMax = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: Number.MAX_VALUE / 100, allowanceTotal: 1, checkedAt: now.toISOString() }, now);
+  const overflow = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: Number.MAX_VALUE, allowanceTotal: Number.MIN_VALUE, checkedAt: now.toISOString() }, now);
+  assert.equal(overflow.isOverflow, true, "overflow entry must be marked");
+  const result = assessQuotaHealth([legitMax, overflow]);
+  assert.equal(result.level, "critical");
+  const serialized = JSON.parse(JSON.stringify(result));
+  assert.ok(serialized.reason.includes("overflow"), "overflow pool must win even when inserted second");
+});
+
+test("assessQuotaHealth: overflow and big-finite entry in same pool — pool is overflow, reason says overflow", () => {
+  const now = new Date();
+  const overflow = normalizeQuotaTelemetry({ providerId: "claude", source: "shared", accountId: "shared-acct", allowanceUsed: Number.MAX_VALUE, allowanceTotal: Number.MIN_VALUE, checkedAt: now.toISOString() }, now);
+  const bigFinite = normalizeQuotaTelemetry({ providerId: "codex", source: "shared", accountId: "shared-acct", allowanceUsed: 1e17, allowanceTotal: 100, checkedAt: now.toISOString() }, now);
+  assert.equal(overflow.isOverflow, true, "overflow entry must be marked");
+  assert.ok(Number.isFinite(bigFinite.ratio), "bigFinite ratio must be finite");
+  const result = assessQuotaHealth([overflow, bigFinite]);
+  assert.equal(result.pools.length, 1, "same account → one pool");
+  const serialized = JSON.parse(JSON.stringify(result));
+  assert.equal(serialized.pools[0].isOverflow, true, "pool must carry isOverflow marker");
+  assert.equal(serialized.pools[0].ratio, "overflow", "overflow pool ratio must be overflow sentinel");
+  assert.equal(serialized.pools[0].entries.length, 2, "pool must contain both entries");
+  assert.ok(serialized.reason.includes("overflow"), "reason must indicate overflow");
+});
+
+test("assessQuotaHealth: overflow and legit-Number.MAX_VALUE entry in same pool — sentinel is overflow string", () => {
+  const now = new Date();
+  // legitMax: finite inputs that produce ratio = Number.MAX_VALUE exactly (no isOverflow)
+  const legitMax = normalizeQuotaTelemetry({ providerId: "codex", source: "shared", accountId: "shared-acct", allowanceUsed: Number.MAX_VALUE / 100, allowanceTotal: 1, checkedAt: now.toISOString() }, now);
+  const overflow = normalizeQuotaTelemetry({ providerId: "claude", source: "shared", accountId: "shared-acct", allowanceUsed: Number.MAX_VALUE, allowanceTotal: Number.MIN_VALUE, checkedAt: now.toISOString() }, now);
+  assert.equal(overflow.isOverflow, true, "overflow entry must be marked");
+  assert.equal(legitMax.isOverflow, false, "legit-max entry must not be marked overflow");
+  assert.ok(Number.isFinite(legitMax.ratio), "legit-max ratio must be finite");
+  const result = assessQuotaHealth([legitMax, overflow]);
+  assert.equal(result.pools.length, 1, "same account → one pool");
+  const serialized = JSON.parse(JSON.stringify(result));
+  assert.equal(serialized.pools[0].isOverflow, true, "pool must carry isOverflow");
+  assert.equal(serialized.pools[0].ratio, "overflow", "serialized sentinel must be distinct overflow string, not Number.MAX_VALUE");
+  assert.equal(serialized.pools[0].pct, "overflow", "serialized pct must be overflow sentinel");
+  assert.ok(serialized.reason.includes("overflow"), "reason must indicate overflow");
+  assert.equal(result.level, "critical");
+});
+
+// ── CS-53: noidentity pool must not count as independent verified route (issue #357) ────
+
+test("assessQuotaHealth: noidentity pool (no source, no accountId) does not count as independent verified route", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2]);
+  assert.equal(result.pools.length, 1);
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /degraded redundancy/);
+});
+
+test("assessQuotaHealth: same source different accountId — both pools counted via explicit accountId", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude:sonnet", source: "anthropic", accountId: "acct-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "claude:opus", source: "anthropic", accountId: "acct-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2], {}, { "claude:sonnet": true, "claude:opus": true });
+  assert.equal(result.pools.length, 2);
+  assert.ok(result.pools.every((p) => p.accountId != null), "each pool must have explicit accountId");
+  assert.equal(result.level, "ok");
+});
+
+// ── CS-53: CS-50 readiness evidence integration (issue #422) ─────────────────
+
+test("assessQuotaHealth: routes with fresh low-usage quota but readiness=false do not count as verified", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2], {}, { claude: false, codex: false });
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /0 verified independent routes remain/);
+});
+
+test("assessQuotaHealth: verified route without allowance data counts via readiness evidence", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", checkedAt: now.toISOString() }, now);
+  assert.equal(t1.unknown, true);
+  assert.equal(t2.unknown, true);
+  const result = assessQuotaHealth([t1, t2], {}, { claude: true, codex: true });
+  assert.equal(result.level, "ok");
+});
+
+test("assessQuotaHealth: recovery when only readiness changes (not quota data)", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const unavailable = assessQuotaHealth([t1, t2], {}, { claude: false, codex: false });
+  assert.equal(unavailable.level, "warning");
+  const recovered = assessQuotaHealth([t1, t2], {}, { claude: true, codex: true });
+  assert.equal(recovered.level, "ok");
+});
+
+// ── CS-53: overflow vs finite 1e17-scale ratio and threshold above MAX_SAFE_INTEGER ─
+
+test("assessQuotaHealth: overflow pool sorts above finite 1e17-scale ratio and triggers alert with threshold above MAX_SAFE_INTEGER", () => {
+  const now = new Date();
+  const overflow = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: Number.MAX_VALUE, allowanceTotal: Number.MIN_VALUE, checkedAt: now.toISOString() }, now);
+  const bigFinite = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 1e17, allowanceTotal: 100, checkedAt: now.toISOString() }, now);
+  assert.ok(Number.isFinite(bigFinite.ratio), "bigFinite ratio must be finite");
+  const result = assessQuotaHealth([overflow, bigFinite], { criticalPct: 1e16 });
+  assert.equal(result.level, "critical");
+  const serialized = JSON.parse(JSON.stringify(result));
+  const ovPool = serialized.pools.find((p) => p.source === "src-a");
+  const bigPool = serialized.pools.find((p) => p.source === "src-b");
+  assert.equal(ovPool.ratio, "overflow", "overflow pool ratio must be overflow sentinel");
+  assert.equal(ovPool.isOverflow, true, "overflow pool must have isOverflow marker");
+  assert.ok(Number.isFinite(bigPool.ratio), "finite pool ratio must remain a number");
+  assert.ok(serialized.reason.includes("overflow"), "reason must indicate overflow");
+});
+
+test("assessQuotaHealth: overflow pool vs legitimate-MAX_VALUE pool — isOverflow marker distinguishes them", () => {
+  const now = new Date();
+  const overflow = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: Number.MAX_VALUE, allowanceTotal: Number.MIN_VALUE, checkedAt: now.toISOString() }, now);
+  const legitMax = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: Number.MAX_VALUE / 100, allowanceTotal: 1, checkedAt: now.toISOString() }, now);
+  assert.equal(overflow.isOverflow, true, "overflow entry must be marked");
+  assert.equal(legitMax.isOverflow, false, "legit max entry must not be marked as overflow");
+  assert.equal(overflow.ratio, "overflow", "overflow normalized ratio must be sentinel string");
+  assert.equal(legitMax.ratio, Number.MAX_VALUE, "legit-max finite ratio must remain numeric");
+  const result = assessQuotaHealth([overflow, legitMax]);
+  const serialized = JSON.parse(JSON.stringify(result));
+  const ovPool = serialized.pools.find((p) => p.source === "src-a");
+  const lmPool = serialized.pools.find((p) => p.source === "src-b");
+  assert.equal(ovPool.isOverflow, true, "overflow pool must have isOverflow serialized marker");
+  assert.equal(lmPool.isOverflow, false, "legit-max pool must not have isOverflow");
+  assert.ok(serialized.reason.includes("overflow"), "reason must indicate overflow");
+});
+
+// ── CS-53: readiness evidence independent of quota freshness (issue #411) ────────
+
+test("assessQuotaHealth: empty readiness map treats as zero verified routes — defers background", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2], {}, {});
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /0 verified independent routes remain/);
+  assert.equal(result.shouldDeferBackground, true);
+});
+
+test("assessQuotaHealth: omitted readiness map (null) treats as zero verified routes — defers background", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2], {}, null);
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /0 verified independent routes remain/);
+  assert.equal(result.shouldDeferBackground, true);
+});
+
+test("assessQuotaHealth: zero verified routes with unavailable quota percentages", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", checkedAt: now.toISOString() }, now);
+  assert.equal(t1.unknown, true);
+  assert.equal(t2.unknown, true);
+  const result = assessQuotaHealth([t1, t2], {}, { claude: false, codex: false });
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /0 verified independent routes remain/);
+});
+
+test("assessQuotaHealth: one verified route with unavailable quota percentage", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", checkedAt: now.toISOString() }, now);
+  assert.equal(t1.unknown, true);
+  const result = assessQuotaHealth([t1, t2], {}, { claude: true, codex: false });
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /1 verified independent route remains/);
+});
+
+test("assessQuotaHealth: recovery when only readiness changes — unavailable quota percentages", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", accountId: "acct-claude", source: "src-a", checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", accountId: "acct-codex", source: "src-b", checkedAt: now.toISOString() }, now);
+  assert.equal(t1.unknown, true);
+  const degraded = assessQuotaHealth([t1, t2], {}, { claude: false, codex: false });
+  assert.equal(degraded.level, "warning");
+  const recovered = assessQuotaHealth([t1, t2], {}, { claude: true, codex: true });
+  assert.equal(recovered.level, "ok");
+});
+
+// ── CS-53: noidentity pool excluded in readiness branch (issue #356) ──────────────
+
+test("assessQuotaHealth: noidentity pool does not count as verified even when marked ready", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", allowanceUsed: 100, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2], {}, { claude: true, codex: true });
+  assert.equal(result.pools.length, 1);
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /degraded redundancy/);
+});
+
+test("assessQuotaHealth: distinct sources without accountId form independent pools with exact membership", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude", source: "src-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "codex", source: "src-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2], {}, { claude: true, codex: true });
+  assert.equal(result.pools.length, 2);
+  const sources = result.pools.map((p) => p.source).sort();
+  assert.deepEqual(sources, ["src-a", "src-b"]);
+  assert.ok(result.pools.every((p) => p.entries.length === 1), "each pool holds exactly its own entry");
+  assert.equal(result.level, "warning");
+  assert.match(result.reason, /0 verified independent routes remain/);
+  assert.equal(result.shouldDeferBackground, true);
+});
+
+test("assessQuotaHealth: same source different accountId — exact pool membership per account", () => {
+  const now = new Date();
+  const t1 = normalizeQuotaTelemetry({ providerId: "claude:sonnet", source: "anthropic", accountId: "acct-a", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const t2 = normalizeQuotaTelemetry({ providerId: "claude:opus", source: "anthropic", accountId: "acct-b", allowanceUsed: 300, allowanceTotal: 1000, checkedAt: now.toISOString() }, now);
+  const result = assessQuotaHealth([t1, t2], {}, { "claude:sonnet": true, "claude:opus": true });
+  assert.equal(result.pools.length, 2);
+  const poolA = result.pools.find((p) => p.accountId === "acct-a");
+  const poolB = result.pools.find((p) => p.accountId === "acct-b");
+  assert.ok(poolA, "pool for acct-a must exist");
+  assert.ok(poolB, "pool for acct-b must exist");
+  assert.equal(poolA.entries.length, 1);
+  assert.equal(poolB.entries.length, 1);
+  assert.equal(poolA.entries[0].providerId, "claude:sonnet");
+  assert.equal(poolB.entries[0].providerId, "claude:opus");
 });
 
 // CS-50: checkAuth returns `configured` (not `authenticated`) from directory existence
@@ -4949,3 +6011,256 @@ test("baton handoff: empty buffer with valid counter — eviction-only handoff s
     assert.ok(doc.includes("not** prove") || doc.includes("not prove"), "RELEASE-CHECKLIST.md missing 'does not prove' disclaimer");
   });
 }
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const pkgJson = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+
+test("CS-66: openclaw.plugin.json has skills field pointing to ./skills", () => {
+  const p = JSON.parse(fs.readFileSync(path.join(repoRoot, "openclaw.plugin.json"), "utf8"));
+  assert.ok(Array.isArray(p.skills), "openclaw.plugin.json missing skills array");
+  assert.ok(p.skills.includes("./skills"), 'skills must include "./skills"');
+});
+
+test("CS-66: .claude-plugin/plugin.json exists and has native Claude Code schema with skill directories", () => {
+  const pluginPath = path.join(repoRoot, ".claude-plugin", "plugin.json");
+  assert.ok(fs.existsSync(pluginPath), ".claude-plugin/plugin.json missing");
+  const p = JSON.parse(fs.readFileSync(pluginPath, "utf8"));
+  assert.ok(p.name, "plugin.json missing name");
+  assert.ok(Array.isArray(p.skills) && p.skills.length > 0, "plugin.json missing skills");
+  for (const skillDir of p.skills) {
+    assert.strictEqual(typeof skillDir, "string", "plugin.json skills entries must be directory path strings");
+    const absSkillDir = path.resolve(repoRoot, skillDir);
+    assert.ok(fs.existsSync(absSkillDir), `skill directory missing: ${skillDir}`);
+    const hasSkillMd = fs.readdirSync(absSkillDir, { withFileTypes: true }).some(
+      (e) => e.isDirectory() && fs.existsSync(path.join(absSkillDir, e.name, "SKILL.md"))
+    );
+    assert.ok(hasSkillMd, `no subdirectory with SKILL.md found in skill directory: ${skillDir}`);
+  }
+});
+
+test("CS-66: .claude-plugin/plugin.json version matches package.json", () => {
+  const p = JSON.parse(fs.readFileSync(path.join(repoRoot, ".claude-plugin", "plugin.json"), "utf8"));
+  assert.equal(p.version, pkgJson.version, ".claude-plugin/plugin.json version out of sync with package.json");
+});
+
+test("CS-66: .claude-plugin/marketplace.json exists and has valid native marketplace structure", () => {
+  const mktPath = path.join(repoRoot, ".claude-plugin", "marketplace.json");
+  assert.ok(fs.existsSync(mktPath), ".claude-plugin/marketplace.json missing");
+  const m = JSON.parse(fs.readFileSync(mktPath, "utf8"));
+  assert.ok(m.name, "marketplace.json missing name");
+  assert.ok(m.owner && typeof m.owner === "object", "marketplace.json missing owner object");
+  assert.ok(Array.isArray(m.plugins) && m.plugins.length > 0, "marketplace.json missing plugins array");
+  for (const plugin of m.plugins) {
+    assert.ok(plugin.name, "marketplace plugin entry missing name");
+    assert.ok(plugin.source, "marketplace plugin entry missing source");
+  }
+});
+
+test("CS-66: package.json files includes skills/", () => {
+  assert.ok(Array.isArray(pkgJson.files) && pkgJson.files.includes("skills/"), 'package.json files missing "skills/"');
+});
+
+test("CS-66: .well-known/agent.json (backward compat) still exists", () => {
+  assert.ok(fs.existsSync(path.join(repoRoot, ".well-known", "agent.json")), ".well-known/agent.json (backward compat) missing");
+});
+
+test("CS-66: package.json files includes .claude-plugin/", () => {
+  assert.ok(Array.isArray(pkgJson.files) && pkgJson.files.includes(".claude-plugin/"), 'package.json files missing ".claude-plugin/"');
+});
+
+test("CS-66: package.json files includes .well-known/", () => {
+  assert.ok(Array.isArray(pkgJson.files) && pkgJson.files.includes(".well-known/"), 'package.json files missing ".well-known/"');
+});
+
+test("CS-70: resolvePATHDirs probes openclaw and clawsub binaries using distinct temp dirs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs70-probe-"));
+  const ocDir = path.join(tmpDir, "oc-bin");
+  const csDir = path.join(tmpDir, "cs-bin");
+  fs.mkdirSync(ocDir);
+  fs.mkdirSync(csDir);
+  try {
+    const fakeRunner = (cmd) => {
+      if (cmd.includes("which openclaw")) return path.join(ocDir, "openclaw");
+      if (cmd.includes("which clawsub")) return path.join(csDir, "clawsub");
+      if (/npm config get prefix/.test(cmd)) return path.join(tmpDir, "npm-global");
+      throw new Error("not found");
+    };
+    const dirs = resolvePATHDirs({ nodeBinDir: "/usr/bin", homeDir: tmpDir, runner: fakeRunner });
+    assert.ok(dirs.includes(ocDir), "openclaw dir must be included");
+    assert.ok(dirs.includes(csDir), "clawsub dir must be included");
+    assert.equal(dirs.filter((d) => d === ocDir).length, 1, "openclaw dir must not be duplicated");
+    assert.equal(dirs.filter((d) => d === csDir).length, 1, "clawsub dir must not be duplicated");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CS-70: resolvePATHDirs includes ~/.volta/bin and ~/.local/share/fnm when dirs exist", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs70-volta-"));
+  const voltaDir = path.join(tmpDir, ".volta", "bin");
+  const fnmDir = path.join(tmpDir, ".local", "share", "fnm");
+  fs.mkdirSync(voltaDir, { recursive: true });
+  fs.mkdirSync(fnmDir, { recursive: true });
+  try {
+    const fakeRunner = (cmd) => {
+      if (/npm config get prefix/.test(cmd)) return "/home/u/.npm-global";
+      throw new Error("not found");
+    };
+    const dirs = resolvePATHDirs({ nodeBinDir: "/usr/bin", homeDir: tmpDir, runner: fakeRunner });
+    assert.ok(dirs.includes(voltaDir), "~/.volta/bin must be included when it exists");
+    assert.ok(dirs.includes(fnmDir), "~/.local/share/fnm must be included when it exists");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CS-70: resolvePATHDirs excludes volta/fnm dirs when they do not exist", () => {
+  const fakeRunner = (cmd) => {
+    if (/npm config get prefix/.test(cmd)) return "/tmp/npm-global-cs70";
+    throw new Error("not found");
+  };
+  const dirs = resolvePATHDirs({ nodeBinDir: "/usr/bin", homeDir: "/nonexistent-home-cs70", runner: fakeRunner });
+  assert.ok(!dirs.some((d) => d.includes(".volta")), "volta dir must not appear when absent");
+  assert.ok(!dirs.some((d) => d.includes("fnm")), "fnm dir must not appear when absent");
+});
+
+test("CS-70: installSystemdService warns when DBUS_SESSION_BUS_ADDRESS is unset", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs70-dbus-"));
+  const result = installSystemdService({
+    nodeBinDir: "/usr/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    runner: () => {},
+    envGetter: (k) => {
+      if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+      return undefined;
+    },
+  });
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  const dbusWarn = result.warnings.find((w) => w.includes("DBUS_SESSION_BUS_ADDRESS"));
+  assert.ok(dbusWarn, "must warn on missing DBUS_SESSION_BUS_ADDRESS");
+  assert.ok(
+    dbusWarn.includes("export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus"),
+    "warning must include complete export command with correct XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS paths"
+  );
+});
+
+test("CS-70: installSystemdService does not warn DBUS when DBUS_SESSION_BUS_ADDRESS is set", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs70-dbus-ok-"));
+  const result = installSystemdService({
+    nodeBinDir: "/usr/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    runner: () => {},
+    envGetter: (k) => {
+      if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+      if (k === "DBUS_SESSION_BUS_ADDRESS") return "unix:path=/run/user/1000/bus";
+      return undefined;
+    },
+  });
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  const dbusWarn = result.warnings.find((w) => w.includes("DBUS_SESSION_BUS_ADDRESS"));
+  assert.ok(!dbusWarn, "must not warn DBUS when DBUS_SESSION_BUS_ADDRESS is set");
+});
+
+test("CS-70: formatAuthRemediation returns headlessLoginHint when isHeadless=true for claude/codex/agy", () => {
+  const claudeHeadless = formatAuthRemediation("claude", { isHeadless: true });
+  assert.ok(claudeHeadless.headlessLoginHint, "claude must have headlessLoginHint on headless");
+  assert.ok(
+    claudeHeadless.headlessLoginHint.includes("CLAUDE_CODE_OAUTH_TOKEN") ||
+    claudeHeadless.headlessLoginHint.includes("setup-token"),
+    "claude headless hint must reference token approach"
+  );
+
+  const codexHeadless = formatAuthRemediation("codex", { isHeadless: true });
+  assert.ok(codexHeadless.headlessLoginHint, "codex must have headlessLoginHint on headless");
+  assert.ok(
+    codexHeadless.headlessLoginHint.includes("device-auth") || codexHeadless.headlessLoginHint.includes("ssh -L"),
+    "codex headless hint must reference device-auth or port-forward"
+  );
+
+  const agyHeadless = formatAuthRemediation("agy", { isHeadless: true });
+  assert.ok(agyHeadless.headlessLoginHint, "agy must have headlessLoginHint on headless");
+  assert.ok(agyHeadless.headlessLoginHint.includes("NO_BROWSER"), "agy headless hint must reference NO_BROWSER");
+});
+
+test("CS-70: formatAuthRemediation omits headlessLoginHint when isHeadless=false (desktop)", () => {
+  const claudeDesktop = formatAuthRemediation("claude", { isHeadless: false });
+  assert.ok(!claudeDesktop.headlessLoginHint, "claude must not have headlessLoginHint on desktop");
+
+  const codexDesktop = formatAuthRemediation("codex", { isHeadless: false });
+  assert.ok(!codexDesktop.headlessLoginHint, "codex must not have headlessLoginHint on desktop");
+});
+
+test("CS-70: isHeadless returns true when SSH_CONNECTION set, false when DISPLAY or WAYLAND_DISPLAY set", () => {
+  assert.equal(
+    isHeadless((k) => k === "SSH_CONNECTION" ? "10.0.0.1 22 10.0.0.2 50000" : undefined),
+    true, "SSH_CONNECTION → headless"
+  );
+  assert.equal(
+    isHeadless((k) => k === "DISPLAY" ? ":0" : undefined),
+    false, "DISPLAY set → not headless"
+  );
+  assert.equal(
+    isHeadless((k) => k === "WAYLAND_DISPLAY" ? "wayland-0" : undefined),
+    false, "WAYLAND_DISPLAY set → not headless"
+  );
+  assert.equal(isHeadless(() => undefined), true, "no env vars → headless");
+});
+
+test("CS-70: formatAuthRemediation auto-selects hint via envGetter — SSH env → headless", () => {
+  const sshEnv = (k) => k === "SSH_CONNECTION" ? "10.0.0.1 22 10.0.0.2 1234" : undefined;
+  for (const id of ["claude", "codex", "agy"]) {
+    const r = formatAuthRemediation(id, { envGetter: sshEnv });
+    assert.ok(r.headlessLoginHint, `${id}: SSH_CONNECTION → headless → hint must be present`);
+    assert.ok(typeof r.headlessLoginHint === "string" && r.headlessLoginHint.length > 0, `${id}: headlessLoginHint must be non-empty string`);
+  }
+});
+
+test("CS-70: formatAuthRemediation auto-selects no hint via envGetter — display-only and wayland-only envs", () => {
+  const displayEnv = (k) => k === "DISPLAY" ? ":0" : undefined;
+  assert.ok(!formatAuthRemediation("claude", { envGetter: displayEnv }).headlessLoginHint, "DISPLAY-only → not headless → no hint");
+
+  const waylandEnv = (k) => k === "WAYLAND_DISPLAY" ? "wayland-0" : undefined;
+  assert.ok(!formatAuthRemediation("claude", { envGetter: waylandEnv }).headlessLoginHint, "WAYLAND-only → not headless → no hint");
+});
+
+test("CS-70: formatAuthRemediation auto-selects hint via envGetter — empty env and SSH+DISPLAY", () => {
+  const emptyEnv = () => undefined;
+  assert.ok(formatAuthRemediation("claude", { envGetter: emptyEnv }).headlessLoginHint, "empty env → headless → hint must be present");
+
+  // SSH_CONNECTION set → isHeadless=true regardless of DISPLAY
+  const sshWithDisplay = (k) => ({ SSH_CONNECTION: "1 2 3 4", DISPLAY: ":0" })[k];
+  assert.ok(formatAuthRemediation("claude", { envGetter: sshWithDisplay }).headlessLoginHint, "SSH+DISPLAY → headless (SSH wins) → hint must be present");
+});
+
+test("CS-70: doctor CLI renders headless auth guidance when SSH_CONNECTION is set", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-doctor-headless-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["claude"], workspace: tmpDir })
+    );
+    const mockBinDir = path.join(tmpDir, "bin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\necho 'openclaw 1.0.0'\nexit 0\n", { mode: 0o755 });
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "doctor"], {
+      env: {
+        PATH: `${mockBinDir}:${process.env.PATH}`,
+        CLAWSUB_HOME: tmpDir,
+        HOME: tmpDir,
+        SSH_CONNECTION: "10.0.0.1 22 10.0.0.2 1234",
+      },
+      encoding: "utf8",
+    });
+    assert.ok(
+      result.stdout.includes("Headless auth:"),
+      `doctor stdout must include 'Headless auth:' guidance when SSH_CONNECTION is set; stdout: ${result.stdout}`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
