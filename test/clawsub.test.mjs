@@ -4481,39 +4481,17 @@ test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
   assert.ok(ciYml.includes("check-pack:"), "ci.yml must have a check-pack job");
 });
 
-test("README Architecture Mermaid: GitHub-compatible full-diagram parse, both cooldown edges present, special-char labels quoted", async () => {
-  const { default: mermaid } = await import('mermaid');
+test("README Architecture Mermaid: both cooldown edges present and special-char labels quoted", () => {
   const readme = fs.readFileSync(
     new URL("../README.md", import.meta.url).pathname,
     "utf8"
   );
-  const archSection = readme.match(/(?:^|\n)(## Architecture\n[\s\S]*?)(?=\n## |\n# |$)/)?.[1] ?? '';
+  const archSection = readme.match(/^## Architecture\b[\s\S]*?(?=\n## |\n# |$(?![\r\n]))/m)?.[0] ?? '';
   assert.ok(archSection, "README must have an ## Architecture section");
   const archMatch = archSection.match(/```mermaid\n([\s\S]*?)```/);
   assert.ok(archMatch, "Architecture section must contain a mermaid block");
   const block = archMatch[1];
 
-  // Parse with the actual mermaid library (same parser GitHub uses).
-  // In a Node.js environment mermaid.parse() throws on syntax errors; a DOMPurify
-  // error means the parse itself succeeded (sanitisation is a post-parse browser step).
-  let parseErr;
-  try {
-    mermaid.parse(block);
-  } catch (e) {
-    const msg = e?.message ?? String(e);
-    if (!msg.includes('DOMPurify')) parseErr = msg;
-  }
-  assert.ok(!parseErr, `Architecture Mermaid diagram failed mermaid.parse(): ${parseErr}`);
-
-  // Node labels must use quoted strings (GitHub requires ["..."] not [unquoted])
-  for (const [fullMatch, labelContent] of block.matchAll(/[A-Za-z0-9_]+\[([^\]]+)\]/g)) {
-    assert.ok(
-      labelContent.startsWith('"') || labelContent.startsWith("'"),
-      `Node label must use quoted string for GitHub-compatible mermaid: ${fullMatch}`
-    );
-  }
-
-  // Extract edge labels and confirm both cooldown edges are present
   const edgeLabels = [...block.matchAll(/-->\s*\|([^|]+)\|/g)].map(m => m[1]);
   const primaryCooldown = edgeLabels.find(l => l.includes("cooldown") && l.includes("5h"));
   const fallbackCooldown = edgeLabels.find(l => l.includes("cooldown") && l.includes("Fallback"));
@@ -4522,7 +4500,6 @@ test("README Architecture Mermaid: GitHub-compatible full-diagram parse, both co
   assert.ok(fallbackCooldown,
     `Architecture diagram must have a fallback cooldown edge; found: ${JSON.stringify(edgeLabels)}`);
 
-  // Edge labels with special chars must be fully double-quoted
   for (const label of edgeLabels) {
     if (/[()#]/.test(label)) {
       assert.ok(

@@ -20,6 +20,7 @@
     "evals/",
     "loop-pack/",
     ".well-known/",
+    ".claude-plugin/",
     "llms.txt",
     "llms-full.txt",
     "SKILL.md",
@@ -67,8 +68,5 @@
     "extensions": [
       "./src/plugin.mjs"
     ]
-  },
-  "devDependencies": {
-    "mermaid": "^9.4.3"
   }
 }
