@@ -17,9 +17,12 @@ import {
   getProviderCooldown,
   loadConfig,
   loadState,
+  updateState,
   normalizeChain,
+  parseStatuslineInput,
   saveConfig,
   saveState,
+  updateStateRateLimits,
 } from "../src/state.mjs";
 import {
   CLAWSUB_VERSION,
@@ -56,6 +59,7 @@ Usage:
   clawsub run [--session <key>] <prompt>
   clawsub exec <provider> [--session <key>] [--] <prompt>
   clawsub test [--chain claude,codex,agy]
+  clawsub statusline [--record] [--json]
   clawsub uninstall [--dry-run]
   clawsub reset [provider]
   clawsub help
@@ -628,14 +632,11 @@ function cmdUninstall(flags) {
 
 function cmdReset(targetProvider) {
   const stateDir = getDefaultStateDir();
-  const state = loadState(stateDir);
   if (targetProvider) {
-    delete state.providers[targetProvider];
-    saveState(state, stateDir);
+    updateState((s) => { delete s.providers[targetProvider]; return s; }, stateDir);
     console.log(`✓ Cleared cooldown state for ${targetProvider}`);
   } else {
-    state.providers = {};
-    saveState(state, stateDir);
+    updateState((s) => { s.providers = {}; return s; }, stateDir);
     console.log("✓ Cleared cooldown state for all providers");
   }
 }
@@ -683,6 +684,38 @@ function cmdSavings(flags) {
   }
 }
 
+function cmdStatusline(flags, stdinText) {
+  const stateDir = getDefaultStateDir();
+  const rateLimits = parseStatuslineInput(stdinText);
+  const state = loadState(stateDir);
+  let config;
+  try {
+    config = loadConfig(stateDir);
+  } catch {
+    config = { chain: [], chainEntries: [] };
+  }
+  const shortStatus = formatShortStatus(state, config);
+
+  if (flags.json) {
+    const out = { status: shortStatus };
+    if (rateLimits) out.rate_limits = rateLimits;
+    console.log(JSON.stringify(out, null, 2));
+  } else {
+    let output = shortStatus;
+    if (rateLimits) {
+      const parts = [];
+      if (rateLimits.five_hour) parts.push(`5h:${rateLimits.five_hour.used_percentage}%`);
+      if (rateLimits.seven_day) parts.push(`7d:${rateLimits.seven_day.used_percentage}%`);
+      if (parts.length > 0) output += ` · ${parts.join(" ")}`;
+    }
+    console.log(output);
+  }
+
+  if (flags.record && rateLimits) {
+    updateStateRateLimits(rateLimits, stateDir);
+  }
+}
+
 // Production runner for clawsub eval: invokes each provider binary with the prompt and measures latency
 function makeCliRunner({ timeoutMs = 30_000 } = {}) {
   return function runModel(model, prompt) {
@@ -703,7 +736,6 @@ function makeCliRunner({ timeoutMs = 30_000 } = {}) {
     });
     const latencyMs = Date.now() - start;
     const timedOut = res.error?.code === "ETIMEDOUT";
-    // ENOBUFS: buffer overflow — process may have exited 0 but output is truncated; treat as unavailable
     const isEnobufs = res.error?.code === "ENOBUFS";
     const isSpawnError = !!(res.error && !timedOut && !isEnobufs && res.status === null);
     const signalKill = !isSpawnError && !timedOut && !isEnobufs && res.signal != null;
@@ -1033,6 +1065,12 @@ function main() {
     console.error(`Unknown eval subcommand: ${evalSubcmd}`);
     console.error("Available: (no subcommand), metrics, replay");
     process.exit(1);
+  }
+
+  if (subcmd === "statusline") {
+    const stdinText = readStdinIfPiped();
+    cmdStatusline(flags, stdinText);
+    return;
   }
 
   if (subcmd === "baton") {

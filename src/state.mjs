@@ -147,6 +147,7 @@ export function loadState(stateDir = getDefaultStateDir()) {
       lastActiveProvider: raw.lastActiveProvider || null,
       updatedAt: raw.updatedAt || null,
       savings: raw.savings || { providers: {}, firstRecordedAt: null, lastRecordedAt: null },
+      rate_limits: raw.rate_limits || null,
       quotaHealth: raw.quotaHealth || null,
     };
   } catch {
@@ -155,6 +156,7 @@ export function loadState(stateDir = getDefaultStateDir()) {
       lastActiveProvider: null,
       updatedAt: null,
       savings: { providers: {}, firstRecordedAt: null, lastRecordedAt: null },
+      rate_limits: null,
       quotaHealth: null,
     };
   }
@@ -182,14 +184,133 @@ export function recordTurnSavings(state, providerId, { promptChars, responseChar
   p.responseChars += responseChars || 0;
 }
 
-export function saveState(state, stateDir = getDefaultStateDir()) {
+function isPidAlive(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch (e) { return e.code !== "ESRCH"; }
+}
+
+function withStateLock(stateDir, fn) {
+  fs.mkdirSync(stateDir, { recursive: true });
+  const lockPath = getStatePath(stateDir) + ".lock";
+  const RETRIES = 20;
+  const DELAY_MS = 50;
+  const STALE_MS = 5000;
+  let acquired = false;
+  for (let i = 0; i < RETRIES; i++) {
+    try {
+      fs.writeFileSync(lockPath, String(process.pid), { flag: "wx", encoding: "utf8" });
+      acquired = true;
+      break;
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      if (i >= Math.floor(RETRIES / 2)) {
+        const reclaimPath = `${lockPath}.reclaim`;
+        const tmpReclaim = `${reclaimPath}.pid.${process.pid}`;
+        let ownedReclaim = false;
+        try {
+          fs.writeFileSync(tmpReclaim, String(process.pid), "utf8");
+          try {
+            fs.linkSync(tmpReclaim, reclaimPath);
+            ownedReclaim = true;
+          } catch (re) {
+            if (re.code !== "EEXIST") throw re;
+            // Pre-check before stealing: only steal if content is dead or empty
+            try {
+              const content = fs.readFileSync(reclaimPath, "utf8").trim();
+              const reclaimPid = parseInt(content, 10);
+              if (isNaN(reclaimPid) || !isPidAlive(reclaimPid)) {
+                const tmpDead = `${reclaimPath}.dead.${process.pid}`;
+                try {
+                  fs.renameSync(reclaimPath, tmpDead);
+                  const after = fs.readFileSync(tmpDead, "utf8").trim();
+                  const afterPid = parseInt(after, 10);
+                  if (!isNaN(afterPid) && isPidAlive(afterPid)) {
+                    // Raced with a new live reclaimer — restore without overwriting via linkSync
+                    try { fs.linkSync(tmpDead, reclaimPath); } catch {}
+                  }
+                } catch (stealErr) {
+                  if (stealErr.code !== "ENOENT") throw stealErr;
+                } finally {
+                  try { fs.unlinkSync(tmpDead); } catch {}
+                }
+              }
+              // else: live reclaimer — do not interfere
+            } catch (readErr) {
+              if (readErr.code !== "ENOENT") throw readErr;
+              // .reclaim removed between EEXIST and read — normal contention
+            }
+          }
+          if (ownedReclaim) {
+            try {
+              const st = fs.statSync(lockPath);
+              if (Date.now() - st.mtimeMs > STALE_MS) {
+                const lockPid = parseInt(fs.readFileSync(lockPath, "utf8").trim(), 10);
+                if (!isNaN(lockPid) && !isPidAlive(lockPid)) {
+                  const tmpClaim = `${lockPath}.claiming.${process.pid}`;
+                  fs.writeFileSync(tmpClaim, String(process.pid), "utf8");
+                  fs.renameSync(tmpClaim, lockPath);
+                  acquired = true;
+                }
+              }
+            } catch (statErr) {
+              if (statErr.code !== "ENOENT") throw statErr;
+            }
+          }
+        } finally {
+          try { fs.unlinkSync(tmpReclaim); } catch {}
+          if (ownedReclaim) {
+            try {
+              const reclaimContent = fs.readFileSync(reclaimPath, "utf8").trim();
+              if (reclaimContent === String(process.pid)) fs.unlinkSync(reclaimPath);
+            } catch {}
+          }
+        }
+        if (acquired) break;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, DELAY_MS);
+    }
+  }
+  if (!acquired) {
+    throw new Error(`withStateLock: could not acquire lock at ${lockPath} after ${RETRIES} retries`);
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      const content = fs.readFileSync(lockPath, "utf8");
+      if (content.trim() === String(process.pid)) {
+        fs.unlinkSync(lockPath);
+      }
+    } catch {}
+  }
+}
+
+function saveStateRaw(state, stateDir) {
   fs.mkdirSync(stateDir, { recursive: true });
   const next = {
     ...state,
     updatedAt: new Date().toISOString(),
   };
-  fs.writeFileSync(getStatePath(stateDir), JSON.stringify(next, null, 2) + "\n", "utf8");
+  const dest = getStatePath(stateDir);
+  const tmp = `${dest}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", "utf8");
+  fs.renameSync(tmp, dest);
   return next;
+}
+
+export function saveState(state, stateDir = getDefaultStateDir()) {
+  return withStateLock(stateDir, () => saveStateRaw(state, stateDir));
+}
+
+export function updateState(fn, stateDir = getDefaultStateDir()) {
+  return withStateLock(stateDir, () => {
+    const current = loadState(stateDir);
+    return saveStateRaw(fn(current), stateDir);
+  });
+}
+
+export function updateStateRateLimits(rateLimits, stateDir = getDefaultStateDir()) {
+  return updateState((current) => recordRateLimits(current, rateLimits), stateDir);
 }
 
 /**
@@ -263,6 +384,47 @@ export function formatShortStatus(state, config, { now = new Date() } = {}) {
   if (authExpired.length > 0) segments.push(`auth_expired=${authExpired.join(",")}`);
 
   return segments.join(" · ") || "no_providers";
+}
+
+/**
+ * Parses Claude Code statusLine JSON piped to stdin.
+ * Returns { five_hour?, seven_day? } with { used_percentage, resets_at } or null if absent/malformed.
+ */
+export function parseStatuslineInput(text) {
+  if (!text || !text.trim()) return null;
+  try {
+    const data = JSON.parse(text.trim());
+    if (!data || typeof data !== "object") return null;
+    const rl = data.rate_limits;
+    if (!rl || typeof rl !== "object") return null;
+    const result = {};
+    for (const window of ["five_hour", "seven_day"]) {
+      const w = rl[window];
+      if (!w || typeof w !== "object") continue;
+      if (typeof w.used_percentage !== "number" || !Number.isFinite(w.used_percentage) ||
+          w.used_percentage < 0 || w.used_percentage > 100) continue;
+      if (typeof w.resets_at !== "string" && typeof w.resets_at !== "number") continue;
+      result[window] = { used_percentage: w.used_percentage, resets_at: w.resets_at };
+    }
+    return Object.keys(result).length > 0 ? result : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns a new state object with rate_limits merged in from a statusLine event.
+ * Does NOT mutate state or write to disk — caller must call saveState if persisting.
+ */
+export function recordRateLimits(state, rateLimits, { now = new Date() } = {}) {
+  return {
+    ...state,
+    rate_limits: {
+      ...rateLimits,
+      checkedAt: now.toISOString(),
+      source: "claude_statusline",
+    },
+  };
 }
 
 /**

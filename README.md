@@ -183,7 +183,30 @@ This registers `openclaw-sub` in `plugins.entries["openclaw-sub"]` inside `~/.op
 | `clawsub run "…"` | Route a prompt through the chain manually |
 | `clawsub version` | Installed versions of clawsub, OpenClaw, and all CLIs |
 | `clawsub reset [provider]` | Clear all or one provider's cooldown state |
+| `clawsub statusline [--record] [--json]` | Parse Claude Code `statusLine` hook input; render short status + live 5h/7d quota % |
 | `clawsub uninstall` | Restore original `openclaw.json`; remove clawsub shims |
+
+### `clawsub statusline` — passive Claude rate-limit telemetry
+
+Claude Code fires `statusLine` hooks after every response and passes live quota data as JSON on stdin.
+Wire `clawsub statusline` as a Claude Code status-line hook to surface quota usage in your terminal
+and optionally persist it to `~/.openclaw/clawsub-state.json` for CS-53's quota telemetry pipeline.
+
+**`~/.claude/settings.json` snippet:**
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "clawsub statusline --record"
+  }
+}
+```
+
+With `--record`, each call atomically persists `rate_limits` (`five_hour`, `seven_day` —
+`used_percentage`, `resets_at`, `checkedAt`, `source: "claude_statusline"`) into
+`~/.openclaw/clawsub-state.json`.  Omit `--record` for read-only display.  Add `--json` to get
+machine-readable output.
 
 ### `clawsub status` example output
 
