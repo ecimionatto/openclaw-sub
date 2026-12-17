@@ -6247,6 +6247,71 @@ test("withStateLock: recovers when .reclaim is left by a crashed reclaimer", () 
   }
 });
 
+test("withStateLock: recovers when .reclaim is empty (crash between O_CREAT and write)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-empty-reclaim-"));
+  try {
+    const lockPath = path.join(tmpDir, "clawsub-state.json.lock");
+    const reclaimPath = `${lockPath}.reclaim`;
+    const deadChild = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+    fs.writeFileSync(lockPath, String(deadChild.pid), "utf8");
+    const past = new Date(Date.now() - 10000);
+    fs.utimesSync(lockPath, past, past);
+    // Plant an empty .reclaim — simulates a crash between O_CREAT and the PID write
+    fs.writeFileSync(reclaimPath, "", "utf8");
+    const result = updateState((s) => ({ ...s, _emptyReclaimTest: true }), tmpDir);
+    assert.ok(result._emptyReclaimTest, "updateState must succeed when .reclaim is empty");
+    assert.ok(!fs.existsSync(reclaimPath), ".reclaim must be cleaned up");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("withStateLock: concurrent contenders on a zombie .reclaim do not both acquire the main lock", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-conc-reclaim-"));
+  const stateMjsPath = fileURLToPath(new URL("../src/state.mjs", import.meta.url));
+  const helperPath = path.join(tmpDir, "reclaim-helper.mjs");
+  const doneA = path.join(tmpDir, "done-a");
+  const doneB = path.join(tmpDir, "done-b");
+  // Writer A sets providers.reclaimA; writer B sets rate_limits — both fields survive loadState
+  fs.writeFileSync(helperPath, [
+    "import fs from 'node:fs';",
+    "import { updateState } from " + JSON.stringify(stateMjsPath) + ";",
+    "const [,, stateDir, writer, doneFile] = process.argv;",
+    "updateState((s) => {",
+    "  if (writer === 'A') s.providers.reclaimA = { status: 'done' };",
+    "  if (writer === 'B') s.rate_limits = { five_hour: { used_percentage: 77, resets_at: Date.now() + 3600000 } };",
+    "  return s;",
+    "}, stateDir);",
+    "if (doneFile) fs.writeFileSync(doneFile, '1');",
+  ].join("\n"));
+
+  try {
+    const lockPath = path.join(tmpDir, "clawsub-state.json.lock");
+    const reclaimPath = `${lockPath}.reclaim`;
+    const deadChild = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+    // Plant stale main lock and zombie .reclaim so both helpers enter stale-lock recovery
+    fs.writeFileSync(lockPath, String(deadChild.pid), "utf8");
+    const past = new Date(Date.now() - 10000);
+    fs.utimesSync(lockPath, past, past);
+    fs.writeFileSync(reclaimPath, String(deadChild.pid), "utf8");
+
+    spawn(process.execPath, [helperPath, tmpDir, "A", doneA], { stdio: "ignore" });
+    spawn(process.execPath, [helperPath, tmpDir, "B", doneB], { stdio: "ignore" });
+    const deadline = Date.now() + 10000;
+    while ((!fs.existsSync(doneA) || !fs.existsSync(doneB)) && Date.now() < deadline) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+    assert.ok(fs.existsSync(doneA), "writer A must complete");
+    assert.ok(fs.existsSync(doneB), "writer B must complete");
+    const final = loadState(tmpDir);
+    assert.ok(final.providers.reclaimA, "writer A's provider key must survive");
+    assert.ok(final.rate_limits?.five_hour, "writer B's rate_limits must survive");
+    assert.equal(final.rate_limits.five_hour.used_percentage, 77, "rate_limits value must be exact");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
 test("CS-70: resolvePATHDirs probes openclaw and clawsub binaries using distinct temp dirs", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs70-probe-"));
   const ocDir = path.join(tmpDir, "oc-bin");

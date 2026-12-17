@@ -226,13 +226,28 @@ function withStateLock(stateDir, fn) {
           }
         } catch (re) {
           if (re.code !== "EEXIST") throw re;
-          // .reclaim left by a crashed reclaimer — if owner is dead, clear it so next retry can reclaim
+          // Atomically steal .reclaim so only one contender can clean it up.
+          // This prevents two contenders from both observing the same dead PID and
+          // the second one unlinking a newly-acquired live claim.
+          const tmpDead = `${reclaimPath}.dead.${process.pid}`;
+          let restored = false;
           try {
-            const reclaimPid = parseInt(fs.readFileSync(reclaimPath, "utf8").trim(), 10);
-            if (!isNaN(reclaimPid) && !isPidAlive(reclaimPid)) {
-              try { fs.unlinkSync(reclaimPath); } catch {}
+            fs.renameSync(reclaimPath, tmpDead);
+            try {
+              const content = fs.readFileSync(tmpDead, "utf8").trim();
+              const reclaimPid = parseInt(content, 10);
+              if (!isNaN(reclaimPid) && isPidAlive(reclaimPid)) {
+                // Accidentally stole a live reclaimer; try to restore it
+                try { fs.renameSync(tmpDead, reclaimPath); restored = true; } catch {}
+              }
+              // else: empty content (crash between O_CREAT and write) or dead PID — safe to remove
+            } finally {
+              if (!restored) try { fs.unlinkSync(tmpDead); } catch {}
             }
-          } catch {}
+          } catch (err) {
+            if (err.code !== "ENOENT") throw err;
+            // Another contender already atomically cleaned it up — OK
+          }
         }
         if (acquired) break;
       }
