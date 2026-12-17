@@ -106,6 +106,9 @@ export const PROVIDERS = {
     buildCommand(prompt, opts = {}) {
       const bin = opts.binary || "agy";
       const args = ["-p", prompt];
+      if (opts.model) {
+        args.push("--model", opts.model);
+      }
       if (opts.workspace) {
         args.push("--workspace", opts.workspace);
       }

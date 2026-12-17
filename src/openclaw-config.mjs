@@ -486,7 +486,11 @@ export function runDoctor(opts = {}) {
     if (!p.installed) {
       issues.push(`${p.name} (\`${p.binary}\`) is not installed. Install: ${p.installHint}`);
     } else if (opts.probe && p.probe && p.probe.status !== "success") {
-      issues.push(`${p.name} (\`${p.binary}\`) probe failed (${p.probe.status}). Run: ${p.loginHint}`);
+      if (p.probe.status === "quota") {
+        issues.push(`${p.name} (\`${p.binary}\`) is quota-limited. Wait for quota reset or switch models; consider adding a fallback provider.`);
+      } else {
+        issues.push(`${p.name} (\`${p.binary}\`) probe failed (${p.probe.status}). Run: ${p.loginHint}`);
+      }
     } else if (!opts.probe && !p.configured) {
       issues.push(`${p.name} (\`${p.binary}\`) is installed but not logged in. Run: ${p.loginHint}`);
     }

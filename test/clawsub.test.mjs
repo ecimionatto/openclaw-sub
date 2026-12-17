@@ -6264,3 +6264,47 @@ test("CS-70: doctor CLI renders headless auth guidance when SSH_CONNECTION is se
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+// CS-71: dynamic version, quota probe hint, agy --model forwarding
+test("CS-71: CLAWSUB_VERSION matches package.json version at runtime", () => {
+  const pkgPath = fileURLToPath(new URL("../package.json", import.meta.url));
+  const pkgVersion = JSON.parse(fs.readFileSync(pkgPath, "utf8")).version;
+  assert.equal(CLAWSUB_VERSION, pkgVersion, `CLAWSUB_VERSION must equal package.json version; got ${CLAWSUB_VERSION}, expected ${pkgVersion}`);
+});
+
+test("CS-71: runDoctor --probe emits quota/cooldown hint (not loginHint) when probe.status is quota", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs71-doctor-quota-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["claude"], workspace: tmpDir })
+    );
+    const mockRunner = () => ({ exitCode: 1, stdout: "", stderr: "quota exceeded for project", latencyMs: 10, error: null });
+    const report = runDoctor({
+      stateDir: tmpDir,
+      homeDir: tmpDir,
+      probe: true,
+      commandRunner: mockRunner,
+    });
+    const issue = report.issues.find((i) => /claude/i.test(i));
+    assert.ok(issue, `expected an issue mentioning claude; issues: ${JSON.stringify(report.issues)}`);
+    assert.ok(
+      /quota/i.test(issue) && !/complete browser sign-in/i.test(issue),
+      `quota probe issue must mention quota (not loginHint); got: ${issue}`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CS-71: agy buildCommand forwards --model flag when opts.model is provided", () => {
+  const result = PROVIDERS.agy.buildCommand("hello", { model: "gemini-2.0-flash" });
+  assert.ok(result.args.includes("--model"), "args must include --model flag");
+  const modelIdx = result.args.indexOf("--model");
+  assert.equal(result.args[modelIdx + 1], "gemini-2.0-flash", "args must include the model value after --model");
+});
+
+test("CS-71: agy buildCommand omits --model flag when opts.model is not provided", () => {
+  const result = PROVIDERS.agy.buildCommand("hello", {});
+  assert.ok(!result.args.includes("--model"), "args must not include --model when model not provided");
+});

@@ -4,7 +4,9 @@ import path from "node:path";
 import { PROVIDERS, defaultCommandRunner, detectBinary } from "./providers.mjs";
 import { getDefaultStateDir } from "./state.mjs";
 
-export const CLAWSUB_VERSION = "0.3.0";
+export const CLAWSUB_VERSION = JSON.parse(
+  fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")
+).version;
 
 /**
  * Known-good compatible version matrix and npm package names.
