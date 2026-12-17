@@ -5910,6 +5910,66 @@ test("baton handoff: empty buffer with valid counter — eviction-only handoff s
   });
 }
 
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const pkgJson = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+
+test("CS-66: openclaw.plugin.json has skills field pointing to ./skills", () => {
+  const p = JSON.parse(fs.readFileSync(path.join(repoRoot, "openclaw.plugin.json"), "utf8"));
+  assert.ok(Array.isArray(p.skills), "openclaw.plugin.json missing skills array");
+  assert.ok(p.skills.includes("./skills"), 'skills must include "./skills"');
+});
+
+test("CS-66: .claude-plugin/plugin.json exists and has native Claude Code schema with skill directories", () => {
+  const pluginPath = path.join(repoRoot, ".claude-plugin", "plugin.json");
+  assert.ok(fs.existsSync(pluginPath), ".claude-plugin/plugin.json missing");
+  const p = JSON.parse(fs.readFileSync(pluginPath, "utf8"));
+  assert.ok(p.name, "plugin.json missing name");
+  assert.ok(Array.isArray(p.skills) && p.skills.length > 0, "plugin.json missing skills");
+  for (const skillDir of p.skills) {
+    assert.strictEqual(typeof skillDir, "string", "plugin.json skills entries must be directory path strings");
+    const absSkillDir = path.resolve(repoRoot, skillDir);
+    assert.ok(fs.existsSync(absSkillDir), `skill directory missing: ${skillDir}`);
+    const hasSkillMd = fs.readdirSync(absSkillDir, { withFileTypes: true }).some(
+      (e) => e.isDirectory() && fs.existsSync(path.join(absSkillDir, e.name, "SKILL.md"))
+    );
+    assert.ok(hasSkillMd, `no subdirectory with SKILL.md found in skill directory: ${skillDir}`);
+  }
+});
+
+test("CS-66: .claude-plugin/plugin.json version matches package.json", () => {
+  const p = JSON.parse(fs.readFileSync(path.join(repoRoot, ".claude-plugin", "plugin.json"), "utf8"));
+  assert.equal(p.version, pkgJson.version, ".claude-plugin/plugin.json version out of sync with package.json");
+});
+
+test("CS-66: .claude-plugin/marketplace.json exists and has valid native marketplace structure", () => {
+  const mktPath = path.join(repoRoot, ".claude-plugin", "marketplace.json");
+  assert.ok(fs.existsSync(mktPath), ".claude-plugin/marketplace.json missing");
+  const m = JSON.parse(fs.readFileSync(mktPath, "utf8"));
+  assert.ok(m.name, "marketplace.json missing name");
+  assert.ok(m.owner && typeof m.owner === "object", "marketplace.json missing owner object");
+  assert.ok(Array.isArray(m.plugins) && m.plugins.length > 0, "marketplace.json missing plugins array");
+  for (const plugin of m.plugins) {
+    assert.ok(plugin.name, "marketplace plugin entry missing name");
+    assert.ok(plugin.source, "marketplace plugin entry missing source");
+  }
+});
+
+test("CS-66: package.json files includes skills/", () => {
+  assert.ok(Array.isArray(pkgJson.files) && pkgJson.files.includes("skills/"), 'package.json files missing "skills/"');
+});
+
+test("CS-66: .well-known/agent.json (backward compat) still exists", () => {
+  assert.ok(fs.existsSync(path.join(repoRoot, ".well-known", "agent.json")), ".well-known/agent.json (backward compat) missing");
+});
+
+test("CS-66: package.json files includes .claude-plugin/", () => {
+  assert.ok(Array.isArray(pkgJson.files) && pkgJson.files.includes(".claude-plugin/"), 'package.json files missing ".claude-plugin/"');
+});
+
+test("CS-66: package.json files includes .well-known/", () => {
+  assert.ok(Array.isArray(pkgJson.files) && pkgJson.files.includes(".well-known/"), 'package.json files missing ".well-known/"');
+});
+
 test("CS-70: resolvePATHDirs probes openclaw and clawsub binaries using distinct temp dirs", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs70-probe-"));
   const ocDir = path.join(tmpDir, "oc-bin");

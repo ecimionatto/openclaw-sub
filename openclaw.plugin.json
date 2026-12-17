@@ -12,6 +12,7 @@
   "activation": {
     "onStartup": false
   },
+  "skills": ["./skills"],
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
