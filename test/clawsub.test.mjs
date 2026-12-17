@@ -5543,6 +5543,35 @@ test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
   assert.ok(ciYml.includes("check-pack:"), "ci.yml must have a check-pack job");
 });
 
+test("README Architecture Mermaid: both cooldown edges present and special-char labels quoted", () => {
+  const readme = fs.readFileSync(
+    new URL("../README.md", import.meta.url).pathname,
+    "utf8"
+  );
+  const archSection = readme.match(/^## Architecture\b[\s\S]*?(?=\n## |\n# |$(?![\r\n]))/m)?.[0] ?? '';
+  assert.ok(archSection, "README must have an ## Architecture section");
+  const archMatch = archSection.match(/```mermaid\n([\s\S]*?)```/);
+  assert.ok(archMatch, "Architecture section must contain a mermaid block");
+  const block = archMatch[1];
+
+  const edgeLabels = [...block.matchAll(/-->\s*\|([^|]+)\|/g)].map(m => m[1]);
+  const primaryCooldown = edgeLabels.find(l => l.includes("cooldown") && l.includes("5h"));
+  const fallbackCooldown = edgeLabels.find(l => l.includes("cooldown") && l.includes("Fallback"));
+  assert.ok(primaryCooldown,
+    `Architecture diagram must have a primary 5h cooldown edge; found: ${JSON.stringify(edgeLabels)}`);
+  assert.ok(fallbackCooldown,
+    `Architecture diagram must have a fallback cooldown edge; found: ${JSON.stringify(edgeLabels)}`);
+
+  for (const label of edgeLabels) {
+    if (/[()#]/.test(label)) {
+      assert.ok(
+        label.startsWith('"') && label.endsWith('"'),
+        `Mermaid edge label with special chars must be quoted: |${label}|`
+      );
+    }
+  }
+});
+
 test("compactBatonSession: condenses older turns into summary, keeps maxTurns verbatim", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-"));
   const store = { sessions: {} };
