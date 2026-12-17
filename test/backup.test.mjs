@@ -1187,9 +1187,8 @@ test("planRestore rejects ancestor symlink under controlled roots (homeDir)", ()
 });
 
 test("planRestore rejects external ancestor symlink that redirects only the workspace", () => {
-  // /tmp/link -> /tmp/other with workspace=/tmp/link/workspace must be rejected because
-  // the symlink redirects only workspace, not homeDir/stateDir (unlike macOS /tmp -> /private/tmp
-  // which is an OS-level redirect that all controlled roots share).
+  // /outer/link -> /outer/other with workspace=/outer/link/workspace must be rejected;
+  // the symlink is not a direct child of / so it cannot be a trusted OS-level alias.
   const tmp = tmpDir();
   const { stateDir, homeDir } = makeFixture(tmp);
   const outputPath = path.join(tmp, "backup-ext-anc.tar.gz");
@@ -1213,6 +1212,68 @@ test("planRestore rejects external ancestor symlink that redirects only the work
     );
   } finally {
     fs.rmSync(outerBase, { recursive: true, force: true });
+  }
+});
+
+test("planRestore rejects external ancestor symlink shared by workspace and stateDir", () => {
+  // /outer/link -> /outer/other with workspace=/outer/link/workspace AND
+  // stateDir=/outer/link/state must be rejected — the symlink redirects multiple
+  // controlled roots, which the old countThrough heuristic incorrectly allowed.
+  const tmp = tmpDir();
+  const { homeDir } = makeFixture(tmp);
+  const { workspace: baseWorkspace, stateDir: baseStateDir } = makeFixture(tmp);
+  const outputPath = path.join(tmp, "backup-dual-anc.tar.gz");
+  createBackup({ stateDir: baseStateDir, workspace: baseWorkspace, outputPath, homeDir });
+
+  const outerBase = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-dual-"));
+  const otherDir = path.join(outerBase, "other");
+  fs.mkdirSync(otherDir, { recursive: true });
+  const linkPath = path.join(outerBase, "link");
+  fs.symlinkSync(otherDir, linkPath);
+  const symlinkWorkspace = path.join(linkPath, "workspace");
+  const symlinkState = path.join(linkPath, "state");
+  fs.mkdirSync(symlinkWorkspace, { recursive: true });
+  fs.mkdirSync(symlinkState, { recursive: true });
+
+  try {
+    assert.throws(
+      () =>
+        planRestore({
+          archivePath: outputPath,
+          stateDir: symlinkState,
+          workspace: symlinkWorkspace,
+          homeDir,
+        }),
+      /symlink/,
+      "restore with both workspace and stateDir under external ancestor symlink must be rejected"
+    );
+  } finally {
+    fs.rmSync(outerBase, { recursive: true, force: true });
+  }
+});
+
+test("planRestore allows workspace under top-level OS symlink (macOS /tmp)", () => {
+  // On macOS, /tmp is a symlink to /private/tmp — a trusted OS-level alias whose
+  // parent is /. Restore into a workspace under /tmp must succeed.
+  // On Linux, /tmp is a real directory; this test still validates the path without
+  // exercising the symlink branch.
+  const tmp = tmpDir();
+  const { stateDir, homeDir } = makeFixture(tmp);
+
+  const workspaceBase = fs.mkdtempSync(path.join("/tmp", "clawsub-macos-"));
+  const workspace = path.join(workspaceBase, "workspace");
+  fs.mkdirSync(workspace, { recursive: true });
+
+  const outputPath = path.join(tmp, "backup-macos-tmp.tar.gz");
+  createBackup({ stateDir, workspace, outputPath, homeDir });
+
+  try {
+    assert.doesNotThrow(
+      () => planRestore({ archivePath: outputPath, stateDir, workspace, homeDir }),
+      "restore into workspace under top-level /tmp symlink must be allowed"
+    );
+  } finally {
+    fs.rmSync(workspaceBase, { recursive: true, force: true });
   }
 });
 

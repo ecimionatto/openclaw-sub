@@ -405,15 +405,13 @@ function checkDestForSymlinks(absPath, controlledRoots = []) {
       if (st.isSymbolicLink()) {
         if (p !== targetPath) {
           if (!isUnderControlledRoot(p)) {
-            // External ancestor symlink. OS-level symlinks (macOS /tmp -> /private/tmp,
-            // /var -> /private/var) affect ALL controlled roots; user-created symlinks that
-            // redirect only the workspace path affect <= 1 root. Reject the latter.
-            const pWithSep = p + path.sep;
-            const countThrough = resolvedRoots.filter((r) => r === p || r.startsWith(pWithSep)).length;
-            if (countThrough <= 1) {
+            // External ancestor symlink. Trust only direct children of the filesystem
+            // root (e.g., macOS /tmp -> /private/tmp, /var -> /private/var) — OS-created
+            // aliases that unprivileged users cannot place or redirect.
+            if (path.dirname(p) !== path.sep) {
               throw new Error(`Destination ancestor symlink redirects outside controlled roots: ${p}`);
             }
-            break;
+            break; // trusted OS-level alias
           }
           throw new Error(`Destination ancestor is a symlink: ${p}`);
         }
