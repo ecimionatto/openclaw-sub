@@ -6074,13 +6074,31 @@ test("CS-70: formatAuthRemediation auto-selects hint via envGetter — empty env
   assert.ok(formatAuthRemediation("claude", { envGetter: sshWithDisplay }).headlessLoginHint, "SSH+DISPLAY → headless (SSH wins) → hint must be present");
 });
 
-test("CS-70: formatAuthRemediation headlessLoginHint is suitable for doctor user-visible output", () => {
-  const sshEnv = (k) => k === "SSH_CONNECTION" ? "10.0.0.1 22 10.0.0.2 1234" : undefined;
-  for (const id of ["claude", "codex", "agy"]) {
-    const { headlessLoginHint } = formatAuthRemediation(id, { envGetter: sshEnv });
-    assert.ok(headlessLoginHint, `${id}: must have hint for doctor display`);
-    const doctorLine = `    💡 Headless auth: ${headlessLoginHint}`;
-    assert.ok(doctorLine.includes("Headless auth:"), `${id}: doctor line must include 'Headless auth:' label`);
-    assert.ok(doctorLine.length < 300, `${id}: doctor line must be a reasonable length for terminal display`);
+test("CS-70: doctor CLI renders headless auth guidance when SSH_CONNECTION is set", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-doctor-headless-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["claude"], workspace: tmpDir })
+    );
+    const mockBinDir = path.join(tmpDir, "bin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\necho 'openclaw 1.0.0'\nexit 0\n", { mode: 0o755 });
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "doctor"], {
+      env: {
+        PATH: `${mockBinDir}:${process.env.PATH}`,
+        CLAWSUB_HOME: tmpDir,
+        HOME: tmpDir,
+        SSH_CONNECTION: "10.0.0.1 22 10.0.0.2 1234",
+      },
+      encoding: "utf8",
+    });
+    assert.ok(
+      result.stdout.includes("Headless auth:"),
+      `doctor stdout must include 'Headless auth:' guidance when SSH_CONNECTION is set; stdout: ${result.stdout}`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
