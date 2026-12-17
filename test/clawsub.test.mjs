@@ -671,12 +671,12 @@ test("versioning, skill installer, and Ubuntu OpenClaw installer work end-to-end
   const compatLineMatches = frontmatterLines.filter(l => l.startsWith("compatibility:"));
   assert.equal(compatLineMatches.length, 1, "SKILL.md frontmatter must have exactly one compatibility field");
   const compatLine = compatLineMatches[0];
-  assert.ok(!/^\s*\[/.test(compatLine.replace(/^compatibility:\s*/, "")),
-    "compatibility field must be a plain string, not a YAML flow sequence");
+  assert.ok(!/^\s*[\[{]/.test(compatLine.replace(/^compatibility:\s*/, "")),
+    "compatibility field must be a plain string, not a YAML flow sequence or mapping");
   // Split on ";" so each command-to-version pairing is verified independently (swapping versions must fail)
   const compatParts = compatLine.split(";");
   const npxCompatPart = compatParts.find(p => p.includes("npx skills add"));
-  assert.ok(npxCompatPart && />=22\.20(?!\d)/.test(npxCompatPart),
+  assert.ok(npxCompatPart && />=22\.20(?![\d.])/.test(npxCompatPart),
     "frontmatter compatibility must pair `npx skills add` with >=22.20 in its own segment");
   assert.ok(npxCompatPart && !/>=18(?![\d.])/.test(npxCompatPart),
     "frontmatter compatibility must not assign >=18 to `npx skills add` (swapped-version guard)");
@@ -707,7 +707,7 @@ test("versioning, skill installer, and Ubuntu OpenClaw installer work end-to-end
   assert.ok(npxSkillsRow && npxSkillsRow.includes("|") && npxSkillsRow.includes("npx skills add"),
     "Section 5 must have a Markdown table row (|...|) for `npx skills add` immediately after the separator");
   const npxCells = npxSkillsRow.replace(/^>\s*/, "").split("|");
-  assert.ok(npxCells[2] && /(?<!\d)22\.20(?!\d)/.test(npxCells[2]),
+  assert.ok(npxCells[2] && /(?<!\d)22\.20(?![\d.])/.test(npxCells[2]),
     "Section 5: 22.20 must appear as the exact minimum version in the `npx skills add` row version cell");
 
   // clawsub install-skill row must be contiguous; version cell exactly 18 (not 18.5 or 180)
@@ -722,11 +722,11 @@ test("versioning, skill installer, and Ubuntu OpenClaw installer work end-to-end
   // (guards against reversed guidance such as "Use `npx skills add` instead of `clawsub install-skill`")
   const fallbackLine = sec5Lines.find(l =>
     /skip\s+`npx\s+skills\s+add`/i.test(l) &&
-    /use\s+`clawsub\s+install-skill`/i.test(l) &&
-    (l.includes("22.19") || l.includes("below 22.20") || /18[–\-]22/.test(l))
+    /(?<!not )use\s+`clawsub\s+install-skill`/i.test(l) &&
+    /18[–\-]22\.19/.test(l)
   );
   assert.ok(fallbackLine,
-    "Section 5 must direct users below Node 22.20 to skip `npx skills add` and use `clawsub install-skill`");
+    "Section 5 must affirmatively direct users on Node 18–22.19 to skip `npx skills add` and use `clawsub install-skill`");
 
   // 3. Ubuntu installer dry-run and mocked execution with version pinning
   const dry = installOpenClawUbuntu({
