@@ -8,7 +8,7 @@ import {
   saveBatonStore,
 } from "../src/baton.mjs";
 import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
-import { PROVIDERS, detectBinary, inspectProvider } from "../src/providers.mjs";
+import { PROVIDERS, detectBinary, inspectProvider, formatAuthRemediation } from "../src/providers.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import {
@@ -533,6 +533,12 @@ function cmdDoctor(flags) {
       console.log(
         `Provider [${p.id}]${optTag}: ${p.installed ? `✓ ${p.version}` : "✗ missing"} · ${authLabel} · ${p.headlessSafe ? "✓ headless-safe" : "⚠ check headless settings"}`
       );
+      if (!p.configured) {
+        const { headlessLoginHint } = formatAuthRemediation(p.id);
+        if (headlessLoginHint) {
+          console.log(`    💡 Headless auth: ${headlessLoginHint}`);
+        }
+      }
     }
   }
 

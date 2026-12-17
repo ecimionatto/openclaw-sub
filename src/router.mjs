@@ -5,7 +5,7 @@ import {
   recordMidTurnCreditExhaustion,
   saveBatonStore,
 } from "./baton.mjs";
-import { PROVIDERS, defaultCommandRunner, detectBinary } from "./providers.mjs";
+import { PROVIDERS, defaultCommandRunner, detectBinary, formatAuthRemediation } from "./providers.mjs";
 import { computeCooldownUntil, isAuthError, isHeartbeatPrompt, isQuotaError } from "./quota.mjs";
 import { performance } from "node:perf_hooks";
 import {
@@ -202,13 +202,16 @@ export function routePrompt(prompt, opts = {}) {
     // 6b. Auth/credential failure → 6h cooldown, remediation hint
     if ((result.exitCode !== 0 || result.error) && isAuthError(combinedOutput)) {
       const until = new Date(now.getTime() + 6 * 3600_000);
+      const remediationHints = formatAuthRemediation(providerId);
+      const remediationStr = `${remediationHints.nativeHint}\n${remediationHints.openclawCommand}`;
       state.providers[entryKey] = {
         ...(state.providers[entryKey] || {}),
         status: "auth_expired",
         cooldownUntil: until.toISOString(),
         lastErrorAt: now.toISOString(),
         lastError: combinedOutput.slice(-400),
-        remediation: `openclaw models auth login --provider ${providerId} --force`,
+        remediation: remediationStr,
+        remediationHints,
       };
       dirtyProviderKeys.add(entryKey);
       stateDirty = true;
@@ -218,7 +221,8 @@ export function routePrompt(prompt, opts = {}) {
         status: "auth_expired",
         cooldownUntil: until.toISOString(),
         latencyMs: result.latencyMs,
-        remediation: `openclaw models auth login --provider ${providerId} --force`,
+        remediation: remediationStr,
+        remediationHints,
         error: combinedOutput.slice(-200),
       });
       if (effectiveFailover === false) { stoppedByFailover = true; break; }
@@ -421,9 +425,7 @@ export function routePrompt(prompt, opts = {}) {
   const authLines = authExpiredKeys
     .map((k) => {
       const rem = state.providers[k]?.remediation;
-      const hint = PROVIDERS[k]?.loginHint;
-      const hintPart = hint ? ` run \`${hint}\` then` : "";
-      return rem ? `  ${k}: auth_expired —${hintPart} run \`${rem}\`` : `  ${k}: auth_expired`;
+      return rem ? `  ${k}: auth_expired — ${rem}` : `  ${k}: auth_expired`;
     })
     .join("\n");
 

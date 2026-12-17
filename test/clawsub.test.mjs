@@ -55,7 +55,7 @@ import {
   compactBatonSession,
 } from "../src/baton.mjs";
 import { inspectOpenClawJson } from "../src/openclaw-config.mjs";
-import { inspectProvider } from "../src/providers.mjs";
+import { inspectProvider, formatAuthRemediation, isHeadless } from "../src/providers.mjs";
 import { generateSystemdService, installSystemdService, resolvePATHDirs, resolveConfigRoot } from "../src/ubuntu-systemd.mjs";
 import pluginEntry, { buildAgyCliBackend, parseAgyJsonlEvent, parseGeminiJsonlEvent, parseJSONL, resolveAgyCommand } from "../src/plugin.mjs";
 
@@ -66,6 +66,80 @@ test("isQuotaError detects Claude 5-hour/weekly limits, Codex 429s, and Gemini R
   assert.equal(isQuotaError("Error: HTTP 429 Too Many Requests"), true);
   assert.equal(isQuotaError("GoogleGenerativeAIError: ResourceExhausted: Quota exceeded"), true);
   assert.equal(isQuotaError("Normal assistant response with 200 OK"), false);
+});
+
+test("isQuotaError detects gRPC RESOURCE_EXHAUSTED, MODEL_CAPACITY_EXHAUSTED, bare limit, and Rate limit reached", () => {
+  assert.equal(isQuotaError("RESOURCE_EXHAUSTED: quota exceeded for project"), true);
+  assert.equal(isQuotaError('{"error":{"status":"RESOURCE_EXHAUSTED","message":"quota exceeded"}}'), true);
+  assert.equal(isQuotaError("Error: MODEL_CAPACITY_EXHAUSTED"), true);
+  assert.equal(isQuotaError("You’ve hit your limit"), true);
+  assert.equal(isQuotaError("You've hit your limit"), true);
+  assert.equal(isQuotaError("Rate limit reached for this model"), true);
+  assert.equal(isQuotaError("Normal assistant response with 200 OK"), false);
+  assert.equal(isQuotaError("The transfer rate limits this feature"), false);
+});
+
+test("isAuthError detects refresh_token_reused, OAuth token has expired, invalid_grant, and UNAUTHENTICATED", () => {
+  assert.equal(isAuthError("Error: refresh_token_reused - token already consumed"), true);
+  assert.equal(isAuthError("OAuth token has expired, please re-authenticate"), true);
+  assert.equal(isAuthError('{"error":"invalid_grant","error_description":"Token has been expired"}'), true);
+  assert.equal(isAuthError("UNAUTHENTICATED: Request had invalid authentication credentials"), true);
+  assert.equal(isAuthError("Normal assistant response with 200 OK"), false);
+  assert.equal(isAuthError("The unauthenticated endpoint returned data"), false);
+});
+
+test("formatAuthRemediation returns nativeHint and openclawCommand for known providers", () => {
+  const claude = formatAuthRemediation("claude");
+  assert.equal(claude.nativeHint, "claude login");
+  assert.equal(claude.openclawCommand, "openclaw models auth login --provider anthropic --force");
+
+  const codex = formatAuthRemediation("codex");
+  assert.equal(codex.nativeHint, "codex login");
+  assert.equal(codex.openclawCommand, "openclaw models auth login --provider codex --force");
+
+  const agy = formatAuthRemediation("agy");
+  assert.ok(agy.nativeHint.includes("agy"));
+  assert.equal(agy.openclawCommand, "openclaw models auth login --provider agy-cli --force");
+
+  const unknown = formatAuthRemediation("unknown-provider");
+  assert.equal(unknown.nativeHint, "unknown-provider login");
+  assert.equal(unknown.openclawCommand, "openclaw models auth login --provider unknown-provider --force");
+});
+
+test("routePrompt classifies refresh_token_reused output as auth_expired with 6h cooldown", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs67-"));
+  const origHome = process.env.HOME;
+  process.env.HOME = tmpDir;
+  try {
+    const mockRunner = () => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: "Error: refresh_token_reused - OAuth token already consumed",
+      latencyMs: 50,
+      timedOut: false,
+      error: null,
+    });
+    const before = Date.now();
+    const result = await routePrompt("test prompt", {
+      config: { promptTimeoutMs: 5000, workspace: tmpDir, chain: ["claude"], enableSessionBaton: false },
+      state: { providers: {} },
+      batonStore: {},
+      runner: mockRunner,
+    });
+    const attempt = result.attempts.find(a => a.provider === "claude");
+    assert.ok(attempt, "expected an attempt entry for claude");
+    assert.equal(attempt.status, "auth_expired");
+    const cooldownUntilMs = new Date(attempt.cooldownUntil).getTime();
+    assert.ok(cooldownUntilMs > before + 5.9 * 3600_000, "cooldownUntil should be at least 5.9h from now");
+    assert.ok(cooldownUntilMs < before + 6.1 * 3600_000, "cooldownUntil should be within 6.1h from now");
+    assert.ok(attempt.remediationHints?.nativeHint, "expected nativeHint in remediationHints");
+    assert.ok(attempt.remediationHints?.openclawCommand.includes("--provider anthropic"), "expected mapped OpenClaw provider ID in openclawCommand");
+    assert.ok(attempt.remediation.includes(attempt.remediationHints.nativeHint), "remediation should include nativeHint");
+    assert.ok(attempt.remediation.includes(attempt.remediationHints.openclawCommand), "remediation should include openclawCommand");
+  } finally {
+    process.env.HOME = origHome;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("parseResetTime parses same-day, next-day, multi-day date, and relative durations", () => {
@@ -359,7 +433,7 @@ test("routePrompt sets auth_expired status with 6h cooldown and remediation on a
   assert.equal(result.ok, false);
   assert.equal(result.attempts[0].status, "auth_expired");
   assert.ok(result.attempts[0].remediation.includes("openclaw models auth login"));
-  assert.ok(result.attempts[0].remediation.includes("--provider claude"));
+  assert.ok(result.attempts[0].remediation.includes("--provider anthropic"));
   assert.ok(result.attempts[0].remediation.includes("--force"));
   const cooldownUntil = new Date(state.providers.claude.cooldownUntil);
   assert.ok(cooldownUntil.getTime() - now.getTime() >= 6 * 3600_000 - 1000);
@@ -2494,7 +2568,7 @@ test("routePrompt preserves auth_expired status and remediation on second-turn c
     "skipped attempt must include remediation"
   );
   assert.ok(
-    turn2.output.includes("openclaw models auth login --provider claude --force"),
+    turn2.output.includes("openclaw models auth login --provider anthropic --force"),
     "human-readable output must reference remediation"
   );
 });
@@ -2518,8 +2592,72 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
       slice.includes(`[openclaw-sub](${repoUrl})`),
       `${list} entry must include the full markdown link [openclaw-sub](${repoUrl})`
     );
-    assert.ok(slice.includes("Suggested PR title"), `${list} subsection must have a Suggested PR title`);
-    assert.ok(slice.includes("Suggested PR body"), `${list} subsection must have a Suggested PR body`);
+    if (list === "awesome-claude-code") {
+      assert.ok(
+        !slice.includes("Suggested PR title"),
+        "awesome-claude-code must NOT use a PR-based recipe (upstream requires human web-form)"
+      );
+      assert.ok(
+        !slice.includes("Suggested PR body"),
+        "awesome-claude-code must NOT include a PR body template"
+      );
+      const sliceLines = slice.split('\n');
+      assert.ok(
+        sliceLines.some(line =>
+          /^>/.test(line) &&
+          /\[.*?\]\(https:\/\/github\.com\/hesreallyhim\/awesome-claude-code\/blob\/main\/CONTRIBUTING\.md\)[^(]*\(source,\s*\d{4}-\d{2}-\d{2}\)/.test(line)
+        ),
+        "awesome-claude-code source note must contain the official CONTRIBUTING.md Markdown link immediately followed by its dated citation within the blockquote"
+      );
+      const sourceNoteText = sliceLines.filter(l => /^>/.test(l)).map(l => l.replace(/^>\s*/, '')).join(' ');
+      assert.ok(
+        /\brequires?\s+human\s+web.?form\s+recommendations?\b/i.test(sourceNoteText),
+        "awesome-claude-code source note must expressly require human web-form recommendations"
+      );
+      assert.ok(
+        sliceLines.some(l => /- \[ \]/.test(l) && /\byou\s+are\s+submit\w*\b.*\bofficial web.?form\b/i.test(l)),
+        "awesome-claude-code must have a checklist item affirmatively requiring human submission via the official web form"
+      );
+      assert.ok(
+        sliceLines.some(l =>
+          /^- \[ \]/.test(l) &&
+          (/\bnot\s+a\s+PR\b/i.test(l) || /\bno\s+PR\b/i.test(l) || /\b(?:prohibit|forbid)\w*.*\bPR\b/i.test(l))
+        ),
+        "awesome-claude-code must explicitly prohibit pull request submissions"
+      );
+      assert.ok(
+        sliceLines.some(l =>
+          /^- \[ \]/.test(l) &&
+          /\bnot\b.*\bautomat\w+\s+(?:script|tool\w*|submission|bot)\b/i.test(l)
+        ),
+        "awesome-claude-code must explicitly prohibit automated submissions (e.g. 'not … automated script')"
+      );
+      assert.ok(
+        sliceLines.some(l => /- \[ \]/.test(l) && /concrete example/i.test(l) && /firsthand/i.test(l)),
+        "awesome-claude-code eligibility checklist must require a concrete firsthand example"
+      );
+      const repoEligLine = sliceLines.find(l => /- \[ \]/.test(l) && /repository eligibility/i.test(l));
+      assert.ok(repoEligLine, "awesome-claude-code must have a repository eligibility checklist item");
+      assert.ok(/\bverify\b.*\blicense\b/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require an explicit instruction to verify the license");
+      assert.ok(/default.?branch/i.test(repoEligLine), "awesome-claude-code eligibility checklist must specify the default branch for first-commit age");
+      assert.ok(/at least 14 days/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require first-commit age of AT LEAST 14 days");
+      assert.ok(/subsequent development/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require subsequent development activity");
+      assert.ok(/at least 100\b.*star/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require AT LEAST 100 stars as the alternative");
+      assert.ok(/release.?tag/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require release-tag evidence");
+      assert.ok(/recent.?commit/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require recent-commit evidence");
+      assert.ok(/\bfirst\s+commit\b/i.test(repoEligLine), "awesome-claude-code eligibility checklist must require first commit on the default branch");
+      assert.ok(/(either.*\bor\b)/i.test(repoEligLine), "awesome-claude-code eligibility checklist must use 'either … or' for the alternative eligibility criteria");
+      assert.ok(/\binclude\b/i.test(repoEligLine), "awesome-claude-code eligibility checklist must instruct to include release-tag and recent-commit as supporting evidence");
+      const readmePath = fileURLToPath(new URL("../README.md", import.meta.url));
+      const readme = fs.readFileSync(readmePath, "utf8");
+      assert.ok(
+        readme.match(/SOCIALIZATION\.md#awesome-claude-code/),
+        "README.md must link to the awesome-claude-code section of docs/SOCIALIZATION.md"
+      );
+    } else {
+      assert.ok(slice.includes("Suggested PR title"), `${list} subsection must have a Suggested PR title`);
+      assert.ok(slice.includes("Suggested PR body"), `${list} subsection must have a Suggested PR body`);
+    }
   }
 
   assert.ok(content.includes("## 6."), "SOCIALIZATION.md must contain Section 6 heading");
@@ -6106,5 +6244,198 @@ test("withStateLock: recovers when .reclaim is left by a crashed reclaimer", () 
     assert.ok(!fs.existsSync(reclaimPath), ".reclaim must be cleaned up after reclamation");
   } finally {
     fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("CS-70: resolvePATHDirs probes openclaw and clawsub binaries using distinct temp dirs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs70-probe-"));
+  const ocDir = path.join(tmpDir, "oc-bin");
+  const csDir = path.join(tmpDir, "cs-bin");
+  fs.mkdirSync(ocDir);
+  fs.mkdirSync(csDir);
+  try {
+    const fakeRunner = (cmd) => {
+      if (cmd.includes("which openclaw")) return path.join(ocDir, "openclaw");
+      if (cmd.includes("which clawsub")) return path.join(csDir, "clawsub");
+      if (/npm config get prefix/.test(cmd)) return path.join(tmpDir, "npm-global");
+      throw new Error("not found");
+    };
+    const dirs = resolvePATHDirs({ nodeBinDir: "/usr/bin", homeDir: tmpDir, runner: fakeRunner });
+    assert.ok(dirs.includes(ocDir), "openclaw dir must be included");
+    assert.ok(dirs.includes(csDir), "clawsub dir must be included");
+    assert.equal(dirs.filter((d) => d === ocDir).length, 1, "openclaw dir must not be duplicated");
+    assert.equal(dirs.filter((d) => d === csDir).length, 1, "clawsub dir must not be duplicated");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CS-70: resolvePATHDirs includes ~/.volta/bin and ~/.local/share/fnm when dirs exist", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs70-volta-"));
+  const voltaDir = path.join(tmpDir, ".volta", "bin");
+  const fnmDir = path.join(tmpDir, ".local", "share", "fnm");
+  fs.mkdirSync(voltaDir, { recursive: true });
+  fs.mkdirSync(fnmDir, { recursive: true });
+  try {
+    const fakeRunner = (cmd) => {
+      if (/npm config get prefix/.test(cmd)) return "/home/u/.npm-global";
+      throw new Error("not found");
+    };
+    const dirs = resolvePATHDirs({ nodeBinDir: "/usr/bin", homeDir: tmpDir, runner: fakeRunner });
+    assert.ok(dirs.includes(voltaDir), "~/.volta/bin must be included when it exists");
+    assert.ok(dirs.includes(fnmDir), "~/.local/share/fnm must be included when it exists");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CS-70: resolvePATHDirs excludes volta/fnm dirs when they do not exist", () => {
+  const fakeRunner = (cmd) => {
+    if (/npm config get prefix/.test(cmd)) return "/tmp/npm-global-cs70";
+    throw new Error("not found");
+  };
+  const dirs = resolvePATHDirs({ nodeBinDir: "/usr/bin", homeDir: "/nonexistent-home-cs70", runner: fakeRunner });
+  assert.ok(!dirs.some((d) => d.includes(".volta")), "volta dir must not appear when absent");
+  assert.ok(!dirs.some((d) => d.includes("fnm")), "fnm dir must not appear when absent");
+});
+
+test("CS-70: installSystemdService warns when DBUS_SESSION_BUS_ADDRESS is unset", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs70-dbus-"));
+  const result = installSystemdService({
+    nodeBinDir: "/usr/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    runner: () => {},
+    envGetter: (k) => {
+      if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+      return undefined;
+    },
+  });
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  const dbusWarn = result.warnings.find((w) => w.includes("DBUS_SESSION_BUS_ADDRESS"));
+  assert.ok(dbusWarn, "must warn on missing DBUS_SESSION_BUS_ADDRESS");
+  assert.ok(
+    dbusWarn.includes("export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus"),
+    "warning must include complete export command with correct XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS paths"
+  );
+});
+
+test("CS-70: installSystemdService does not warn DBUS when DBUS_SESSION_BUS_ADDRESS is set", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs70-dbus-ok-"));
+  const result = installSystemdService({
+    nodeBinDir: "/usr/bin",
+    dryRun: true,
+    homeDir: tmpDir,
+    checkGateway: false,
+    runner: () => {},
+    envGetter: (k) => {
+      if (k === "XDG_RUNTIME_DIR") return "/run/user/1000";
+      if (k === "DBUS_SESSION_BUS_ADDRESS") return "unix:path=/run/user/1000/bus";
+      return undefined;
+    },
+  });
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  const dbusWarn = result.warnings.find((w) => w.includes("DBUS_SESSION_BUS_ADDRESS"));
+  assert.ok(!dbusWarn, "must not warn DBUS when DBUS_SESSION_BUS_ADDRESS is set");
+});
+
+test("CS-70: formatAuthRemediation returns headlessLoginHint when isHeadless=true for claude/codex/agy", () => {
+  const claudeHeadless = formatAuthRemediation("claude", { isHeadless: true });
+  assert.ok(claudeHeadless.headlessLoginHint, "claude must have headlessLoginHint on headless");
+  assert.ok(
+    claudeHeadless.headlessLoginHint.includes("CLAUDE_CODE_OAUTH_TOKEN") ||
+    claudeHeadless.headlessLoginHint.includes("setup-token"),
+    "claude headless hint must reference token approach"
+  );
+
+  const codexHeadless = formatAuthRemediation("codex", { isHeadless: true });
+  assert.ok(codexHeadless.headlessLoginHint, "codex must have headlessLoginHint on headless");
+  assert.ok(
+    codexHeadless.headlessLoginHint.includes("device-auth") || codexHeadless.headlessLoginHint.includes("ssh -L"),
+    "codex headless hint must reference device-auth or port-forward"
+  );
+
+  const agyHeadless = formatAuthRemediation("agy", { isHeadless: true });
+  assert.ok(agyHeadless.headlessLoginHint, "agy must have headlessLoginHint on headless");
+  assert.ok(agyHeadless.headlessLoginHint.includes("NO_BROWSER"), "agy headless hint must reference NO_BROWSER");
+});
+
+test("CS-70: formatAuthRemediation omits headlessLoginHint when isHeadless=false (desktop)", () => {
+  const claudeDesktop = formatAuthRemediation("claude", { isHeadless: false });
+  assert.ok(!claudeDesktop.headlessLoginHint, "claude must not have headlessLoginHint on desktop");
+
+  const codexDesktop = formatAuthRemediation("codex", { isHeadless: false });
+  assert.ok(!codexDesktop.headlessLoginHint, "codex must not have headlessLoginHint on desktop");
+});
+
+test("CS-70: isHeadless returns true when SSH_CONNECTION set, false when DISPLAY or WAYLAND_DISPLAY set", () => {
+  assert.equal(
+    isHeadless((k) => k === "SSH_CONNECTION" ? "10.0.0.1 22 10.0.0.2 50000" : undefined),
+    true, "SSH_CONNECTION → headless"
+  );
+  assert.equal(
+    isHeadless((k) => k === "DISPLAY" ? ":0" : undefined),
+    false, "DISPLAY set → not headless"
+  );
+  assert.equal(
+    isHeadless((k) => k === "WAYLAND_DISPLAY" ? "wayland-0" : undefined),
+    false, "WAYLAND_DISPLAY set → not headless"
+  );
+  assert.equal(isHeadless(() => undefined), true, "no env vars → headless");
+});
+
+test("CS-70: formatAuthRemediation auto-selects hint via envGetter — SSH env → headless", () => {
+  const sshEnv = (k) => k === "SSH_CONNECTION" ? "10.0.0.1 22 10.0.0.2 1234" : undefined;
+  for (const id of ["claude", "codex", "agy"]) {
+    const r = formatAuthRemediation(id, { envGetter: sshEnv });
+    assert.ok(r.headlessLoginHint, `${id}: SSH_CONNECTION → headless → hint must be present`);
+    assert.ok(typeof r.headlessLoginHint === "string" && r.headlessLoginHint.length > 0, `${id}: headlessLoginHint must be non-empty string`);
+  }
+});
+
+test("CS-70: formatAuthRemediation auto-selects no hint via envGetter — display-only and wayland-only envs", () => {
+  const displayEnv = (k) => k === "DISPLAY" ? ":0" : undefined;
+  assert.ok(!formatAuthRemediation("claude", { envGetter: displayEnv }).headlessLoginHint, "DISPLAY-only → not headless → no hint");
+
+  const waylandEnv = (k) => k === "WAYLAND_DISPLAY" ? "wayland-0" : undefined;
+  assert.ok(!formatAuthRemediation("claude", { envGetter: waylandEnv }).headlessLoginHint, "WAYLAND-only → not headless → no hint");
+});
+
+test("CS-70: formatAuthRemediation auto-selects hint via envGetter — empty env and SSH+DISPLAY", () => {
+  const emptyEnv = () => undefined;
+  assert.ok(formatAuthRemediation("claude", { envGetter: emptyEnv }).headlessLoginHint, "empty env → headless → hint must be present");
+
+  // SSH_CONNECTION set → isHeadless=true regardless of DISPLAY
+  const sshWithDisplay = (k) => ({ SSH_CONNECTION: "1 2 3 4", DISPLAY: ":0" })[k];
+  assert.ok(formatAuthRemediation("claude", { envGetter: sshWithDisplay }).headlessLoginHint, "SSH+DISPLAY → headless (SSH wins) → hint must be present");
+});
+
+test("CS-70: doctor CLI renders headless auth guidance when SSH_CONNECTION is set", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-doctor-headless-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["claude"], workspace: tmpDir })
+    );
+    const mockBinDir = path.join(tmpDir, "bin");
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "openclaw"), "#!/bin/sh\necho 'openclaw 1.0.0'\nexit 0\n", { mode: 0o755 });
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "doctor"], {
+      env: {
+        PATH: `${mockBinDir}:${process.env.PATH}`,
+        CLAWSUB_HOME: tmpDir,
+        HOME: tmpDir,
+        SSH_CONNECTION: "10.0.0.1 22 10.0.0.2 1234",
+      },
+      encoding: "utf8",
+    });
+    assert.ok(
+      result.stdout.includes("Headless auth:"),
+      `doctor stdout must include 'Headless auth:' guidance when SSH_CONNECTION is set; stdout: ${result.stdout}`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

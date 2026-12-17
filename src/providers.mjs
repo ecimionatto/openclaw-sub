@@ -16,6 +16,7 @@ export const PROVIDERS = {
     binary: "claude",
     installHint: "npm install -g @anthropic-ai/claude-code",
     loginHint: "claude login",
+    headlessLoginHint: "Set CLAUDE_CODE_OAUTH_TOKEN=<token>  or run: claude setup-token",
     buildCommand(prompt, opts = {}) {
       const args = ["-p", "--output-format", "text"];
       if (opts.model) {
@@ -57,6 +58,7 @@ export const PROVIDERS = {
     binary: "codex",
     installHint: "npm install -g @openai/codex",
     loginHint: "codex login",
+    headlessLoginHint: "Run: codex login --device-auth  or forward port: ssh -L 1455:localhost:1455 <host>",
     buildCommand(prompt, opts = {}) {
       const args = ["exec", "--skip-git-repo-check"];
       if (opts.model) {
@@ -100,6 +102,7 @@ export const PROVIDERS = {
     altBinary: "gemini",
     installHint: "Install Antigravity CLI (`agy`) or Gemini CLI (`npm install -g @google/gemini-cli`)",
     loginHint: "agy (or `gemini`) and complete browser sign-in",
+    headlessLoginHint: "Run: NO_BROWSER=true gemini  (or: NO_BROWSER=true agy)",
     buildCommand(prompt, opts = {}) {
       const bin = opts.binary || "agy";
       const args = ["-p", prompt];
@@ -175,6 +178,38 @@ export const PROVIDERS = {
     },
   },
 };
+
+/**
+ * Returns native CLI re-authentication hint and the OpenClaw command for a provider.
+ * @param {string} providerId
+ * @returns {{ nativeHint: string, openclawCommand: string }}
+ */
+const OPENCLAW_PROVIDER_IDS = {
+  claude: "anthropic",
+  codex: "codex",
+  agy: "agy-cli",
+  ollama: "ollama",
+};
+
+export function isHeadless(envGetter = (k) => process.env[k]) {
+  const sshConn = envGetter("SSH_CONNECTION");
+  const display = envGetter("DISPLAY");
+  const waylandDisplay = envGetter("WAYLAND_DISPLAY");
+  return Boolean(sshConn) || (!display && !waylandDisplay);
+}
+
+export function formatAuthRemediation(providerId, opts = {}) {
+  const provider = PROVIDERS[providerId];
+  const nativeHint = provider?.loginHint ?? `${providerId} login`;
+  const openclawId = OPENCLAW_PROVIDER_IDS[providerId] ?? providerId;
+  const headless = opts.isHeadless !== undefined ? opts.isHeadless : isHeadless(opts.envGetter);
+  const headlessLoginHint = headless ? (provider?.headlessLoginHint ?? null) : null;
+  return {
+    nativeHint,
+    openclawCommand: `openclaw models auth login --provider ${openclawId} --force`,
+    ...(headlessLoginHint ? { headlessLoginHint } : {}),
+  };
+}
 
 /**
  * Checks if a binary exists on PATH and returns its version output.
