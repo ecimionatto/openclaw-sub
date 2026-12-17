@@ -205,48 +205,64 @@ function withStateLock(stateDir, fn) {
       if (e.code !== "EEXIST") throw e;
       if (i >= Math.floor(RETRIES / 2)) {
         const reclaimPath = `${lockPath}.reclaim`;
+        const tmpReclaim = `${reclaimPath}.pid.${process.pid}`;
+        let ownedReclaim = false;
         try {
-          fs.writeFileSync(reclaimPath, String(process.pid), { flag: "wx", encoding: "utf8" });
+          fs.writeFileSync(tmpReclaim, String(process.pid), "utf8");
           try {
-            const st = fs.statSync(lockPath);
-            if (Date.now() - st.mtimeMs > STALE_MS) {
-              const lockPid = parseInt(fs.readFileSync(lockPath, "utf8").trim(), 10);
-              if (!isNaN(lockPid) && !isPidAlive(lockPid)) {
-                const tmpClaim = `${lockPath}.claiming.${process.pid}`;
-                fs.writeFileSync(tmpClaim, String(process.pid), "utf8");
-                fs.renameSync(tmpClaim, lockPath);
-                acquired = true;
-              }
-            }
-          } catch (statErr) {
-            if (statErr.code !== "ENOENT") throw statErr;
-            // lock was released between EEXIST and stat — treat as normal contention
-          } finally {
-            try { fs.unlinkSync(reclaimPath); } catch {}
-          }
-        } catch (re) {
-          if (re.code !== "EEXIST") throw re;
-          // Atomically steal .reclaim so only one contender can clean it up.
-          // This prevents two contenders from both observing the same dead PID and
-          // the second one unlinking a newly-acquired live claim.
-          const tmpDead = `${reclaimPath}.dead.${process.pid}`;
-          let restored = false;
-          try {
-            fs.renameSync(reclaimPath, tmpDead);
+            fs.linkSync(tmpReclaim, reclaimPath);
+            ownedReclaim = true;
+          } catch (re) {
+            if (re.code !== "EEXIST") throw re;
+            // Pre-check before stealing: only steal if content is dead or empty
             try {
-              const content = fs.readFileSync(tmpDead, "utf8").trim();
+              const content = fs.readFileSync(reclaimPath, "utf8").trim();
               const reclaimPid = parseInt(content, 10);
-              if (!isNaN(reclaimPid) && isPidAlive(reclaimPid)) {
-                // Accidentally stole a live reclaimer; try to restore it
-                try { fs.renameSync(tmpDead, reclaimPath); restored = true; } catch {}
+              if (isNaN(reclaimPid) || !isPidAlive(reclaimPid)) {
+                const tmpDead = `${reclaimPath}.dead.${process.pid}`;
+                try {
+                  fs.renameSync(reclaimPath, tmpDead);
+                  const after = fs.readFileSync(tmpDead, "utf8").trim();
+                  const afterPid = parseInt(after, 10);
+                  if (!isNaN(afterPid) && isPidAlive(afterPid)) {
+                    // Raced with a new live reclaimer — restore without overwriting via linkSync
+                    try { fs.linkSync(tmpDead, reclaimPath); } catch {}
+                  }
+                } catch (stealErr) {
+                  if (stealErr.code !== "ENOENT") throw stealErr;
+                } finally {
+                  try { fs.unlinkSync(tmpDead); } catch {}
+                }
               }
-              // else: empty content (crash between O_CREAT and write) or dead PID — safe to remove
-            } finally {
-              if (!restored) try { fs.unlinkSync(tmpDead); } catch {}
+              // else: live reclaimer — do not interfere
+            } catch (readErr) {
+              if (readErr.code !== "ENOENT") throw readErr;
+              // .reclaim removed between EEXIST and read — normal contention
             }
-          } catch (err) {
-            if (err.code !== "ENOENT") throw err;
-            // Another contender already atomically cleaned it up — OK
+          }
+          if (ownedReclaim) {
+            try {
+              const st = fs.statSync(lockPath);
+              if (Date.now() - st.mtimeMs > STALE_MS) {
+                const lockPid = parseInt(fs.readFileSync(lockPath, "utf8").trim(), 10);
+                if (!isNaN(lockPid) && !isPidAlive(lockPid)) {
+                  const tmpClaim = `${lockPath}.claiming.${process.pid}`;
+                  fs.writeFileSync(tmpClaim, String(process.pid), "utf8");
+                  fs.renameSync(tmpClaim, lockPath);
+                  acquired = true;
+                }
+              }
+            } catch (statErr) {
+              if (statErr.code !== "ENOENT") throw statErr;
+            }
+          }
+        } finally {
+          try { fs.unlinkSync(tmpReclaim); } catch {}
+          if (ownedReclaim) {
+            try {
+              const reclaimContent = fs.readFileSync(reclaimPath, "utf8").trim();
+              if (reclaimContent === String(process.pid)) fs.unlinkSync(reclaimPath);
+            } catch {}
           }
         }
         if (acquired) break;
