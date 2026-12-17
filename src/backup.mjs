@@ -13,6 +13,9 @@ const SECRET_KEYS_RE = /^(token|api_?key|password|secret|credential|auth_?token|
 // Match any env var name that CONTAINS a secret keyword anywhere (not just starts-with)
 const SECRET_ENV_KEY_RE = /(token|api_?key|password|secret|credential|auth_?token|access_?token|refresh_?token|private_?key|client_?secret|authorization)/i;
 
+const DARWIN_SYSTEM_SYMLINKS = new Map([['/tmp', '/private/tmp'], ['/var', '/private/var'], ['/etc', '/private/etc']]);
+const isTrustedSystemSymlink = (p) => process.platform === 'darwin' && DARWIN_SYSTEM_SYMLINKS.has(p) && fs.readlinkSync(p).replace(/^private\//, '/private/') === DARWIN_SYSTEM_SYMLINKS.get(p);
+
 const CANONICAL_CONFIG_PATHS = new Set([
   "config/clawsub-config.json",
   "config/clawsub-state.json",
@@ -405,13 +408,10 @@ function checkDestForSymlinks(absPath, controlledRoots = []) {
       if (st.isSymbolicLink()) {
         if (p !== targetPath) {
           if (!isUnderControlledRoot(p)) {
-            // External ancestor symlink. Trust only direct children of the filesystem
-            // root (e.g., macOS /tmp -> /private/tmp, /var -> /private/var) — OS-created
-            // aliases that unprivileged users cannot place or redirect.
-            if (path.dirname(p) !== path.sep) {
+            if (!isTrustedSystemSymlink(p)) {
               throw new Error(`Destination ancestor symlink redirects outside controlled roots: ${p}`);
             }
-            break; // trusted OS-level alias
+            break; // trusted Darwin OS-level alias (/tmp, /var, /etc)
           }
           throw new Error(`Destination ancestor is a symlink: ${p}`);
         }

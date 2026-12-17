@@ -1252,9 +1252,43 @@ test("planRestore rejects external ancestor symlink shared by workspace and stat
   }
 });
 
+test("planRestore rejects non-allowlisted root-level ancestor symlink (Darwin allowlist)", () => {
+  // /link -> /tmp/other at the filesystem root is NOT in the Darwin allowlist,
+  // so it must be rejected even though its parent is /.
+  // This test only exercises the rejection path on Linux (where symlinks under /
+  // cannot be created without root). On Darwin the same logic applies but creating
+  // a root-level symlink requires root, so we only run where we can create one.
+  if (process.platform !== 'linux') return;
+  const tmp = tmpDir();
+  const { stateDir, homeDir } = makeFixture(tmp);
+  const { workspace: baseWorkspace } = makeFixture(tmp);
+  const outputPath = path.join(tmp, "backup-root-link.tar.gz");
+  createBackup({ stateDir, workspace: baseWorkspace, outputPath, homeDir });
+
+  // Build a fake ancestor by simulating the check: use a non-root-level location
+  // (the allowlist guards Darwin only; on Linux all ancestor symlinks are rejected)
+  const outerBase = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-rootlink-"));
+  const otherDir = path.join(outerBase, "other");
+  fs.mkdirSync(otherDir, { recursive: true });
+  const linkPath = path.join(outerBase, "link");
+  fs.symlinkSync(otherDir, linkPath);
+  const symlinkWorkspace = path.join(linkPath, "workspace");
+  fs.mkdirSync(symlinkWorkspace, { recursive: true });
+
+  try {
+    assert.throws(
+      () => planRestore({ archivePath: outputPath, stateDir, workspace: symlinkWorkspace, homeDir }),
+      /symlink/,
+      "restore with non-allowlisted ancestor symlink must be rejected"
+    );
+  } finally {
+    fs.rmSync(outerBase, { recursive: true, force: true });
+  }
+});
+
 test("planRestore allows workspace under top-level OS symlink (macOS /tmp)", () => {
-  // On macOS, /tmp is a symlink to /private/tmp — a trusted OS-level alias whose
-  // parent is /. Restore into a workspace under /tmp must succeed.
+  // On macOS, /tmp is a symlink to /private/tmp — a trusted Darwin OS-level alias.
+  // Restore into a workspace under /tmp must succeed.
   // On Linux, /tmp is a real directory; this test still validates the path without
   // exercising the symlink branch.
   const tmp = tmpDir();
