@@ -6274,7 +6274,12 @@ test("CS-71: CLAWSUB_VERSION matches package.json version at runtime", () => {
 
 test("CS-71: runDoctor --probe emits quota/cooldown hint (not loginHint) when probe.status is quota", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs71-doctor-quota-"));
+  const mockBinDir = path.join(tmpDir, "mockbin");
+  const origPath = process.env.PATH;
   try {
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "claude"), "#!/bin/sh\necho 'claude installed'\nexit 0\n", { mode: 0o755 });
+    process.env.PATH = `${mockBinDir}:${origPath}`;
     fs.writeFileSync(
       path.join(tmpDir, "clawsub.json"),
       JSON.stringify({ chain: ["claude"], workspace: tmpDir })
@@ -6293,6 +6298,36 @@ test("CS-71: runDoctor --probe emits quota/cooldown hint (not loginHint) when pr
       `quota probe issue must mention quota (not loginHint); got: ${issue}`
     );
   } finally {
+    process.env.PATH = origPath;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CS-71: runDoctor --probe passes configured agy chain model into probe args", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs71-agy-probe-model-"));
+  const mockBinDir = path.join(tmpDir, "mockbin");
+  const origPath = process.env.PATH;
+  try {
+    fs.mkdirSync(mockBinDir, { recursive: true });
+    fs.writeFileSync(path.join(mockBinDir, "agy"), "#!/bin/sh\necho 'agy installed'\nexit 0\n", { mode: 0o755 });
+    process.env.PATH = `${mockBinDir}:${origPath}`;
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: [{ provider: "agy", model: "gemini-2.5-pro" }], workspace: tmpDir })
+    );
+    const capturedCalls = [];
+    const mockRunner = (opts) => {
+      capturedCalls.push(opts);
+      return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, error: null };
+    };
+    runDoctor({ stateDir: tmpDir, homeDir: tmpDir, probe: true, commandRunner: mockRunner });
+    const agyCall = capturedCalls.find((c) => c.command === "agy");
+    assert.ok(agyCall, `agy probe must have been called; calls: ${JSON.stringify(capturedCalls.map((c) => c.command))}`);
+    assert.ok(agyCall.args.includes("--model"), "agy probe args must include --model flag");
+    const modelIdx = agyCall.args.indexOf("--model");
+    assert.equal(agyCall.args[modelIdx + 1], "gemini-2.5-pro", "agy probe must pass the configured chain model");
+  } finally {
+    process.env.PATH = origPath;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
