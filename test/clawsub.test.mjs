@@ -5910,16 +5910,27 @@ test("baton handoff: empty buffer with valid counter — eviction-only handoff s
   });
 }
 
-test("CS-70: resolvePATHDirs probes openclaw and clawsub binaries", () => {
-  const fakeRunner = (cmd) => {
-    if (cmd.includes("which openclaw")) return "/usr/local/bin/openclaw";
-    if (cmd.includes("which clawsub")) return "/home/u/.local/bin/clawsub";
-    if (/npm config get prefix/.test(cmd)) return "/home/u/.npm-global";
-    throw new Error("not found");
-  };
-  const dirs = resolvePATHDirs({ nodeBinDir: "/usr/bin", homeDir: "/tmp/fakehome-cs70", runner: fakeRunner });
-  assert.ok(dirs.includes("/usr/local/bin"), "openclaw dir must be included");
-  assert.ok(dirs.includes("/home/u/.local/bin"), "clawsub dir must be included");
+test("CS-70: resolvePATHDirs probes openclaw and clawsub binaries using distinct temp dirs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs70-probe-"));
+  const ocDir = path.join(tmpDir, "oc-bin");
+  const csDir = path.join(tmpDir, "cs-bin");
+  fs.mkdirSync(ocDir);
+  fs.mkdirSync(csDir);
+  try {
+    const fakeRunner = (cmd) => {
+      if (cmd.includes("which openclaw")) return path.join(ocDir, "openclaw");
+      if (cmd.includes("which clawsub")) return path.join(csDir, "clawsub");
+      if (/npm config get prefix/.test(cmd)) return path.join(tmpDir, "npm-global");
+      throw new Error("not found");
+    };
+    const dirs = resolvePATHDirs({ nodeBinDir: "/usr/bin", homeDir: tmpDir, runner: fakeRunner });
+    assert.ok(dirs.includes(ocDir), "openclaw dir must be included");
+    assert.ok(dirs.includes(csDir), "clawsub dir must be included");
+    assert.equal(dirs.filter((d) => d === ocDir).length, 1, "openclaw dir must not be duplicated");
+    assert.equal(dirs.filter((d) => d === csDir).length, 1, "clawsub dir must not be duplicated");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("CS-70: resolvePATHDirs includes ~/.volta/bin and ~/.local/share/fnm when dirs exist", () => {
@@ -5967,8 +5978,10 @@ test("CS-70: installSystemdService warns when DBUS_SESSION_BUS_ADDRESS is unset"
   fs.rmSync(tmpDir, { recursive: true, force: true });
   const dbusWarn = result.warnings.find((w) => w.includes("DBUS_SESSION_BUS_ADDRESS"));
   assert.ok(dbusWarn, "must warn on missing DBUS_SESSION_BUS_ADDRESS");
-  assert.ok(dbusWarn.includes("XDG_RUNTIME_DIR="), "warning must include XDG_RUNTIME_DIR= export remediation");
-  assert.ok(dbusWarn.includes("DBUS_SESSION_BUS_ADDRESS=unix:path="), "warning must include exact DBUS path");
+  assert.ok(
+    dbusWarn.includes("export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus"),
+    "warning must include complete export command with correct XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS paths"
+  );
 });
 
 test("CS-70: installSystemdService does not warn DBUS when DBUS_SESSION_BUS_ADDRESS is set", () => {
@@ -6033,4 +6046,41 @@ test("CS-70: isHeadless returns true when SSH_CONNECTION set, false when DISPLAY
     false, "WAYLAND_DISPLAY set → not headless"
   );
   assert.equal(isHeadless(() => undefined), true, "no env vars → headless");
+});
+
+test("CS-70: formatAuthRemediation auto-selects hint via envGetter — SSH env → headless", () => {
+  const sshEnv = (k) => k === "SSH_CONNECTION" ? "10.0.0.1 22 10.0.0.2 1234" : undefined;
+  for (const id of ["claude", "codex", "agy"]) {
+    const r = formatAuthRemediation(id, { envGetter: sshEnv });
+    assert.ok(r.headlessLoginHint, `${id}: SSH_CONNECTION → headless → hint must be present`);
+    assert.ok(typeof r.headlessLoginHint === "string" && r.headlessLoginHint.length > 0, `${id}: headlessLoginHint must be non-empty string`);
+  }
+});
+
+test("CS-70: formatAuthRemediation auto-selects no hint via envGetter — display-only and wayland-only envs", () => {
+  const displayEnv = (k) => k === "DISPLAY" ? ":0" : undefined;
+  assert.ok(!formatAuthRemediation("claude", { envGetter: displayEnv }).headlessLoginHint, "DISPLAY-only → not headless → no hint");
+
+  const waylandEnv = (k) => k === "WAYLAND_DISPLAY" ? "wayland-0" : undefined;
+  assert.ok(!formatAuthRemediation("claude", { envGetter: waylandEnv }).headlessLoginHint, "WAYLAND-only → not headless → no hint");
+});
+
+test("CS-70: formatAuthRemediation auto-selects hint via envGetter — empty env and SSH+DISPLAY", () => {
+  const emptyEnv = () => undefined;
+  assert.ok(formatAuthRemediation("claude", { envGetter: emptyEnv }).headlessLoginHint, "empty env → headless → hint must be present");
+
+  // SSH_CONNECTION set → isHeadless=true regardless of DISPLAY
+  const sshWithDisplay = (k) => ({ SSH_CONNECTION: "1 2 3 4", DISPLAY: ":0" })[k];
+  assert.ok(formatAuthRemediation("claude", { envGetter: sshWithDisplay }).headlessLoginHint, "SSH+DISPLAY → headless (SSH wins) → hint must be present");
+});
+
+test("CS-70: formatAuthRemediation headlessLoginHint is suitable for doctor user-visible output", () => {
+  const sshEnv = (k) => k === "SSH_CONNECTION" ? "10.0.0.1 22 10.0.0.2 1234" : undefined;
+  for (const id of ["claude", "codex", "agy"]) {
+    const { headlessLoginHint } = formatAuthRemediation(id, { envGetter: sshEnv });
+    assert.ok(headlessLoginHint, `${id}: must have hint for doctor display`);
+    const doctorLine = `    💡 Headless auth: ${headlessLoginHint}`;
+    assert.ok(doctorLine.includes("Headless auth:"), `${id}: doctor line must include 'Headless auth:' label`);
+    assert.ok(doctorLine.length < 300, `${id}: doctor line must be a reasonable length for terminal display`);
+  }
 });
