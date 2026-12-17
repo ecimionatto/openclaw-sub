@@ -5,6 +5,7 @@ import { spawnSync as nodeSpawnSync } from "node:child_process";
 import { PROVIDERS, detectBinary, inspectProvider, probeProvider } from "./providers.mjs";
 import { getDefaultStateDir, getProviderCooldown, loadConfig, loadState } from "./state.mjs";
 import { CLAWSUB_BACKUP_SUFFIX } from "./uninstall.mjs";
+import { getBackupStaleness, BACKUP_STALE_DAYS } from "./backup.mjs";
 
 /**
  * Generates an OpenClaw-compatible CLI runner configuration and wrapper script
@@ -513,6 +514,18 @@ export function runDoctor(opts = {}) {
     const readErr = `openclaw.json: could not read or parse: ${err.message}`;
     issues.push(readErr);
     openclawJson = { issues: [readErr], recommendations: [] };
+  }
+
+  const backupsDir = path.join(stateDir, "backups");
+  const staleness = getBackupStaleness({ backupsDir, now });
+  if (!staleness.hasBackup) {
+    recommendations.push(
+      `No scheduled backup found in ${backupsDir}. Run \`clawsub backup --schedule daily\` to automate daily backups.`
+    );
+  } else if (staleness.ageDays > BACKUP_STALE_DAYS) {
+    recommendations.push(
+      `Last backup is ${Math.floor(staleness.ageDays)} day(s) old (threshold: ${BACKUP_STALE_DAYS} days). Run \`clawsub backup --schedule daily\` to refresh.`
+    );
   }
 
   const userInfo = (() => { try { return os.userInfo(); } catch { return { username: null, uid: null }; } })();

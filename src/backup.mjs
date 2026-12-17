@@ -620,6 +620,92 @@ export function planRestore({ archivePath, stateDir, workspace, homeDir = os.hom
   }
 }
 
+const BACKUP_FILENAME_RE = /^clawsub-backup-.+\.tar\.gz$/;
+export const BACKUP_STALE_DAYS = 7;
+
+export function listManagedBackups({ backupsDir }) {
+  if (!fs.existsSync(backupsDir)) return [];
+  let items;
+  try { items = fs.readdirSync(backupsDir); } catch { return []; }
+  return items
+    .filter((f) => BACKUP_FILENAME_RE.test(f))
+    .map((f) => {
+      const p = path.join(backupsDir, f);
+      try {
+        const stat = fs.lstatSync(p);
+        if (!stat.isFile()) return null;
+        return { name: f, path: p, mtime: stat.mtime };
+      } catch { return null; }
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.mtime - a.mtime);
+}
+
+export function validateKeep(keep) {
+  const n = Number(keep);
+  if (!Number.isInteger(n) || n < 1 || n > Number.MAX_SAFE_INTEGER) {
+    throw new RangeError(`--keep must be a positive integer, got: ${keep}`);
+  }
+  return n;
+}
+
+export function pruneBackups({ backupsDir, keep = 7 }) {
+  const safeKeep = validateKeep(keep);
+  const all = listManagedBackups({ backupsDir });
+  const toRemove = all.slice(safeKeep);
+  const errors = [];
+  for (const { path: p } of toRemove) {
+    try { fs.rmSync(p); } catch (e) { errors.push({ path: p, error: e.message }); }
+  }
+  const removed = toRemove.length - errors.length;
+  return { kept: all.length - removed, removed, errors };
+}
+
+export function getBackupStaleness({ backupsDir, now = new Date() }) {
+  const all = listManagedBackups({ backupsDir });
+  if (all.length === 0) return { hasBackup: false, ageDays: null };
+  const ageMs = now.getTime() - all[0].mtime.getTime();
+  return { hasBackup: true, ageDays: ageMs / (1000 * 60 * 60 * 24) };
+}
+
+const CRON_MARKER = "# clawsub-managed";
+
+function shellEscape(str) {
+  if (/[\r\n]/.test(str)) throw new Error(`Path contains line breaks, cannot encode for cron: ${str}`);
+  return ("'" + str.replace(/'/g, "'\\''") + "'").replace(/%/g, "\\%");
+}
+
+export function buildCronLine({ schedule, nodePath, clawsubPath, keep, stateDir }) {
+  const when = schedule === "weekly" ? "0 2 * * 0" : "0 2 * * *";
+  const nodeQ = shellEscape(nodePath);
+  const clawsubQ = shellEscape(clawsubPath);
+  const stateDirPart = stateDir ? ` CLAWSUB_HOME=${shellEscape(stateDir)}` : "";
+  return `${when}${stateDirPart} ${nodeQ} ${clawsubQ} backup --keep ${keep} ${CRON_MARKER}`;
+}
+
+export function scheduleBackup({ schedule, keep = 7, nodePath, clawsubPath, stateDir, dryRun = false, _spawnSync = spawnSync }) {
+  const safeKeep = validateKeep(keep);
+  const cronLine = buildCronLine({ schedule, nodePath, clawsubPath, keep: safeKeep, stateDir });
+  if (dryRun) return { dryRun: true, cronLine };
+
+  const listResult = _spawnSync("crontab", ["-l"], { encoding: "utf8" });
+  const isNoCrontab = listResult.status !== 0 && /no crontab for/i.test(listResult.stderr || "");
+  if (listResult.status !== 0 && !isNoCrontab) {
+    throw new Error(`crontab -l failed: ${listResult.stderr || "read error"}`);
+  }
+  const existing = listResult.status === 0 ? listResult.stdout : "";
+  const filtered = existing
+    .split("\n")
+    .filter((l) => !l.includes(CRON_MARKER))
+    .join("\n")
+    .trimEnd();
+  const newCron = (filtered ? filtered + "\n" : "") + cronLine + "\n";
+
+  const writeResult = _spawnSync("crontab", ["-"], { input: newCron, encoding: "utf8" });
+  if (writeResult.status !== 0) throw new Error(`crontab write failed: ${writeResult.stderr || "write failed"}`);
+  return { dryRun: false, cronLine };
+}
+
 export function restoreBackup({
   archivePath,
   stateDir,
