@@ -1662,3 +1662,21 @@ test("CLI eval: two candidates on same provider each get their own model suffix"
   assert.ok(hasSonnet, `first candidate must pass 'sonnet' as model flag, invocations: ${JSON.stringify(invocations)}`);
   assert.ok(hasHaiku, `second candidate must pass 'haiku' as model flag, invocations: ${JSON.stringify(invocations)}`);
 });
+
+// CS-71: anthropic/ prefix accepted in model IDs
+test("CS-71: normalizeProvider maps 'anthropic' prefix to 'claude' quota pool key", () => {
+  assert.equal(normalizeProvider("anthropic"), "claude");
+});
+
+test("CS-71: validateModels accepts anthropic/claude-opus-5-5 with provider=claude", () => {
+  assert.doesNotThrow(() =>
+    validateModels([{ id: "anthropic/claude-opus-5-5", provider: "claude" }])
+  );
+});
+
+test("CS-71: validateModels rejects anthropic/ model when provider field disagrees with prefix", () => {
+  assert.throws(
+    () => validateModels([{ id: "anthropic/claude-opus-5-5", provider: "codex" }]),
+    /disagrees/
+  );
+});
