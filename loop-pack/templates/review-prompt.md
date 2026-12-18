@@ -14,7 +14,8 @@ You are a blind code reviewer. Review PR #<<PR_NUMBER>> on branch feat/<<TASK-ID
 0. Get the head sha: run `gh pr view <<PR_NUMBER>> --json headRefOid --jq '.headRefOid'` and record it as `<HEAD commit sha>`.
 1. Fetch the diff: `gh pr diff <<PR_NUMBER>>`
 2. Classify PR risk tier using the changed file list (see **Risk Classification** below).
-   - If the PR is **green-lane eligible** (docs-only or test-only), skip to step 2b immediately.
+   - If `CLAWSUB_GREEN_LANE=1` is set **and** the PR is **green-lane eligible** (docs-only or test-only), skip to step 2b immediately.
+   - If `CLAWSUB_GREEN_LANE` is unset or not `1`, always use standard review regardless of risk tier.
 3. For standard-review PRs, check each finding against the **Severity Tiers** table. Label every finding BLOCKER, MINOR, or NIT before deciding a verdict.
 4. Check: correctness, test coverage, adherence to repo constraints: <<repo constraints>>.
 2b. Confirm CI checks pass: `gh pr checks <<PR_NUMBER>>` — green-lane PRs APPROVE automatically if all required checks are green and there are no BLOCKER findings.
@@ -47,7 +48,7 @@ Every finding in a standard review must be labelled with one of these tiers:
 | Tier | What it covers | Verdict rule |
 |------|---------------|--------------|
 | **BLOCKER** | Real bugs, security issues, broken tests, scope violations, missing acceptance criteria | Must produce `FIX` or `BLOCK` — never `APPROVE` with an open BLOCKER |
-| **MINOR** | Non-critical correctness, missing low-risk coverage, minor logic issues | `FIX` only when fix is achievable in ≤5 tool calls; otherwise `APPROVE` with note |
+| **MINOR** | Non-critical correctness, missing low-risk coverage, minor logic issues | Never block; note in comment and `APPROVE` |
 | **NIT** | Cosmetic, stylistic, or speculative improvements | Never block; note in comment and `APPROVE` |
 
 **Key rule:** Gate only on BLOCKER findings. MINORs and NITs must not change `APPROVE` to `FIX` or `BLOCK`.

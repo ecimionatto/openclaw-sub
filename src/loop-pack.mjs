@@ -1,6 +1,5 @@
 // Severity tiers for the loop-pack blind review gate.
-// Reviewers must categorize every finding before deciding a verdict.
-// Gate logic: BLOCK/FIX only on BLOCKER-tier findings; NITs must never block.
+// Gate logic: BLOCK/FIX only on BLOCKER-tier findings; MINOR and NIT must never block.
 export const SEVERITY_TIERS = {
   BLOCKER: {
     label: "BLOCKER",
@@ -10,7 +9,7 @@ export const SEVERITY_TIERS = {
   MINOR: {
     label: "MINOR",
     description: "Non-critical correctness issues or missing low-risk coverage",
-    verdictRule: "FIX only when fix is achievable in ≤5 tool calls; otherwise APPROVE",
+    verdictRule: "Never block; note in review comment and APPROVE",
   },
   NIT: {
     label: "NIT",
@@ -28,16 +27,16 @@ export const PR_RISK = {
 };
 
 const DEP_RE = [
-  /^package\.json$/,
-  /^package-lock\.json$/,
-  /^yarn\.lock$/,
-  /^pnpm-lock\.yaml$/,
-  /^\.npmrc$/,
-  /^Gemfile(\.lock)?$/,
-  /^requirements.*\.txt$/,
-  /^pyproject\.toml$/,
-  /^Cargo\.lock$/,
-  /^go\.sum$/,
+  /(^|\/)package\.json$/,
+  /(^|\/)package-lock\.json$/,
+  /(^|\/)yarn\.lock$/,
+  /(^|\/)pnpm-lock\.yaml$/,
+  /(^|\/)\.npmrc$/,
+  /(^|\/)Gemfile(\.lock)?$/,
+  /(^|\/)requirements.*\.txt$/,
+  /(^|\/)pyproject\.toml$/,
+  /(^|\/)Cargo\.lock$/,
+  /(^|\/)go\.sum$/,
 ];
 
 const TEST_RE = [
@@ -49,15 +48,8 @@ const TEST_RE = [
 ];
 
 const DOCS_RE = [
-  /\.md$/,
-  /\.mdx$/,
-  /\.txt$/,
-  /\.rst$/,
-  /^docs[/\\]/,
-  /^README/i,
-  /^CHANGELOG/i,
-  /^LICENSE/i,
-  /^CONTRIBUTING/i,
+  /\.(md|mdx|txt|rst)$/i,
+  /^(README|CHANGELOG|LICENSE|CONTRIBUTING|AUTHORS|NOTICE)(\.(?:md|mdx|txt|rst))?$/i,
   /^\.well-known[/\\]/,
 ];
 
@@ -69,7 +61,7 @@ const DOCS_RE = [
  * Standard review required: PR_RISK.CODE or PR_RISK.DEP.
  */
 export function classifyPRRisk(files) {
-  if (!files || files.length === 0) return PR_RISK.DOCS;
+  if (!files || files.length === 0) return PR_RISK.CODE;
 
   let hasDep = false;
   let hasCode = false;
@@ -110,4 +102,12 @@ export function classifyPRRisk(files) {
 export function isGreenLaneEligible(files) {
   const risk = classifyPRRisk(files);
   return risk === PR_RISK.DOCS || risk === PR_RISK.TEST;
+}
+
+/**
+ * Returns true when the green lane is explicitly opted-in via CLAWSUB_GREEN_LANE=1.
+ * When disabled (the default), all PRs go through standard review regardless of risk tier.
+ */
+export function isGreenLaneEnabled(env = process.env) {
+  return env.CLAWSUB_GREEN_LANE === "1";
 }

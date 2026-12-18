@@ -6,12 +6,19 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { classifyPRRisk, isGreenLaneEligible, PR_RISK, SEVERITY_TIERS } from "../src/loop-pack.mjs";
+import { classifyPRRisk, isGreenLaneEligible, isGreenLaneEnabled, PR_RISK, SEVERITY_TIERS } from "../src/loop-pack.mjs";
 
 test("classifyPRRisk — docs-only PR returns PR_RISK.DOCS", () => {
   assert.equal(classifyPRRisk(["README.md", "docs/guide.md", "CHANGELOG.md"]), PR_RISK.DOCS);
-  assert.equal(classifyPRRisk([]), PR_RISK.DOCS);
   assert.equal(classifyPRRisk(["llms.txt", "docs/index.rst"]), PR_RISK.DOCS);
+  assert.equal(classifyPRRisk(["LICENSE", "CONTRIBUTING.md"]), PR_RISK.DOCS);
+});
+
+test("classifyPRRisk — empty or null file list fails closed to PR_RISK.CODE", () => {
+  assert.equal(classifyPRRisk([]), PR_RISK.CODE);
+  assert.equal(classifyPRRisk(null), PR_RISK.CODE);
+  assert.equal(isGreenLaneEligible([]), false);
+  assert.equal(isGreenLaneEligible(null), false);
 });
 
 test("classifyPRRisk — test-only PR returns PR_RISK.TEST", () => {
@@ -30,6 +37,8 @@ test("classifyPRRisk — dependency manifest PR returns PR_RISK.DEP", () => {
   assert.equal(classifyPRRisk(["package.json"]), PR_RISK.DEP);
   assert.equal(classifyPRRisk(["package-lock.json"]), PR_RISK.DEP);
   assert.equal(classifyPRRisk(["yarn.lock"]), PR_RISK.DEP);
+  assert.equal(classifyPRRisk(["test/package.json"]), PR_RISK.DEP, "nested package.json must be caught");
+  assert.equal(classifyPRRisk(["docs/package-lock.json"]), PR_RISK.DEP, "nested lockfile must be caught");
 });
 
 test("isGreenLaneEligible — docs and test PRs are eligible; code and dep are not", () => {
@@ -37,6 +46,28 @@ test("isGreenLaneEligible — docs and test PRs are eligible; code and dep are n
   assert.equal(isGreenLaneEligible(["test/foo.test.mjs"]), true);
   assert.equal(isGreenLaneEligible(["src/index.mjs"]), false);
   assert.equal(isGreenLaneEligible(["package.json"]), false);
+});
+
+test("classifyPRRisk — executable files in docs/ or README-prefixed are not classified as docs", () => {
+  assert.equal(classifyPRRisk(["docs/build.mjs"]), PR_RISK.CODE, "docs/build.mjs must be CODE");
+  assert.equal(classifyPRRisk(["README-generator.js"]), PR_RISK.CODE, "README-generator.js must be CODE");
+  assert.equal(classifyPRRisk(["docs/guide.md"]), PR_RISK.DOCS, "docs/guide.md must still be DOCS");
+  assert.equal(classifyPRRisk(["README.md", "docs/api.rst"]), PR_RISK.DOCS, "real doc files must remain DOCS");
+});
+
+test("isGreenLaneEnabled — requires explicit CLAWSUB_GREEN_LANE=1 opt-in", () => {
+  assert.equal(isGreenLaneEnabled({}), false, "disabled by default");
+  assert.equal(isGreenLaneEnabled({ CLAWSUB_GREEN_LANE: "0" }), false);
+  assert.equal(isGreenLaneEnabled({ CLAWSUB_GREEN_LANE: "true" }), false, "must be exactly '1'");
+  assert.equal(isGreenLaneEnabled({ CLAWSUB_GREEN_LANE: "1" }), true);
+});
+
+test("SEVERITY_TIERS — MINOR findings must never produce FIX or BLOCK", () => {
+  const minorRule = SEVERITY_TIERS.MINOR.verdictRule.toLowerCase();
+  assert.ok(!minorRule.startsWith("fix"), "MINOR verdictRule must not prescribe FIX");
+  assert.ok(!minorRule.includes("must produce fix"), "MINOR must not mandate FIX");
+  assert.ok(!minorRule.includes("must produce block"), "MINOR must not mandate BLOCK");
+  assert.ok(minorRule.includes("never"), "MINOR verdictRule must say never");
 });
 
 test("SEVERITY_TIERS has BLOCKER, MINOR, and NIT with required fields", () => {

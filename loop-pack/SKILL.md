@@ -32,7 +32,7 @@ The reviewer outputs one of:
 | Tier | Covers | Verdict rule |
 |------|--------|--------------|
 | BLOCKER | Real bugs, security, broken tests, scope violations | Must FIX or BLOCK |
-| MINOR | Non-critical correctness, low-risk gaps | FIX only if ≤5 tool calls; else APPROVE |
+| MINOR | Non-critical correctness, low-risk gaps | Never block; note in comment and APPROVE |
 | NIT | Cosmetic, stylistic | Never block; note in comment |
 
 ### 4. Capped Fixes
