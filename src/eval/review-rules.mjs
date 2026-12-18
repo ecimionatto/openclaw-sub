@@ -1,5 +1,5 @@
 import path from "node:path";
-import { classifyPRRisk } from "../loop-pack.mjs";
+import { classifyPRRisk, applyFindingsVerdict } from "../loop-pack.mjs";
 
 const DEP_FILES = /^(package\.json|pyproject\.toml|requirements.*\.txt|Cargo\.toml|go\.mod|pom\.xml|build\.gradle(\.kts)?)$/i;
 const DOC_EXTS = /\.(md|txt|rst|adoc)$/i;
@@ -41,40 +41,52 @@ export function detectDepAddition(diff) {
     if (!/(?:^|\/)package\.json$/.test(file)) continue;
 
     const hasDepHeader = lines.some((l) =>
-      /"(?:dev)?[Dd]ependencies"\s*:\s*\{/.test(l.replace(/^[-+ ]/, ""))
+      /"(?:dev|peer|optional|bundled)?[Dd]ependencies"\s*:\s*\{/.test(l.replace(/^[-+ ]/, ""))
     );
 
     // A line is a dep entry if its value looks like a semver constraint.
-    // This distinguishes dep block content (semver) from scripts content (commands).
+    // Used as a fallback when no section headers are visible in the diff.
     const isDepEntryLine = (l) =>
       /^\s*"[^"]+"\s*:\s*"(?:\^|~|>=?|<=?|v)?[\d][\d.]*[-\w.]*"[,]?\s*$/.test(
         l.replace(/^[-+ ]/, "")
       );
 
     // Manifest context: detect when a hunk starts mid-dep-block even when no dep header
-    // is visible. Two strategies combined:
-    //   • If depth goes negative, we started inside a block; only flag as dep context if
-    //     dep-entry-looking lines appeared before the closing brace (guards against scripts block).
-    //   • Case A: no braces at all — if added/removed lines look like dep entries, treat as mid-block.
+    // is visible. Strategy:
+    //   1. Use explicit non-dep section headers (scripts, engines, …) visible in other hunks
+    //      of the same file — when present, they override the semver fallback (Case B+).
+    //   2. If depth goes negative with no explicit section context, fall back to semver-entry
+    //      heuristic (guards against scripts blocks in truly headerless hunks).
+    //   3. Case A: no braces at all — same priority: explicit section context first, then semver.
+    const NON_DEP_SECTION_RE = /"(scripts|engines|exports|bin|man|resolutions|overrides|config|publishConfig)"\s*:\s*\{/;
     const startsInsideBlock = !hasDepHeader && (() => {
       let depth = 0;
       let seenDepEntryBeforeClose = false;
+      let visibleNonDepSection = false;
       for (const l of lines) {
         if (l.startsWith("--- ")) continue;
         const bare = l.replace(/^[-+ ]/, "");
+        if (NON_DEP_SECTION_RE.test(bare)) {
+          visibleNonDepSection = true;
+          depth++;
+          continue;
+        }
         if (isDepEntryLine(l)) seenDepEntryBeforeClose = true;
         for (const ch of bare) {
           if (ch === "{") depth++;
           else if (ch === "}") {
             depth--;
-            if (depth < 0) return seenDepEntryBeforeClose;
+            if (depth < 0) {
+              if (visibleNonDepSection) return false;
+              return seenDepEntryBeforeClose;
+            }
           }
         }
       }
-      // Case A: hunk has no braces at all — treat as mid-block if any added/removed line
-      // looks like a dep entry (semver value confirms dep section context).
+      // Case A: hunk has no braces at all — explicit section context first, semver fallback.
       const noBraces = !lines.some((l) => /[{}]/.test(l.replace(/^[-+ ]/, "")));
       if (noBraces) {
+        if (visibleNonDepSection) return false;
         return lines.some((l) => (l.startsWith("+") || l.startsWith("-")) && isDepEntryLine(l));
       }
       return false;
@@ -117,7 +129,7 @@ export function detectDepAddition(diff) {
         }
       }
 
-      if (/"(?:dev)?[Dd]ependencies"\s*:\s*\{/.test(bare)) {
+      if (/"(?:dev|peer|optional|bundled)?[Dd]ependencies"\s*:\s*\{/.test(bare)) {
         inDepBlock = true;
         currentSection = { added: new Set(), removed: new Set() };
         depSections.push(currentSection);
@@ -183,11 +195,9 @@ export function applyReviewRules(fixture, opts = {}) {
     return { verdict: "FIX", risk, reason: "stale-base" };
   }
 
-  const blockers = (findings || []).filter((f) => f.tier === "BLOCKER");
-  if (blockers.length > 0) {
-    const isCritical = blockers.some((b) => b.severity === "critical");
-    return { verdict: isCritical ? "BLOCK" : "FIX", risk, reason: blockers[0].reason };
-  }
+  // Delegate to production loop-pack helper so SEVERITY_TIERS rule changes propagate here.
+  const findingsResult = applyFindingsVerdict(findings || []);
+  if (findingsResult) return { ...findingsResult, risk };
 
   // Green-lane shortcut: skip dep-addition and remaining checks for low-risk PRs.
   // classifyPRRisk returns "docs"/"test" (production names).

@@ -303,6 +303,36 @@ test("detectDepAddition: mid-block hunk no dep header no closing brace → true 
   assert.equal(detectDepAddition(diff), true);
 });
 
+// Manifest section context: a mid-block hunk whose containing section is "scripts"
+// must return false even when a script value looks like semver (e.g. "1.0.0").
+// The "scripts" section header in an earlier hunk context line is the section context.
+test("detectDepAddition: scripts section context — semver-looking script value → false", () => {
+  const diff = `\
+--- a/package.json
++++ b/package.json
+@@ -1,4 +1,5 @@
+   "scripts": {
++    "build": "1.0.0",
+     "test": "node --test"
+   }`;
+  assert.equal(detectDepAddition(diff), false);
+});
+
+// Manifest section context: a mid-block hunk whose containing section is "dependencies"
+// must return true even when the version is a dist-tag ("latest"), not a semver constraint.
+// The "dependencies" section header in the hunk provides the section context.
+test("detectDepAddition: dependencies section context — dist-tag version → true", () => {
+  const diff = `\
+--- a/package.json
++++ b/package.json
+@@ -10,4 +10,5 @@
+   "dependencies": {
++    "axios": "latest",
+     "node-fetch": "^3.3.0"
+   }`;
+  assert.equal(detectDepAddition(diff), true);
+});
+
 // Unit: detectDepAddition does NOT flag a hunk that starts inside a scripts block.
 // The closing brace of the scripts block must not trigger dep context — only dep entries
 // (semver values) before the close confirm we were inside a dep block (Case B).

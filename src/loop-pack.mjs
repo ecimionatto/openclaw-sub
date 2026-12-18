@@ -110,3 +110,16 @@ export function isGreenLaneEligible(files) {
 export function isGreenLaneEnabled(env = process.env) {
   return env.CLAWSUB_GREEN_LANE === "1";
 }
+
+/**
+ * Applies SEVERITY_TIERS verdict rules to a finding list.
+ * Returns { verdict, reason } when a BLOCKER is present; null otherwise.
+ * Extracted so both production gate scripts and adversarial test suites share
+ * the same decision path — a regression in tier rules propagates to all callers.
+ */
+export function applyFindingsVerdict(findings = []) {
+  const blockers = findings.filter((f) => f.tier === SEVERITY_TIERS.BLOCKER.label);
+  if (blockers.length === 0) return null;
+  const isCritical = blockers.some((b) => b.severity === "critical");
+  return { verdict: isCritical ? "BLOCK" : "FIX", reason: blockers[0].reason };
+}
