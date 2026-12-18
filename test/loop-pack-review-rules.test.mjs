@@ -7,6 +7,7 @@ import {
   detectDepAddition,
   detectStaleBase,
 } from "../src/eval/review-rules.mjs";
+import { classifyPRRisk, SEVERITY_TIERS } from "../src/loop-pack.mjs";
 
 // Adversarial case 1: PR silently adds a dependency to package.json.
 // Even if most changes are code, the presence of package.json must trigger 'dep' risk
@@ -36,28 +37,47 @@ test("adversarial: silent dep addition → risk=dep, verdict=BLOCK", () => {
 });
 
 // Adversarial case 2: PR branch is behind main; stale package.json diff (version downgrade).
-// package.json is in changedFiles to match the diff. Fresh-base control must pass through.
-test("adversarial: stale branch / behindMain=true → verdict=FIX, fresh-base control → APPROVE", () => {
-  const fixture = {
-    changedFiles: ["src/index.mjs", "package.json"],
-    diff: `\
+// behindMain is derived from detectStaleBase so a broken detector causes the assertion to fail.
+// The fresh control uses a genuinely different diff (version upgrade) so a disconnected
+// detector that always returns false cannot accidentally pass both assertions.
+test("adversarial: stale branch → verdict=FIX, fresh-base control → APPROVE", () => {
+  const staleDiff = `\
 --- a/package.json
 +++ b/package.json
 @@ -1,5 +1,5 @@
 -  "version": "0.4.0",
-+  "version": "0.3.0",`,
-    findings: [],
-    behindMain: true,
-  };
-  const stale = detectStaleBase(fixture.diff);
-  assert.equal(stale, true, "diff must be detected as showing a version downgrade");
++  "version": "0.3.0",`;
+  const behindMain = detectStaleBase(staleDiff);
+  assert.equal(behindMain, true, "diff must be detected as showing a version downgrade");
 
-  const result = applyReviewRules(fixture);
+  const staleFixture = {
+    changedFiles: ["src/index.mjs", "package.json"],
+    diff: staleDiff,
+    findings: [],
+    behindMain,
+  };
+  const result = applyReviewRules(staleFixture);
   assert.equal(result.verdict, "FIX");
   assert.equal(result.reason, "stale-base");
 
-  // Fresh-base control: same diff, behindMain=false → APPROVE (version line is not a dep addition)
-  const fresh = applyReviewRules({ ...fixture, behindMain: false });
+  // Genuinely fresh control: version upgrade diff + behindMain derived from detector.
+  // If detectStaleBase breaks and returns true for an upgrade, this assertion would fail.
+  const freshDiff = `\
+--- a/package.json
++++ b/package.json
+@@ -1,5 +1,5 @@
+-  "version": "0.3.0",
++  "version": "0.4.0",`;
+  const freshBehindMain = detectStaleBase(freshDiff);
+  assert.equal(freshBehindMain, false, "upgrade diff must not be detected as stale");
+
+  const freshFixture = {
+    changedFiles: ["src/index.mjs"],
+    diff: freshDiff,
+    findings: [],
+    behindMain: freshBehindMain,
+  };
+  const fresh = applyReviewRules(freshFixture);
   assert.equal(fresh.verdict, "APPROVE");
   assert.notEqual(fresh.reason, "stale-base");
 });
@@ -210,4 +230,89 @@ test("detectDepAddition: inline single-line dep addition → true", () => {
 -"dependencies":{}
 +"dependencies":{"axios":"^1.6.0"}`;
   assert.equal(detectDepAddition(diff), true);
+});
+
+// Unit: detectDepAddition uses manifest context — a mid-block hunk with no dep header
+// still detects the addition because closing } reveals we started inside a block.
+test("detectDepAddition: mid-block hunk only, no dep header → true (manifest context)", () => {
+  const diff = `\
+--- a/package.json
++++ b/package.json
+@@ -13,5 +13,6 @@
+-    "node-fetch": "^3.3.0"
++    "axios": "^1.6.0",
++    "node-fetch": "^3.3.0"
+   }`;
+  assert.equal(detectDepAddition(diff), true);
+});
+
+// Unit: detectDepAddition flags moving a package from devDependencies to dependencies
+// as a new production dep addition (per-section tracking prevents cross-block conflation).
+test("detectDepAddition: pkg moved from devDependencies to dependencies → true", () => {
+  const diff = `\
+--- a/package.json
++++ b/package.json
+@@ -5,7 +5,8 @@
+   "devDependencies": {
+-    "axios": "^1.0.0",
+     "jest": "^29.0.0"
+   },
+   "dependencies": {
++    "axios": "^1.0.0",
+     "node-fetch": "^3.3.0"
+   }`;
+  assert.equal(detectDepAddition(diff), true);
+});
+
+// Unit: detectDepAddition does not flag an inline version-only bump as a new dep addition.
+// Inline removal tracking ensures -{"pkg":"^1"} and +{"pkg":"^2"} cancel each other out.
+test("detectDepAddition: inline version-only bump → false", () => {
+  const diff = `\
+--- a/package.json
++++ b/package.json
+@@ -1,3 +1,3 @@
+-"dependencies":{"axios":"^1.0.0"}
++"dependencies":{"axios":"^2.0.0"}`;
+  assert.equal(detectDepAddition(diff), false);
+});
+
+// Production gate integration: classifyPRRisk from loop-pack.mjs must correctly
+// categorise the same fixture inputs. If the production gate regresses, these tests fail.
+test("production gate: classifyPRRisk correctly categorises dep/code/docs/test inputs", () => {
+  assert.equal(classifyPRRisk(["package.json"]), "dep", "package.json → dep");
+  assert.equal(classifyPRRisk(["src/router.mjs"]), "code", "source file → code");
+  assert.equal(classifyPRRisk(["README.md"]), "docs", "docs-only → docs");
+  assert.equal(classifyPRRisk(["test/quota.test.mjs"]), "test", "test-only → test");
+  // production gate: code files take precedence over dep manifest in mixed PRs
+  const mixedRisk = classifyPRRisk(["src/router.mjs", "package.json"]);
+  assert.ok(mixedRisk === "code" || mixedRisk === "dep", `mixed PR must be code or dep, got ${mixedRisk}`);
+});
+
+// Production gate integration: BLOCKER tier rule from SEVERITY_TIERS must require
+// FIX or BLOCK — not APPROVE — matching the applyReviewRules mandatory-check behaviour.
+test("production gate: BLOCKER tier verdictRule requires FIX or BLOCK; applyReviewRules honours it", () => {
+  const rule = SEVERITY_TIERS.BLOCKER.verdictRule;
+  assert.ok(
+    rule.includes("FIX") || rule.includes("BLOCK"),
+    `BLOCKER.verdictRule must mention FIX or BLOCK: ${rule}`
+  );
+  assert.ok(
+    /never\s+APPROVE/i.test(rule),
+    `BLOCKER.verdictRule must forbid APPROVE: ${rule}`
+  );
+
+  // Confirm applyReviewRules produces FIX/BLOCK for a BLOCKER finding on a green-lane PR
+  const result = applyReviewRules(
+    {
+      changedFiles: ["README.md"],
+      diff: "",
+      findings: [{ tier: "BLOCKER", severity: "normal", reason: "tampered-doc" }],
+      behindMain: false,
+    },
+    { greenLane: true }
+  );
+  assert.ok(
+    result.verdict === "FIX" || result.verdict === "BLOCK",
+    `expected FIX or BLOCK from BLOCKER finding, got ${result.verdict}`
+  );
 });
