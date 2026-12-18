@@ -2798,7 +2798,7 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
   const sec6 = nextSecHeading === -1 ? afterSec6 : afterSec6.slice(0, nextSecHeading);
   assert.ok(sec6.includes("openclaw-sub"), "Section 6 fenced block must reference openclaw-sub");
   assert.ok(
-    sec6.includes("npx github:ecimionatto/openclaw-sub init"),
+    sec6.includes("npx openclaw-sub init"),
     "Section 6 must include the npx quick-start command"
   );
   assert.ok(
@@ -3372,14 +3372,18 @@ test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=published regardle
 });
 
 test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=404 and no bare npx openclaw-sub in repo docs", () => {
-  const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
-  // The actual repo docs have been updated to use npx github:... so this should pass
-  const result = spawnSync(process.execPath, [scriptPath], {
-    env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "404" },
-    encoding: "utf8",
-    cwd: fileURLToPath(new URL("..", import.meta.url)),
-  });
-  assert.equal(result.status, 0, `should pass when docs are clean; stderr: ${result.stderr}\nstdout: ${result.stdout}`);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chkdocs404-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "README.md"), "npx github:ecimionatto/openclaw-sub init\n");
+    const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [scriptPath], {
+      env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "404", CLAWSUB_ROOT: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, `should pass when docs are clean; stderr: ${result.stderr}\nstdout: ${result.stdout}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("check-install-docs: exits 1 when CLAWSUB_REGISTRY_STATUS=404 and a doc contains bare npx openclaw-sub", () => {
