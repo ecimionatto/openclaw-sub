@@ -159,18 +159,7 @@ Ready-to-submit entries for community awesome-lists. Copy the entry for each lis
 
 ### awesome-mcp-servers
 
-> **Note:** `awesome-mcp-servers` focuses on MCP servers and clients. `openclaw-sub` is a CLI failover router and does not expose an MCP server or client. Check the list's current inclusion criteria before submitting — this entry may be more appropriate for `awesome-openclaw` or `awesome-claude-code`.
-
-**Category:** Clients / Agent Runtimes
-
-```markdown
-- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Subscription-CLI failover shim for OpenClaw: chains `claude`, `codex`, `agy`, and `ollama` with 0ms quota-aware routing, quiet-hour heartbeat pausing, and a cross-model session baton — zero extra API cost.
-```
-
-**Suggested PR title:** `feat: add openclaw-sub — zero-cost subscription CLI router for OpenClaw agents`
-
-**Suggested PR body:**
-> `openclaw-sub` is an open-source, zero-dependency Node CLI that lets OpenClaw users run always-on agents on flat-rate subscriptions. It handles 5-hour and weekly quota windows across `claude`, `codex`, and `agy` / `gemini`, auto-pauses heartbeats during quiet hours, and ships a [`SKILL.md`](https://github.com/ecimionatto/openclaw-sub/blob/main/skills/clawsub/SKILL.md) for in-agent control.
+> **Out of scope:** [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) is a CLI failover router and does not expose an MCP server or client. `awesome-mcp-servers` focuses exclusively on MCP servers and clients, so submission is not recommended. Submit to `awesome-openclaw` or `awesome-claude-code` instead.
 
 ---
 

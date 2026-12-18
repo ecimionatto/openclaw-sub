@@ -2785,6 +2785,19 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
         readme.match(/SOCIALIZATION\.md#awesome-claude-code/),
         "README.md must link to the awesome-claude-code section of docs/SOCIALIZATION.md"
       );
+    } else if (list === "awesome-mcp-servers") {
+      assert.ok(
+        /out of scope/i.test(slice),
+        "awesome-mcp-servers section must be explicitly marked out of scope"
+      );
+      assert.ok(
+        !slice.includes("Suggested PR title"),
+        "awesome-mcp-servers must NOT have a Suggested PR title (out of scope)"
+      );
+      assert.ok(
+        !slice.includes("Suggested PR body"),
+        "awesome-mcp-servers must NOT have a Suggested PR body (out of scope)"
+      );
     } else {
       assert.ok(slice.includes("Suggested PR title"), `${list} subsection must have a Suggested PR title`);
       assert.ok(slice.includes("Suggested PR body"), `${list} subsection must have a Suggested PR body`);
