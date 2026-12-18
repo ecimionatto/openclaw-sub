@@ -37,21 +37,24 @@ It also fixes three other 24/7 failure modes:
 
 ---
 
-## Quickstart (3 commands)
+## Quickstart
 
 ```bash
-# 1. Log in to your existing subscription CLIs via browser OAuth — no API keys
-claude login && codex login && agy
-
-# 2. Wire clawsub as the failover router
-npx openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
-
-# 3. Confirm everything is live
-npx openclaw-sub status
+# Just run this — no flags, no decisions:
+npx openclaw-sub
+# No config found → guided setup wizard (non-interactive safe, works in headless/CI).
+# Already configured → live status + next-action hint.
 ```
 
-`clawsub` now routes every OpenClaw turn through `claude → codex → agy`, hands off context on
-failover, and pauses heartbeats overnight. Full Ubuntu bootstrapper and advanced options below.
+**Fresh VPS? One-liner bootstrap** (installs Node, OpenClaw, and all CLIs):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh | bash
+```
+
+**Zero terminal?** Tell your OpenClaw bot to install the clawsub skill — see [SKILL.md](SKILL.md) for the one-line bot command.
+
+`clawsub` routes every OpenClaw turn through your subscription CLIs (e.g. `claude → codex → agy`), hands off context on failover, and pauses heartbeats overnight. Full advanced options below.
 
 ---
 
