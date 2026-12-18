@@ -2719,10 +2719,17 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
     const rest = content.slice(sliceStart);
     const nextHeadingMatch = rest.search(/\n##+ [A-Za-z0-9]/);
     const slice = nextHeadingMatch === -1 ? rest : rest.slice(0, nextHeadingMatch);
-    assert.ok(
-      slice.includes(`[openclaw-sub](${repoUrl})`),
-      `${list} entry must include the full markdown link [openclaw-sub](${repoUrl})`
-    );
+    if (list === "awesome-mcp-servers") {
+      assert.ok(
+        /out of scope/i.test(slice),
+        "awesome-mcp-servers section must state that openclaw-sub is out of scope for this list"
+      );
+    } else {
+      assert.ok(
+        slice.includes(`[openclaw-sub](${repoUrl})`),
+        `${list} entry must include the full markdown link [openclaw-sub](${repoUrl})`
+      );
+    }
     if (list === "awesome-claude-code") {
       assert.ok(
         !slice.includes("Suggested PR title"),
@@ -2785,7 +2792,7 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
         readme.match(/SOCIALIZATION\.md#awesome-claude-code/),
         "README.md must link to the awesome-claude-code section of docs/SOCIALIZATION.md"
       );
-    } else {
+    } else if (list !== "awesome-mcp-servers") {
       assert.ok(slice.includes("Suggested PR title"), `${list} subsection must have a Suggested PR title`);
       assert.ok(slice.includes("Suggested PR body"), `${list} subsection must have a Suggested PR body`);
     }
@@ -2798,7 +2805,7 @@ test("docs/SOCIALIZATION.md contains awesome-list PR kit entries and agent outre
   const sec6 = nextSecHeading === -1 ? afterSec6 : afterSec6.slice(0, nextSecHeading);
   assert.ok(sec6.includes("openclaw-sub"), "Section 6 fenced block must reference openclaw-sub");
   assert.ok(
-    sec6.includes("npx github:ecimionatto/openclaw-sub init"),
+    sec6.includes("npx openclaw-sub init"),
     "Section 6 must include the npx quick-start command"
   );
   assert.ok(
@@ -3371,14 +3378,22 @@ test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=published regardle
   }
 });
 
-test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=published and docs use bare npx openclaw-sub", () => {
-  const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
-  // openclaw-sub@0.5.0 is published — docs correctly use bare npx openclaw-sub, check is a no-op
-  const result = spawnSync(process.execPath, [scriptPath], {
-    env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "published" },
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 0, `should pass when docs are clean; stderr: ${result.stderr}\nstdout: ${result.stdout}`);
+test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=404 and no bare npx openclaw-sub in docs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chkdocs-clean-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "README.md"),
+      "npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy\n"
+    );
+    const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [scriptPath], {
+      env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "404", CLAWSUB_ROOT: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, `should pass when 404 but docs have no bare npx openclaw-sub; stderr: ${result.stderr}\nstdout: ${result.stdout}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("check-install-docs: exits 1 when CLAWSUB_REGISTRY_STATUS=404 and a doc contains bare npx openclaw-sub", () => {
