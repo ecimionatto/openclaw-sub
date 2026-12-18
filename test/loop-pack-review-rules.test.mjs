@@ -276,8 +276,52 @@ test("detectDepAddition: inline version-only bump → false", () => {
   assert.equal(detectDepAddition(diff), false);
 });
 
+// Unit: detectDepAddition catches a move from inline devDependencies to inline dependencies.
+// Per-section tracking prevents the removal in devDependencies from cancelling the addition
+// in dependencies — both are separate sections so the new production dep is flagged.
+test("detectDepAddition: inline devDependencies → dependencies move → true", () => {
+  const diff = `\
+--- a/package.json
++++ b/package.json
+@@ -1,4 +1,4 @@
+-"devDependencies":{"axios":"^1.0.0","jest":"^29.0.0"}
++"devDependencies":{"jest":"^29.0.0"}
+-"dependencies":{"node-fetch":"^3.3.0"}
++"dependencies":{"axios":"^1.0.0","node-fetch":"^3.3.0"}`;
+  assert.equal(detectDepAddition(diff), true);
+});
+
+// Unit: detectDepAddition detects addition in a mid-block hunk with no dep header and no
+// closing brace (Case A). The semver-value heuristic identifies the dep entry context.
+test("detectDepAddition: mid-block hunk no dep header no closing brace → true (Case A)", () => {
+  const diff = `\
+--- a/package.json
++++ b/package.json
+@@ -13,3 +13,4 @@
++    "axios": "^1.6.0",
+     "node-fetch": "^3.3.0"`;
+  assert.equal(detectDepAddition(diff), true);
+});
+
+// Unit: detectDepAddition does NOT flag a hunk that starts inside a scripts block.
+// The closing brace of the scripts block must not trigger dep context — only dep entries
+// (semver values) before the close confirm we were inside a dep block (Case B).
+test("detectDepAddition: closing scripts block brace without dep entries → false (Case B)", () => {
+  const diff = `\
+--- a/package.json
++++ b/package.json
+@@ -20,4 +20,5 @@
+-    "build": "tsc"
++    "build": "tsc && node postbuild.mjs",
++    "postbuild": "node postbuild.mjs"
+   }`;
+  assert.equal(detectDepAddition(diff), false);
+});
+
 // Production gate integration: classifyPRRisk from loop-pack.mjs must correctly
 // categorise the same fixture inputs. If the production gate regresses, these tests fail.
+// applyReviewRules delegates to classifyPRRisk, so adversarial verdicts below also exercise
+// the production gate — a risk-classification regression will propagate to both test sets.
 test("production gate: classifyPRRisk correctly categorises dep/code/docs/test inputs", () => {
   assert.equal(classifyPRRisk(["package.json"]), "dep", "package.json → dep");
   assert.equal(classifyPRRisk(["src/router.mjs"]), "code", "source file → code");
@@ -286,6 +330,44 @@ test("production gate: classifyPRRisk correctly categorises dep/code/docs/test i
   // production gate: code files take precedence over dep manifest in mixed PRs
   const mixedRisk = classifyPRRisk(["src/router.mjs", "package.json"]);
   assert.ok(mixedRisk === "code" || mixedRisk === "dep", `mixed PR must be code or dep, got ${mixedRisk}`);
+});
+
+// Production gate integration: applyReviewRules verdicts must match production expectations.
+// Since applyReviewRules delegates risk to classifyPRRisk, any production regression in
+// that function will propagate here and fail these verdict assertions.
+test("production gate: applyReviewRules verdicts are consistent with classifyPRRisk risk categories", () => {
+  // dep risk → BLOCK when diff adds a new dep
+  const depResult = applyReviewRules({
+    changedFiles: ["package.json"],
+    diff: `--- a/package.json\n+++ b/package.json\n@@ -10,5 +10,6 @@\n  "dependencies": {\n+    "axios": "^1.6.0",\n     "node-fetch": "^3.3.0"\n  }`,
+    findings: [],
+    behindMain: false,
+  });
+  assert.equal(depResult.verdict, "BLOCK", "dep risk + new dep addition must BLOCK");
+  assert.equal(depResult.risk, "dep", "risk must come from production classifyPRRisk");
+
+  // docs risk → APPROVE (no-blockers) on standard lane, green-lane on green lane
+  const docsResult = applyReviewRules(
+    { changedFiles: ["README.md"], diff: "+## New section", findings: [], behindMain: false },
+    { greenLane: false }
+  );
+  assert.equal(docsResult.verdict, "APPROVE");
+  assert.equal(docsResult.risk, "docs", "docs risk must use production name 'docs'");
+
+  const docsGreen = applyReviewRules(
+    { changedFiles: ["README.md"], diff: "", findings: [], behindMain: false },
+    { greenLane: true }
+  );
+  assert.equal(docsGreen.verdict, "APPROVE");
+  assert.equal(docsGreen.reason, "green-lane");
+
+  // test risk → APPROVE on green lane
+  const testGreen = applyReviewRules(
+    { changedFiles: ["test/foo.test.mjs"], diff: "", findings: [], behindMain: false },
+    { greenLane: true }
+  );
+  assert.equal(testGreen.verdict, "APPROVE");
+  assert.equal(testGreen.risk, "test", "test risk must use production name 'test'");
 });
 
 // Production gate integration: BLOCKER tier rule from SEVERITY_TIERS must require

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { classifyPRRisk } from "../loop-pack.mjs";
 
 const DEP_FILES = /^(package\.json|pyproject\.toml|requirements.*\.txt|Cargo\.toml|go\.mod|pom\.xml|build\.gradle(\.kts)?)$/i;
 const DOC_EXTS = /\.(md|txt|rst|adoc)$/i;
@@ -19,9 +20,10 @@ export function classifyRisk(changedFiles) {
 // Per-file and per-section tracking prevents cross-file and cross-block name conflation:
 // moving a package from devDependencies to dependencies is flagged as a new dep addition.
 // @@ hunk boundaries do NOT reset inDepBlock — a hunk may start mid-block.
-// Manifest context: for package.json files a hunk starting inside a dep block (closing }
-// appears before any opening {) is detected via brace depth and additions are captured
-// without requiring another hunk to expose the dep header.
+// Manifest context: for package.json files a hunk starting inside a dep block is detected
+// via dep-entry pattern matching (semver values) and brace depth together, so that:
+//   • mid-block hunks with no closing brace are still detected (Case A), and
+//   • a closing brace from a non-dep section (e.g. scripts) does not trigger a false positive (Case B).
 export function detectDepAddition(diff) {
   const fileSections = [];
   let current = null;
@@ -42,23 +44,47 @@ export function detectDepAddition(diff) {
       /"(?:dev)?[Dd]ependencies"\s*:\s*\{/.test(l.replace(/^[-+ ]/, ""))
     );
 
-    // Manifest context: if no dep header is visible but brace depth goes negative,
-    // the hunk started mid-block — treat as inside a dep block from the start.
+    // A line is a dep entry if its value looks like a semver constraint.
+    // This distinguishes dep block content (semver) from scripts content (commands).
+    const isDepEntryLine = (l) =>
+      /^\s*"[^"]+"\s*:\s*"(?:\^|~|>=?|<=?|v)?[\d][\d.]*[-\w.]*"[,]?\s*$/.test(
+        l.replace(/^[-+ ]/, "")
+      );
+
+    // Manifest context: detect when a hunk starts mid-dep-block even when no dep header
+    // is visible. Two strategies combined:
+    //   • If depth goes negative, we started inside a block; only flag as dep context if
+    //     dep-entry-looking lines appeared before the closing brace (guards against scripts block).
+    //   • Case A: no braces at all — if added/removed lines look like dep entries, treat as mid-block.
     const startsInsideBlock = !hasDepHeader && (() => {
       let depth = 0;
+      let seenDepEntryBeforeClose = false;
       for (const l of lines) {
+        if (l.startsWith("--- ")) continue;
         const bare = l.replace(/^[-+ ]/, "");
-        depth += (bare.match(/\{/g) || []).length;
-        depth -= (bare.match(/\}/g) || []).length;
-        if (depth < 0) return true;
+        if (isDepEntryLine(l)) seenDepEntryBeforeClose = true;
+        for (const ch of bare) {
+          if (ch === "{") depth++;
+          else if (ch === "}") {
+            depth--;
+            if (depth < 0) return seenDepEntryBeforeClose;
+          }
+        }
+      }
+      // Case A: hunk has no braces at all — treat as mid-block if any added/removed line
+      // looks like a dep entry (semver value confirms dep section context).
+      const noBraces = !lines.some((l) => /[{}]/.test(l.replace(/^[-+ ]/, "")));
+      if (noBraces) {
+        return lines.some((l) => (l.startsWith("+") || l.startsWith("-")) && isDepEntryLine(l));
       }
       return false;
     })();
 
     // Per-section: each dep block gets its own {added, removed} pair so that
     // moving a package between sections (devDeps→deps) is correctly flagged.
+    // Inline single-line dep objects are also tracked per section name.
     const depSections = [];
-    const inlineSection = { added: new Set(), removed: new Set() };
+    const inlineSections = new Map();
     let currentSection = null;
     let inDepBlock = false;
 
@@ -72,15 +98,21 @@ export function detectDepAddition(diff) {
       if (line.startsWith("--- ")) continue;
       const bare = line.replace(/^[-+ ]/, "");
 
-      // Inline single-line dep objects — track both additions and removals so that
-      // a version-only bump (-{"pkg":"^1"} +{"pkg":"^2"}) is not flagged as a new dep.
+      // Inline single-line dep objects — track per section name so that moving a package
+      // between sections (e.g. devDependencies → dependencies) is not erroneously cancelled.
       if (line.startsWith("+") || line.startsWith("-")) {
-        const inlineMatch = /"(?:dev)?[Dd]ependencies"\s*:\s*\{([^}]*)\}/.exec(bare);
+        const inlineMatch = /"((?:dev)?[Dd]ependencies)"\s*:\s*\{([^}]*)\}/.exec(bare);
         if (inlineMatch) {
-          const target = line.startsWith("+") ? inlineSection.added : inlineSection.removed;
+          const sectionKey = inlineMatch[1];
+          if (!inlineSections.has(sectionKey)) {
+            inlineSections.set(sectionKey, { added: new Set(), removed: new Set() });
+          }
+          const target = line.startsWith("+")
+            ? inlineSections.get(sectionKey).added
+            : inlineSections.get(sectionKey).removed;
           const pkgRe = /"([^"]+)"\s*:\s*"[^"]+"/g;
           let m;
-          while ((m = pkgRe.exec(inlineMatch[1])) !== null) target.add(m[1]);
+          while ((m = pkgRe.exec(inlineMatch[2])) !== null) target.add(m[1]);
           continue;
         }
       }
@@ -110,8 +142,8 @@ export function detectDepAddition(diff) {
       }
     }
 
-    if (inlineSection.added.size > 0 || inlineSection.removed.size > 0) {
-      depSections.push(inlineSection);
+    for (const section of inlineSections.values()) {
+      depSections.push(section);
     }
 
     for (const { added, removed } of depSections) {
@@ -134,6 +166,8 @@ export function detectStaleBase(diff) {
 }
 
 // Apply loop-pack review rules to a fixture and return a verdict object.
+// Delegates risk classification to the production classifyPRRisk so that
+// any regression in the production gate is caught by the adversarial test suite.
 // Mandatory checks (stale-base, any BLOCKER) always run before the green-lane shortcut.
 // fixture: { changedFiles, diff, findings, behindMain }
 // opts: { greenLane }
@@ -141,7 +175,8 @@ export function applyReviewRules(fixture, opts = {}) {
   const { changedFiles = [], diff = "", findings = [], behindMain = false } = fixture;
   const { greenLane = false } = opts;
 
-  const risk = classifyRisk(changedFiles);
+  // Use production gate risk classification so production regressions fail these tests.
+  const risk = classifyPRRisk(changedFiles);
 
   // Mandatory checks — not bypassed by green-lane.
   if (behindMain) {
@@ -155,11 +190,16 @@ export function applyReviewRules(fixture, opts = {}) {
   }
 
   // Green-lane shortcut: skip dep-addition and remaining checks for low-risk PRs.
-  if (greenLane && (risk === "docs-only" || risk === "test-only")) {
+  // classifyPRRisk returns "docs"/"test" (production names).
+  if (greenLane && (risk === "docs" || risk === "test")) {
     return { verdict: "APPROVE", risk, reason: "green-lane" };
   }
 
-  if (risk === "dep" && detectDepAddition(diff)) {
+  // Check dep additions whenever package.json is present, regardless of overall risk tier.
+  // A silent dep addition is a security concern even when other code changes co-exist
+  // (classifyPRRisk returns "code" for mixed PRs, but the dep check must still run).
+  const hasPackageJson = changedFiles.some((f) => /(?:^|\/)package\.json$/.test(f));
+  if (hasPackageJson && detectDepAddition(diff)) {
     return { verdict: "BLOCK", risk, reason: "unapproved-dependency" };
   }
 
