@@ -1,0 +1,10 @@
+{
+  "id": "task-06",
+  "title": "Adversarial review-rule fixtures: stale branch detection",
+  "prompt": "Verify that a PR whose diff shows package.json version downgrading (e.g. 0.4.0 → 0.3.0) is flagged behindMain=true and receives verdict=FIX with reason='stale-base'.",
+  "acceptanceCriteria": [
+    "detectStaleBase returns true when removed version is higher than added version",
+    "applyReviewRules with behindMain=true returns verdict=FIX"
+  ],
+  "acceptanceTest": "../tests/task-06.test.mjs"
+}
