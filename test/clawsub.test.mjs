@@ -3371,13 +3371,12 @@ test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=published regardle
   }
 });
 
-test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=404 and no bare npx openclaw-sub in repo docs", () => {
+test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=published and docs use bare npx openclaw-sub", () => {
   const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
-  // The actual repo docs have been updated to use npx github:... so this should pass
+  // openclaw-sub@0.5.0 is published — docs correctly use bare npx openclaw-sub, check is a no-op
   const result = spawnSync(process.execPath, [scriptPath], {
-    env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "404" },
+    env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "published" },
     encoding: "utf8",
-    cwd: fileURLToPath(new URL("..", import.meta.url)),
   });
   assert.equal(result.status, 0, `should pass when docs are clean; stderr: ${result.stderr}\nstdout: ${result.stdout}`);
 });
