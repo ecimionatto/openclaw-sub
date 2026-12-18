@@ -55,6 +55,11 @@ test("classifyPRRisk — executable files in docs/ or README-prefixed are not cl
   assert.equal(classifyPRRisk(["README.md", "docs/api.rst"]), PR_RISK.DOCS, "real doc files must remain DOCS");
 });
 
+test("classifyPRRisk — executable files in .well-known/ are not classified as docs", () => {
+  assert.equal(classifyPRRisk([".well-known/build.mjs"]), PR_RISK.CODE, ".well-known/build.mjs must be CODE, not DOCS");
+  assert.equal(classifyPRRisk([".well-known/agent.json"]), PR_RISK.CODE, ".well-known/agent.json must be CODE (json is not a doc extension)");
+});
+
 test("isGreenLaneEnabled — requires explicit CLAWSUB_GREEN_LANE=1 opt-in", () => {
   assert.equal(isGreenLaneEnabled({}), false, "disabled by default");
   assert.equal(isGreenLaneEnabled({ CLAWSUB_GREEN_LANE: "0" }), false);

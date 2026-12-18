@@ -50,7 +50,6 @@ const TEST_RE = [
 const DOCS_RE = [
   /\.(md|mdx|txt|rst)$/i,
   /^(README|CHANGELOG|LICENSE|CONTRIBUTING|AUTHORS|NOTICE)(\.(?:md|mdx|txt|rst))?$/i,
-  /^\.well-known[/\\]/,
 ];
 
 /**

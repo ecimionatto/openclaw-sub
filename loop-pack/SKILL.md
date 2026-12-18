@@ -19,7 +19,7 @@ Launch the worker agent using `templates/worker-prompt.md` with the task filled 
 Once the worker's PR is open, launch a **separate** agent session (no shared context with the worker) using `templates/review-prompt.md`. The reviewer:
 
 1. **Classifies PR risk** from the changed file list (docs-only, test-only, code, or dep).
-2. **Green-lane PRs** (docs-only or test-only): auto-APPROVE if all required CI checks are green and no BLOCKER findings exist. No severity-tier analysis needed.
+2. **Green-lane PRs** (docs-only or test-only): auto-APPROVE **only when `CLAWSUB_GREEN_LANE=1` is set**. If the env var is unset or not `1`, apply standard review regardless of risk tier. When enabled and CI is green with no BLOCKER findings, APPROVE immediately — no severity-tier analysis needed.
 3. **Standard-review PRs** (code or dep): labels every finding BLOCKER / MINOR / NIT, then gates only on BLOCKER-tier findings.
 
 The reviewer outputs one of:

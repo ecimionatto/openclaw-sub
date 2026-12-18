@@ -33,7 +33,7 @@ Classify the PR by its changed files before reviewing:
 
 | Risk class | Changed files | Review path |
 |------------|--------------|-------------|
-| `docs`     | Only `.md`, `.txt`, `.rst`, docs/ files | **Green lane** — APPROVE if CI is green |
+| `docs`     | Only `.md`, `.txt`, `.rst` files (classified by extension, not directory — `docs/build.mjs` is `code`) | **Green lane** — APPROVE if CI is green |
 | `test`     | Only test files (`*.test.*`, `*.spec.*`, `test/`) + optional docs | **Green lane** — APPROVE if CI is green |
 | `code`     | Any source file (non-test, non-docs) | **Standard review** — apply severity tiers |
 | `dep`      | Any dependency manifest (`package.json`, lockfiles) | **Standard review** — apply severity tiers |
