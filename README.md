@@ -2,6 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![GitHub release](https://img.shields.io/github/v/release/ecimionatto/openclaw-sub)](https://github.com/ecimionatto/openclaw-sub/releases)
+[![npm version](https://img.shields.io/npm/v/openclaw-sub.svg)](https://www.npmjs.com/package/openclaw-sub)
 [![Node.js >= 18](https://img.shields.io/badge/node-%3E%3D18-brightgreen.svg)](package.json)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-success.svg)](package.json)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-30--day%20cost%20model-orange.svg)](docs/BENCHMARKS.md)
@@ -43,10 +44,10 @@ It also fixes three other 24/7 failure modes:
 claude login && codex login && agy
 
 # 2. Wire clawsub as the failover router
-npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
+npx openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
 
 # 3. Confirm everything is live
-npx github:ecimionatto/openclaw-sub status
+npx openclaw-sub status
 ```
 
 `clawsub` now routes every OpenClaw turn through `claude → codex → agy`, hands off context on
@@ -137,14 +138,14 @@ install the clawsub PATH drop-in so the failover chain resolves `claude`, `codex
 
 ```bash
 # Dry-run to preview the drop-in and PATH
-npx github:ecimionatto/openclaw-sub install-systemd --dry-run
+npx openclaw-sub install-systemd --dry-run
 
 # If you have a legacy openclaw-sub.service from a previous install, use --migrate
 # (run this INSTEAD of --enable alone — prevents a port 18789 conflict):
-npx github:ecimionatto/openclaw-sub install-systemd --enable --migrate
+npx openclaw-sub install-systemd --enable --migrate
 
 # Fresh install (no legacy service): write the drop-in and restart openclaw-gateway
-npx github:ecimionatto/openclaw-sub install-systemd --enable
+npx openclaw-sub install-systemd --enable
 ```
 
 The drop-in is written to `~/.config/systemd/user/openclaw-gateway.service.d/clawsub.conf`
@@ -167,7 +168,7 @@ clawsub warns automatically when linger is off or `XDG_RUNTIME_DIR` is unset.
 
 ```bash
 claude login && codex login && agy
-npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
+npx openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
 ```
 
 ### Option C: Native OpenClaw Plugin Install
@@ -193,7 +194,7 @@ If you use Claude Code and want the `clawsub` skill available via the plugin mar
 Or manually via npx:
 
 ```bash
-npx github:ecimionatto/openclaw-sub init --install-skill
+npx openclaw-sub init --install-skill
 ```
 
 The `.claude-plugin/plugin.json` manifest (included in the npm package) registers the bundled `skills/clawsub/SKILL.md` skill so Claude Code can discover it automatically via `/plugin marketplace add ecimionatto/openclaw-sub`.
@@ -331,10 +332,10 @@ baton. That is the complete scope of this package for `v1.0.0 GA`.
 
 For engineers who want an autonomous PR-loop on top — pulling tasks from an issue tracker,
 opening branches, running the agent chain, and merging pull requests with no human in the loop —
-`loop-pack` is a separate optional package that wraps `clawsub`:
+`loop-pack` is bundled in this repository under `loop-pack/` and wraps `clawsub`:
 
 ```
-loop-pack  (autonomous PR-loop — optional)
+loop-pack/  (autonomous PR-loop — bundled, optional)
   │  reads task queue → calls clawsub per turn → opens / merges PRs
   ▼
 clawsub  (this package — the runtime layer)
@@ -345,7 +346,7 @@ Your existing flat-rate subscriptions  ($0 extra API bills)
 ```
 
 `clawsub` runs standalone. You do not need `loop-pack` to use it. When you are ready to wire up
-the factory loop, see the `loop-pack` repository for setup instructions.
+the factory loop, run `clawsub loop init` to set up the factory loop.
 
 ---
 
