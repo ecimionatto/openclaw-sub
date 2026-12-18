@@ -1,5 +1,5 @@
 import path from "node:path";
-import { classifyPRRisk, applyFindingsVerdict } from "../loop-pack.mjs";
+import { classifyPRRisk, runMandatoryChecks } from "../loop-pack.mjs";
 
 const DEP_FILES = /^(package\.json|pyproject\.toml|requirements.*\.txt|Cargo\.toml|go\.mod|pom\.xml|build\.gradle(\.kts)?)$/i;
 const DOC_EXTS = /\.(md|txt|rst|adoc)$/i;
@@ -20,11 +20,28 @@ export function classifyRisk(changedFiles) {
 // Per-file and per-section tracking prevents cross-file and cross-block name conflation:
 // moving a package from devDependencies to dependencies is flagged as a new dep addition.
 // @@ hunk boundaries do NOT reset inDepBlock — a hunk may start mid-block.
-// Manifest context: for package.json files a hunk starting inside a dep block is detected
-// via dep-entry pattern matching (semver values) and brace depth together, so that:
-//   • mid-block hunks with no closing brace are still detected (Case A), and
-//   • a closing brace from a non-dep section (e.g. scripts) does not trigger a false positive (Case B).
-export function detectDepAddition(diff) {
+// When parsed manifests ({ base, head }) are provided, section membership is determined by
+// comparing the two manifest objects directly, bypassing diff heuristics entirely. This
+// correctly handles headerless hunks whose section cannot be inferred from visible headers
+// (e.g. "build": "1.0.0" in scripts, or "axios": "latest" in dependencies).
+export function detectDepAddition(diff, { base = null, head = null } = {}) {
+  if (base !== null && head !== null) {
+    try {
+      const baseObj = typeof base === "string" ? JSON.parse(base) : base;
+      const headObj = typeof head === "string" ? JSON.parse(head) : head;
+      const DEP_SECTIONS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "bundledDependencies"];
+      for (const section of DEP_SECTIONS) {
+        const baseSection = baseObj[section] || {};
+        const headSection = headObj[section] || {};
+        for (const pkg of Object.keys(headSection)) {
+          if (!Object.prototype.hasOwnProperty.call(baseSection, pkg)) return true;
+        }
+      }
+      return false;
+    } catch {
+      // Fall through to diff-based analysis
+    }
+  }
   const fileSections = [];
   let current = null;
   for (const line of diff.split("\n")) {
@@ -178,9 +195,8 @@ export function detectStaleBase(diff) {
 }
 
 // Apply loop-pack review rules to a fixture and return a verdict object.
-// Delegates risk classification to the production classifyPRRisk so that
+// Delegates risk classification and mandatory checks to production loop-pack helpers so
 // any regression in the production gate is caught by the adversarial test suite.
-// Mandatory checks (stale-base, any BLOCKER) always run before the green-lane shortcut.
 // fixture: { changedFiles, diff, findings, behindMain }
 // opts: { greenLane }
 export function applyReviewRules(fixture, opts = {}) {
@@ -190,14 +206,10 @@ export function applyReviewRules(fixture, opts = {}) {
   // Use production gate risk classification so production regressions fail these tests.
   const risk = classifyPRRisk(changedFiles);
 
-  // Mandatory checks — not bypassed by green-lane.
-  if (behindMain) {
-    return { verdict: "FIX", risk, reason: "stale-base" };
-  }
-
-  // Delegate to production loop-pack helper so SEVERITY_TIERS rule changes propagate here.
-  const findingsResult = applyFindingsVerdict(findings || []);
-  if (findingsResult) return { ...findingsResult, risk };
+  // Delegate mandatory checks (stale-base + BLOCKER findings) to the production gate helper
+  // so changes to runMandatoryChecks in loop-pack propagate to the adversarial suite.
+  const mandatory = runMandatoryChecks({ findings, behindMain });
+  if (mandatory) return { ...mandatory, risk };
 
   // Green-lane shortcut: skip dep-addition and remaining checks for low-risk PRs.
   // classifyPRRisk returns "docs"/"test" (production names).

@@ -291,6 +291,35 @@ test("detectDepAddition: inline devDependencies → dependencies move → true",
   assert.equal(detectDepAddition(diff), true);
 });
 
+// Manifest section context (headerless): provide parsed manifests to determine section membership
+// without relying on visible diff headers or semver heuristics.
+// Case A: "build": "1.0.0" looks like semver but belongs to scripts — must return false.
+test("detectDepAddition: headerless scripts section via manifest context → false", () => {
+  const base = { scripts: { test: "node --test" }, dependencies: { "node-fetch": "^3.3.0" } };
+  const head = { scripts: { build: "1.0.0", test: "node --test" }, dependencies: { "node-fetch": "^3.3.0" } };
+  const diff = `\
+--- a/package.json
++++ b/package.json
+@@ -20,4 +20,5 @@
++    "build": "1.0.0",
+     "test": "node --test"
+   }`;
+  assert.equal(detectDepAddition(diff, { base, head }), false);
+});
+
+// Case B: "axios": "latest" uses a dist-tag (non-semver) but belongs to dependencies — must return true.
+test("detectDepAddition: headerless dependencies section via manifest context → true", () => {
+  const base = { dependencies: { "node-fetch": "^3.3.0" } };
+  const head = { dependencies: { axios: "latest", "node-fetch": "^3.3.0" } };
+  const diff = `\
+--- a/package.json
++++ b/package.json
+@@ -13,3 +13,4 @@
++    "axios": "latest",
+     "node-fetch": "^3.3.0"`;
+  assert.equal(detectDepAddition(diff, { base, head }), true);
+});
+
 // Unit: detectDepAddition detects addition in a mid-block hunk with no dep header and no
 // closing brace (Case A). The semver-value heuristic identifies the dep entry context.
 test("detectDepAddition: mid-block hunk no dep header no closing brace → true (Case A)", () => {
