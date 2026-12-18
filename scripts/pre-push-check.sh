@@ -12,7 +12,7 @@
 #   --repo-root <path>        Git repo root (default: script's parent directory).
 #   --remote <name>           Remote name (default: origin).
 #   --base-branch <name>      Base branch to compare against (default: main).
-#   --offline                 Skip fetch/stale-base checks (useful when no network access).
+#   --offline                 Skip fetch; use cached remote-tracking ref if available.
 set -euo pipefail
 
 REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -41,29 +41,57 @@ cd "$REPO_ROOT"
 
 echo "==> pre-push-check: repo=$REPO_ROOT remote=$REMOTE base=$BASE_BRANCH"
 
+# Validate allowed patterns upfront: reject empty or whitespace-only entries.
+if [ -n "$ALLOWED_PATTERNS" ]; then
+  IFS=',' read -ra _VALIDATE_PATS <<< "$ALLOWED_PATTERNS"
+  for _pat in "${_VALIDATE_PATS[@]}"; do
+    _pat="${_pat#"${_pat%%[! ]*}"}"
+    _pat="${_pat%"${_pat##*[! ]}"}"
+    if [ -z "$_pat" ]; then
+      echo "FAIL: empty or whitespace-only entry in --allowed patterns: '$ALLOWED_PATTERNS'" >&2
+      exit 1
+    fi
+  done
+fi
+
 REMOTE_REACHABLE=false
 if [ "$OFFLINE" != "true" ]; then
-  if git ls-remote --heads "$REMOTE" "$BASE_BRANCH" >/dev/null 2>&1; then
+  if git fetch "$REMOTE" "$BASE_BRANCH" --quiet 2>/dev/null; then
     REMOTE_REACHABLE=true
-    git fetch "$REMOTE" "$BASE_BRANCH" --quiet 2>/dev/null || {
-      echo "WARN: fetch of $REMOTE/$BASE_BRANCH failed — skipping stale-base and diff checks"
-      REMOTE_REACHABLE=false
-    }
+  elif git rev-parse --verify "$REMOTE/$BASE_BRANCH" >/dev/null 2>&1; then
+    echo "WARN: fetch of $REMOTE/$BASE_BRANCH failed — using cached remote-tracking ref"
+    REMOTE_REACHABLE=true
   else
-    echo "WARN: cannot reach remote $REMOTE — skipping stale-base and diff checks (offline mode)"
+    if [ -n "$ALLOWED_PATTERNS" ]; then
+      echo "FAIL: cannot reach remote $REMOTE and no cached ref for $REMOTE/$BASE_BRANCH — scope cannot be verified" >&2
+      exit 1
+    else
+      echo "WARN: cannot reach remote $REMOTE — skipping stale-base and diff checks"
+    fi
   fi
 else
-  echo "INFO: --offline set — skipping remote checks"
+  if git rev-parse --verify "$REMOTE/$BASE_BRANCH" >/dev/null 2>&1; then
+    REMOTE_REACHABLE=true
+    echo "INFO: --offline set — using cached ref $REMOTE/$BASE_BRANCH"
+  else
+    echo "INFO: --offline set — no cached ref available, skipping remote checks"
+  fi
 fi
 
 if [ "$REMOTE_REACHABLE" = "true" ]; then
   REMOTE_REF="$REMOTE/$BASE_BRANCH"
 
-  MERGE_BASE=$(git merge-base HEAD "$REMOTE_REF" 2>/dev/null || echo "")
-  REMOTE_TIP=$(git rev-parse "$REMOTE_REF" 2>/dev/null || echo "")
+  MERGE_BASE=$(git merge-base HEAD "$REMOTE_REF") || {
+    echo "FAIL: git merge-base HEAD $REMOTE_REF failed — cannot determine branch history (shallow clone or unrelated histories?)" >&2
+    exit 1
+  }
+  REMOTE_TIP=$(git rev-parse "$REMOTE_REF") || {
+    echo "FAIL: git rev-parse $REMOTE_REF failed — ref not found" >&2
+    exit 1
+  }
 
-  if [ -n "$MERGE_BASE" ] && [ -n "$REMOTE_TIP" ] && [ "$MERGE_BASE" != "$REMOTE_TIP" ]; then
-    BEHIND=$(git rev-list --count "$MERGE_BASE".."$REMOTE_TIP" 2>/dev/null || echo "?")
+  if [ "$MERGE_BASE" != "$REMOTE_TIP" ]; then
+    BEHIND=$(git rev-list --count "$MERGE_BASE".."$REMOTE_TIP")
     echo "WARN: branch base is $BEHIND commit(s) behind $REMOTE_REF"
     if [ "$AUTO_MERGE" = "true" ]; then
       echo "==> auto-merge: merging $REMOTE_REF into HEAD"
@@ -76,7 +104,10 @@ if [ "$REMOTE_REACHABLE" = "true" ]; then
   fi
 
   if [ -n "$ALLOWED_PATTERNS" ]; then
-    CHANGED_FILES=$(git diff --name-only "$REMOTE_REF"...HEAD 2>/dev/null || echo "")
+    CHANGED_FILES=$(git diff --name-only "$REMOTE_REF"...HEAD) || {
+      echo "FAIL: git diff --name-only $REMOTE_REF...HEAD failed — cannot verify scope" >&2
+      exit 1
+    }
     if [ -z "$CHANGED_FILES" ]; then
       echo "OK: no files changed vs $REMOTE_REF"
     else

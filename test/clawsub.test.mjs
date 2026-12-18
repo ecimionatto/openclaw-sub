@@ -6431,3 +6431,94 @@ test("CS-73: pre-push-check script warns when branch base is behind origin/main"
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
+
+test("CS-73: worker-prompt.md has commit step before self-check and self-check before push", () => {
+  const workerPromptPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "loop-pack", "templates", "worker-prompt.md");
+  const content = fs.readFileSync(workerPromptPath, "utf-8");
+  const commitIdx = content.indexOf("Commit with message");
+  const checkIdx = content.indexOf("pre-push-check");
+  const pushIdx = content.indexOf("Push branch");
+  assert.ok(commitIdx !== -1, "worker-prompt.md must contain a commit step");
+  assert.ok(checkIdx !== -1, "worker-prompt.md must reference pre-push-check");
+  assert.ok(pushIdx !== -1, "worker-prompt.md must contain a push step");
+  assert.ok(commitIdx < checkIdx, "commit step must come before pre-push-check step");
+  assert.ok(checkIdx < pushIdx, "pre-push-check step must come before push step");
+});
+
+test("CS-73: pre-push-check --auto-merge merges divergent origin/main and passes scope check", () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "cs73-automerge-"));
+  try {
+    const { local, gitEnv } = setupTestGitRepo(work);
+    // Advance origin/main with an extra commit
+    fs.writeFileSync(path.join(local, "main-extra.txt"), "main update");
+    spawnSync("git", ["add", "."], { cwd: local, env: gitEnv });
+    spawnSync("git", ["commit", "-m", "extra main commit"], { cwd: local, env: gitEnv });
+    spawnSync("git", ["push", "origin", "main"], { cwd: local, env: gitEnv });
+    // Branch from one commit behind (before main-extra.txt)
+    spawnSync("git", ["checkout", "-b", "feat/test", "HEAD~1"], { cwd: local, env: gitEnv });
+    // Add a file within allowed patterns and commit it
+    fs.mkdirSync(path.join(local, "scripts"), { recursive: true });
+    fs.writeFileSync(path.join(local, "scripts", "task.sh"), "echo task");
+    spawnSync("git", ["add", "."], { cwd: local, env: gitEnv });
+    spawnSync("git", ["commit", "-m", "task change"], { cwd: local, env: gitEnv });
+
+    const result = spawnSync("bash", [PRE_PUSH_SCRIPT,
+      "--allowed", "scripts/",
+      "--test-cmd", "echo test-ok",
+      "--auto-merge",
+      "--repo-root", local,
+      "--remote", "origin",
+      "--base-branch", "main"
+    ], { env: gitEnv });
+    const output = result.stdout.toString() + result.stderr.toString();
+    assert.equal(result.status, 0, `expected exit 0 after auto-merge; output: ${output}`);
+    assert.ok(output.includes("auto-merge"), `expected auto-merge message; output: ${output}`);
+    assert.ok(output.includes("OK: all changed files are within allowed patterns"), `expected scope pass after merge; output: ${output}`);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("CS-73: pre-push-check exits nonzero and prints FAIL when --test-cmd returns nonzero", () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "cs73-test-fail-"));
+  try {
+    const { local, gitEnv } = setupTestGitRepo(work);
+    spawnSync("git", ["checkout", "-b", "feat/test"], { cwd: local, env: gitEnv });
+
+    const result = spawnSync("bash", [PRE_PUSH_SCRIPT,
+      "--test-cmd", "bash -c 'exit 42'",
+      "--repo-root", local,
+      "--remote", "origin",
+      "--base-branch", "main"
+    ], { env: gitEnv });
+    const output = result.stdout.toString() + result.stderr.toString();
+    assert.notEqual(result.status, 0, `expected nonzero exit when test-cmd fails; output: ${output}`);
+    assert.ok(output.includes("FAIL: test suite failed"), `expected test failure message; output: ${output}`);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("CS-73: pre-push-check rejects empty or whitespace-only entry in --allowed patterns", () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "cs73-empty-prefix-"));
+  try {
+    const { local, gitEnv } = setupTestGitRepo(work);
+    spawnSync("git", ["checkout", "-b", "feat/test"], { cwd: local, env: gitEnv });
+    fs.writeFileSync(path.join(local, "README.md"), "change");
+    spawnSync("git", ["add", "."], { cwd: local, env: gitEnv });
+    spawnSync("git", ["commit", "-m", "change"], { cwd: local, env: gitEnv });
+
+    const result = spawnSync("bash", [PRE_PUSH_SCRIPT,
+      "--allowed", "scripts/,,test/",
+      "--test-cmd", "echo test-ok",
+      "--repo-root", local,
+      "--remote", "origin",
+      "--base-branch", "main"
+    ], { env: gitEnv });
+    const output = result.stdout.toString() + result.stderr.toString();
+    assert.notEqual(result.status, 0, `expected nonzero exit for empty prefix; output: ${output}`);
+    assert.ok(output.toLowerCase().includes("fail") && output.toLowerCase().includes("empty"), `expected FAIL message mentioning empty; output: ${output}`);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});

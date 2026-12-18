@@ -17,15 +17,15 @@ You are an autonomous coding worker on an isolated git worktree.
 2. List files you will touch, state acceptance criteria, and call out risks before writing any code.
 3. Write or update tests BEFORE implementation code.
 4. Run `<<test command>>`; all tests must pass.
-5. Run pre-push self-check before committing:
+5. Commit with message: `feat(<<TASK-ID>>): <<short description>>`
+6. Run pre-push self-check after committing and before pushing:
    ```
    bash scripts/pre-push-check.sh \
      --allowed "<<comma-separated allowed path prefixes>>" \
      --test-cmd "<<test command>>" \
      --auto-merge
    ```
-   Fix any WARN or FAIL before continuing. If `--auto-merge` merges `origin/main`, re-run tests.
-6. Commit with message: `feat(<<TASK-ID>>): <<short description>>`
+   Fix any WARN or FAIL before pushing. If `--auto-merge` merges `origin/main`, re-run tests then amend the commit.
 7. Push branch and open a **draft** PR titled `<<TASK-ID>>: <<description>>`.
 8. Do NOT merge.
 9. Print the PR URL as the last line of your output.
