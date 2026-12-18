@@ -200,11 +200,15 @@ function cmdInitWizard(flags) {
   }
 
   // Both dry-run and live mode run an authenticated probe; dry-run uses a shorter timeout.
+  const _probeStubMap = (() => { try { return process.env.CLAWSUB_PROBE_STUB ? JSON.parse(process.env.CLAWSUB_PROBE_STUB) : null; } catch { return null; } })();
   const probeResults = providerList.map((id) => {
     try {
-      const info = inspectProvider(id, { homeDir });
-      if (!info.installed) {
-        return { id, ok: false, error: `not installed — ${PROVIDERS[id]?.installHint ?? "see docs"}`, model: null, _status: "not_installed" };
+      // Skip binary-installed check when test stub covers this provider
+      if (!_probeStubMap?.[id]) {
+        const info = inspectProvider(id, { homeDir });
+        if (!info.installed) {
+          return { id, ok: false, error: `not installed — ${PROVIDERS[id]?.installHint ?? "see docs"}`, model: null, _status: "not_installed" };
+        }
       }
       const timeoutMs = dryRun ? 5000 : 15000;
       const lp = probeProvider(id, { homeDir, timeoutMs });
