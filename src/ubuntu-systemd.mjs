@@ -27,12 +27,18 @@ export function resolvePATHDirs({ nodeBinDir, homeDir, runner } = {}) {
 
   const dirs = [];
 
-  for (const tool of ["claude", "codex", "agy", "gemini"]) {
+  for (const tool of ["claude", "codex", "agy", "gemini", "openclaw", "clawsub"]) {
     const d = resolveCommandDir(tool, shellRun);
     if (d) dirs.push(d);
   }
 
   dirs.push(path.join(resolvedHome, ".local", "bin"));
+
+  const voltaDir = path.join(resolvedHome, ".volta", "bin");
+  if (fs.existsSync(voltaDir)) dirs.push(voltaDir);
+
+  const fnmDir = path.join(resolvedHome, ".local", "share", "fnm");
+  if (fs.existsSync(fnmDir)) dirs.push(fnmDir);
 
   try {
     const npmPrefix = shellRun("npm config get prefix");
@@ -95,6 +101,8 @@ export function installSystemdService({
   const warnings = [];
   const xdgRuntimeDir = getEnv("XDG_RUNTIME_DIR");
   if (!xdgRuntimeDir) warnings.push("XDG_RUNTIME_DIR is not set — systemd --user services may not start correctly");
+  const dbusAddress = getEnv("DBUS_SESSION_BUS_ADDRESS");
+  if (!dbusAddress) warnings.push("DBUS_SESSION_BUS_ADDRESS is not set — run: export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus");
 
   let lingerEnabled = null;
   let username;

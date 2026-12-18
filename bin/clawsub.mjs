@@ -11,11 +11,12 @@ import {
 } from "../src/baton.mjs";
 import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
 import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard } from "../src/onboarding.mjs";
-import { PROVIDERS, detectBinary, inspectProvider, probeProvider } from "../src/providers.mjs";
+import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation } from "../src/providers.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import {
   formatShortStatus,
+  getConfigPath,
   getDefaultStateDir,
   getProviderCooldown,
   loadConfig,
@@ -37,6 +38,9 @@ import { evalReplay } from "../src/eval/replay.mjs";
 import { runEval, normalizeProvider } from "../src/eval.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
+import { fileURLToPath } from "node:url";
+import { createBackup, planRestore, pruneBackups, readBackupManifest, restoreBackup, scheduleBackup } from "../src/backup.mjs";
+const __clawsubPath = fileURLToPath(import.meta.url);
 
 function printHelp() {
   console.log(`🦞 clawsub (openclaw-sub v${CLAWSUB_VERSION})
@@ -60,6 +64,9 @@ Usage:
   clawsub run [--session <key>] <prompt>
   clawsub exec <provider> [--session <key>] [--] <prompt>
   clawsub test [--chain claude,codex,agy]
+  clawsub backup [--output <file.tar.gz>] [--include-secrets] [--keep <N>]
+  clawsub backup --schedule <daily|weekly> [--keep <N>] [--dry-run]
+  clawsub restore <file.tar.gz> [--dry-run] [--yes] [--workspace <path>]
   clawsub uninstall [--dry-run]
   clawsub reset [provider]
   clawsub help
@@ -729,6 +736,12 @@ function cmdDoctor(flags) {
       console.log(
         `Provider [${p.id}]${optTag}: ${p.installed ? `✓ ${p.version}` : "✗ missing"} · ${authLabel} · ${p.headlessSafe ? "✓ headless-safe" : "⚠ check headless settings"}`
       );
+      if (!p.configured) {
+        const { headlessLoginHint } = formatAuthRemediation(p.id);
+        if (headlessLoginHint) {
+          console.log(`    💡 Headless auth: ${headlessLoginHint}`);
+        }
+      }
     }
   }
 
@@ -818,6 +831,129 @@ function cmdUninstall(flags) {
     console.log("  Nothing to remove.");
   }
   if (!dryRun) console.log("\nDone. clawsub artifacts removed.");
+}
+
+function cmdBackup(flags) {
+  const stateDir = getDefaultStateDir();
+  const config = (() => { try { return loadConfig(stateDir); } catch { return {}; } })();
+  const workspace = flags.workspace || config.workspace;
+  const dryRun = Boolean(flags["dry-run"]);
+  const schedule = flags.schedule;
+  let keep = 7;
+  if (flags.keep !== undefined) {
+    const str = String(flags.keep).trim();
+    const raw = parseInt(str, 10);
+    if (!Number.isSafeInteger(raw) || raw < 1 || String(raw) !== str) {
+      console.error(`Invalid --keep value: '${flags.keep}'. Must be a positive integer.`);
+      process.exit(1);
+    }
+    keep = raw;
+  }
+
+  if (schedule && schedule !== "daily" && schedule !== "weekly") {
+    console.error(`Invalid --schedule value: '${schedule}'. Use 'daily' or 'weekly'.`);
+    process.exit(1);
+  }
+
+  if (schedule) {
+    console.log(`🦞 clawsub backup --schedule ${schedule}${dryRun ? " (dry-run)" : ""}\n`);
+    const result = scheduleBackup({
+      schedule,
+      keep,
+      nodePath: process.execPath,
+      clawsubPath: __clawsubPath,
+      stateDir: stateDir,
+      dryRun,
+    });
+    if (dryRun) {
+      console.log(`  Cron entry that would be added:`);
+      console.log(`  ${result.cronLine}`);
+    } else {
+      console.log(`✓ Scheduled backup registered in crontab (${schedule}, keep=${keep}):`);
+      console.log(`  ${result.cronLine}`);
+    }
+    return;
+  }
+
+  if (!workspace) {
+    console.error("Cannot determine workspace: use --workspace <path> to specify the backup source.");
+    process.exit(1);
+  }
+
+  const useBackupsDir = flags.keep !== undefined;
+  const backupsDir = `${stateDir}/backups`;
+  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const outputPath = flags.output || (useBackupsDir
+    ? `${backupsDir}/clawsub-backup-${timestamp}.tar.gz`
+    : `${stateDir}/clawsub-backup-${timestamp}.tar.gz`);
+  const includeSecrets = Boolean(flags["include-secrets"]);
+
+  console.log(`🦞 clawsub backup\n`);
+  console.log(`  Workspace:  ${workspace}`);
+  console.log(`  Output:     ${outputPath}`);
+  if (!includeSecrets) console.log("  Secrets:    excluded (use --include-secrets to include)");
+
+  const result = createBackup({ stateDir, workspace, outputPath, includeSecrets });
+  console.log(`\n✓ Backup created: ${result.outputPath} (${result.fileCount} file(s))`);
+
+  if (useBackupsDir) {
+    const pruned = pruneBackups({ backupsDir, keep });
+    if (pruned.removed > 0) {
+      console.log(`✓ Pruned ${pruned.removed} old backup(s) (kept ${pruned.kept})`);
+    }
+    for (const { path: p, error } of pruned.errors) {
+      console.error(`✗ Failed to remove backup: ${p} — ${error}`);
+    }
+    if (pruned.errors.length > 0) process.exitCode = 1;
+  }
+}
+
+function cmdRestore(archivePath, flags) {
+  if (!archivePath) {
+    console.error("Usage: clawsub restore <file.tar.gz> [--dry-run] [--yes] [--workspace <path>]");
+    process.exit(1);
+  }
+  const stateDir = getDefaultStateDir();
+  const config = fs.existsSync(getConfigPath(stateDir))
+    ? (() => { try { return loadConfig(stateDir); } catch { return {}; } })()
+    : {};
+  let workspace = flags.workspace || config.workspace;
+  if (!workspace) {
+    try {
+      workspace = readBackupManifest({ archivePath }).workspace;
+    } catch (e) {
+      console.error(`Cannot read workspace from archive manifest: ${e.message}`);
+    }
+  }
+  if (!workspace) {
+    console.error("Cannot determine workspace: use --workspace <path> to specify the restore destination.");
+    process.exit(1);
+  }
+  const dryRun = Boolean(flags["dry-run"]);
+
+  if (dryRun) {
+    console.log(`🦞 clawsub restore (dry-run)\n`);
+    const result = restoreBackup({ archivePath, stateDir, workspace, dryRun: true });
+    for (const entry of result.plan) {
+      const icon = entry.status === "new" ? "+" : entry.status === "overwrite" ? "~" : "=";
+      console.log(`  [${icon}] ${entry.status.padEnd(9)}  ${entry.absPath}`);
+    }
+    return;
+  }
+
+  if (!flags.yes) {
+    console.error("Add --yes to confirm restore (this will overwrite existing files).");
+    console.error("Use --dry-run to preview the plan first.");
+    process.exit(1);
+  }
+
+  console.log(`🦞 clawsub restore\n`);
+  const result = restoreBackup({ archivePath, stateDir, workspace });
+  console.log(`  ✓ Safety backup:  ${result.safetyBackupPath}`);
+  for (const p of result.restored) {
+    console.log(`  ✓ Restored:       ${p}`);
+  }
+  console.log(`\n✓ Restore complete (${result.restored.length} file(s))`);
 }
 
 function cmdReset(targetProvider) {
@@ -1079,6 +1215,16 @@ function main() {
 
   if (subcmd === "test") {
     cmdTest(flags);
+    return;
+  }
+
+  if (subcmd === "backup") {
+    cmdBackup(flags);
+    return;
+  }
+
+  if (subcmd === "restore") {
+    cmdRestore(positional[1], flags);
     return;
   }
 

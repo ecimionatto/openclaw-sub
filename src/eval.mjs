@@ -48,13 +48,13 @@ export const QUOTA_POOL = {
 };
 
 // Exact raw prefixes accepted in model IDs — must match one of these literally (case-sensitive, exact)
-const VALID_RAW_PREFIXES = new Set(["claude", "codex", "openai", "agy", "agy-cli", "gemini", "gemini-cli", "ollama"]);
+const VALID_RAW_PREFIXES = new Set(["anthropic", "claude", "codex", "openai", "agy", "agy-cli", "gemini", "gemini-cli", "ollama"]);
 
-// Normalize a raw provider prefix (e.g. "agy-cli", "gemini-cli") to a known QUOTA_POOL key
+// Normalize a raw provider prefix (e.g. "agy-cli", "gemini-cli", "anthropic") to a known QUOTA_POOL key
 export function normalizeProvider(prefix) {
   if (!prefix) return prefix;
   const p = String(prefix).toLowerCase();
-  if (p.startsWith("claude")) return "claude";
+  if (p.startsWith("anthropic") || p.startsWith("claude")) return "claude";
   if (p.startsWith("codex") || p.startsWith("openai")) return "codex";
   if (p.startsWith("agy") || p.startsWith("gemini")) return "agy";
   if (p.startsWith("ollama")) return "ollama";
