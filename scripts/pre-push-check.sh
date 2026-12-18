@@ -55,9 +55,7 @@ if [ "$ALLOWED_PATTERNS_EXPLICIT" = "true" ]; then
   fi
   IFS=',' read -ra _VALIDATE_PATS <<< "$ALLOWED_PATTERNS"
   for _pat in "${_VALIDATE_PATS[@]}"; do
-    _pat="${_pat#"${_pat%%[! ]*}"}"
-    _pat="${_pat%"${_pat##*[! ]}"}"
-    if [ -z "$_pat" ]; then
+    if [[ "$_pat" =~ ^[[:space:]]*$ ]]; then
       echo "FAIL: empty or whitespace-only entry in --allowed patterns: '$ALLOWED_PATTERNS'" >&2
       exit 1
     fi
@@ -131,8 +129,8 @@ if [ "$REMOTE_REACHABLE" = "true" ]; then
         MATCHED=false
         IFS=',' read -ra PATS <<< "$ALLOWED_PATTERNS"
         for pat in "${PATS[@]}"; do
-          pat="${pat#"${pat%%[! ]*}"}"
-          pat="${pat%"${pat##*[! ]}"}"
+          pat="${pat#"${pat%%[^[:space:]]*}"}"
+          pat="${pat%"${pat##*[^[:space:]]}"}"
           if [[ "$f" == "$pat"* ]] || [[ "$f" == "$pat" ]]; then
             MATCHED=true
             break
