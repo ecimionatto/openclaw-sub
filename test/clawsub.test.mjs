@@ -6,6 +6,50 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { classifyPRRisk, isGreenLaneEligible, PR_RISK, SEVERITY_TIERS } from "../src/loop-pack.mjs";
+
+test("classifyPRRisk — docs-only PR returns PR_RISK.DOCS", () => {
+  assert.equal(classifyPRRisk(["README.md", "docs/guide.md", "CHANGELOG.md"]), PR_RISK.DOCS);
+  assert.equal(classifyPRRisk([]), PR_RISK.DOCS);
+  assert.equal(classifyPRRisk(["llms.txt", "docs/index.rst"]), PR_RISK.DOCS);
+});
+
+test("classifyPRRisk — test-only PR returns PR_RISK.TEST", () => {
+  assert.equal(classifyPRRisk(["test/clawsub.test.mjs"]), PR_RISK.TEST);
+  assert.equal(classifyPRRisk(["src/__tests__/router.spec.ts"]), PR_RISK.TEST);
+  assert.equal(classifyPRRisk(["test/foo.test.mjs", "README.md"]), PR_RISK.TEST);
+});
+
+test("classifyPRRisk — source code PR returns PR_RISK.CODE", () => {
+  assert.equal(classifyPRRisk(["src/index.mjs"]), PR_RISK.CODE);
+  assert.equal(classifyPRRisk(["src/loop.mjs", "test/clawsub.test.mjs"]), PR_RISK.CODE);
+  assert.equal(classifyPRRisk(["bin/clawsub.mjs", "README.md"]), PR_RISK.CODE);
+});
+
+test("classifyPRRisk — dependency manifest PR returns PR_RISK.DEP", () => {
+  assert.equal(classifyPRRisk(["package.json"]), PR_RISK.DEP);
+  assert.equal(classifyPRRisk(["package-lock.json"]), PR_RISK.DEP);
+  assert.equal(classifyPRRisk(["yarn.lock"]), PR_RISK.DEP);
+});
+
+test("isGreenLaneEligible — docs and test PRs are eligible; code and dep are not", () => {
+  assert.equal(isGreenLaneEligible(["README.md"]), true);
+  assert.equal(isGreenLaneEligible(["test/foo.test.mjs"]), true);
+  assert.equal(isGreenLaneEligible(["src/index.mjs"]), false);
+  assert.equal(isGreenLaneEligible(["package.json"]), false);
+});
+
+test("SEVERITY_TIERS has BLOCKER, MINOR, and NIT with required fields", () => {
+  for (const tier of ["BLOCKER", "MINOR", "NIT"]) {
+    assert.ok(SEVERITY_TIERS[tier], `missing tier ${tier}`);
+    assert.ok(SEVERITY_TIERS[tier].label, `${tier} missing label`);
+    assert.ok(SEVERITY_TIERS[tier].description, `${tier} missing description`);
+    assert.ok(SEVERITY_TIERS[tier].verdictRule, `${tier} missing verdictRule`);
+  }
+  assert.ok(SEVERITY_TIERS.BLOCKER.verdictRule.toLowerCase().includes("fix") || SEVERITY_TIERS.BLOCKER.verdictRule.toLowerCase().includes("block"));
+  assert.ok(SEVERITY_TIERS.NIT.verdictRule.toLowerCase().includes("never"));
+});
+
 import {
   CLAWSUB_VERSION,
   computeCooldownUntil,

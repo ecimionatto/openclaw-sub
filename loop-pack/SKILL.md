@@ -16,10 +16,24 @@ git worktree add -b feat/<TASK-ID> ../worktrees/<TASK-ID> main
 Launch the worker agent using `templates/worker-prompt.md` with the task filled in. Worker commits, pushes, opens a draft PR.
 
 ### 3. Blind Review
-Once the worker's PR is open, launch a **separate** agent session (no shared context with the worker) using `templates/review-prompt.md`. The reviewer outputs one of:
+Once the worker's PR is open, launch a **separate** agent session (no shared context with the worker) using `templates/review-prompt.md`. The reviewer:
+
+1. **Classifies PR risk** from the changed file list (docs-only, test-only, code, or dep).
+2. **Green-lane PRs** (docs-only or test-only): auto-APPROVE if all required CI checks are green and no BLOCKER findings exist. No severity-tier analysis needed.
+3. **Standard-review PRs** (code or dep): labels every finding BLOCKER / MINOR / NIT, then gates only on BLOCKER-tier findings.
+
+The reviewer outputs one of:
 - `APPROVE sha=<commit-sha>` — passes merge gate
-- `FIX <reason> sha=<commit-sha>` — sends back for capped fixes
+- `FIX <reason> sha=<commit-sha>` — sends back for capped fixes (BLOCKER found)
 - `BLOCK <reason> sha=<commit-sha>` — closes PR, returns task to backlog
+
+**Severity tiers (standard review only):**
+
+| Tier | Covers | Verdict rule |
+|------|--------|--------------|
+| BLOCKER | Real bugs, security, broken tests, scope violations | Must FIX or BLOCK |
+| MINOR | Non-critical correctness, low-risk gaps | FIX only if ≤5 tool calls; else APPROVE |
+| NIT | Cosmetic, stylistic | Never block; note in comment |
 
 ### 4. Capped Fixes
 On `FIX`, launch one fix agent using `templates/fix-prompt.md`. The fix agent gets a **hard turn cap** (default: 15 tool calls). If not resolved within cap, the fix agent outputs `FIX_EXHAUSTED` and the caller escalates to `BLOCK`.
