@@ -22,11 +22,12 @@ AUTO_MERGE="${AUTO_MERGE:-false}"
 REMOTE="${REMOTE:-origin}"
 BASE_BRANCH="${BASE_BRANCH:-main}"
 OFFLINE="${OFFLINE:-false}"
+ALLOWED_PATTERNS_EXPLICIT=false
 EXIT_CODE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --allowed)     ALLOWED_PATTERNS="$2"; shift 2 ;;
+    --allowed)     ALLOWED_PATTERNS="$2"; ALLOWED_PATTERNS_EXPLICIT=true; shift 2 ;;
     --test-cmd)    TEST_CMD="$2";         shift 2 ;;
     --auto-merge)  AUTO_MERGE=true;       shift ;;
     --repo-root)   REPO_ROOT="$2";        shift 2 ;;
@@ -41,8 +42,17 @@ cd "$REPO_ROOT"
 
 echo "==> pre-push-check: repo=$REPO_ROOT remote=$REMOTE base=$BASE_BRANCH"
 
-# Validate allowed patterns upfront: reject empty or whitespace-only entries.
-if [ -n "$ALLOWED_PATTERNS" ]; then
+# Validate allowed patterns upfront: reject explicitly empty --allowed and empty/whitespace entries.
+if [ "$ALLOWED_PATTERNS_EXPLICIT" = "true" ]; then
+  if [ -z "$ALLOWED_PATTERNS" ]; then
+    echo "FAIL: --allowed requires a non-empty value; pass --allowed '<prefix,...>' or omit the flag" >&2
+    exit 1
+  fi
+  # Catch leading, trailing, or consecutive commas (Bash read -ra silently drops trailing empty fields)
+  if [[ "$ALLOWED_PATTERNS" =~ (^,|,,|,$) ]]; then
+    echo "FAIL: empty or whitespace-only entry in --allowed patterns: '$ALLOWED_PATTERNS'" >&2
+    exit 1
+  fi
   IFS=',' read -ra _VALIDATE_PATS <<< "$ALLOWED_PATTERNS"
   for _pat in "${_VALIDATE_PATS[@]}"; do
     _pat="${_pat#"${_pat%%[! ]*}"}"
@@ -74,6 +84,10 @@ else
     REMOTE_REACHABLE=true
     echo "INFO: --offline set — using cached ref $REMOTE/$BASE_BRANCH"
   else
+    if [ -n "$ALLOWED_PATTERNS" ]; then
+      echo "FAIL: --offline set, no cached ref for $REMOTE/$BASE_BRANCH — scope cannot be verified when --allowed is specified" >&2
+      exit 1
+    fi
     echo "INFO: --offline set — no cached ref available, skipping remote checks"
   fi
 fi
