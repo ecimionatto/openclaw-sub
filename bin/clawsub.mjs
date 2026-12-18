@@ -962,7 +962,7 @@ function main() {
 
   const subcmd = positional[0];
 
-  if (!subcmd && !flags.help) {
+  if (process.argv.slice(2).length === 0) {
     const stateDir = getDefaultStateDir();
     if (fs.existsSync(getConfigPath(stateDir))) {
       cmdStatus(flags);

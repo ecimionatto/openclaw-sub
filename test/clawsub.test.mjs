@@ -6796,3 +6796,26 @@ test("bare clawsub (no args) is non-TTY safe — works with stdin redirected fro
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("flags-only invocations (e.g. --help) do not trigger smart dispatch or write config", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs77-flags-"));
+  try {
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "--help"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, `--help must exit 0; stderr: ${result.stderr}`);
+    assert.ok(
+      result.stdout.includes("Usage") || result.stdout.includes("Commands") || result.stdout.includes("clawsub"),
+      `--help must print help text; got: ${result.stdout.slice(0, 300)}`
+    );
+    assert.ok(
+      !fs.existsSync(path.join(tmpDir, "clawsub.json")),
+      "--help must not create clawsub.json (must not trigger init)"
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
