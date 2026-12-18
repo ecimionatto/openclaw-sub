@@ -247,7 +247,11 @@ test("listTasks returns all seed task ids", () => {
   assert.ok(ids.includes("task-01"));
   assert.ok(ids.includes("task-02"));
   assert.ok(ids.includes("task-03"));
-  assert.ok(ids.length >= 3);
+  assert.ok(ids.includes("task-05"));
+  assert.ok(ids.includes("task-06"));
+  assert.ok(ids.includes("task-07"));
+  assert.ok(ids.includes("task-08"));
+  assert.ok(ids.length >= 7);
 });
 
 test("replayDryRun returns a 5-step plan without model calls", () => {

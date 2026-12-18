@@ -16,25 +16,70 @@ export function classifyRisk(changedFiles) {
 }
 
 // Returns true if the diff adds a NEW package under "dependencies" / "devDependencies".
-// A version-bump (same package in both + and - lines) does NOT count.
+// Per-file tracking prevents cross-file name conflation.
+// @@ hunk boundaries do NOT reset inDepBlock — a hunk may start mid-block.
+// hasDepHeader fallback: if a file section contains a dep header anywhere, package-entry
+// additions in later header-less hunks are captured (requires at least one hunk showing the header).
 export function detectDepAddition(diff) {
-  const lines = diff.split("\n");
-  let inDepBlock = false;
-  const removed = new Set();
-  const added = new Set();
-
-  for (const line of lines) {
-    if (/"(?:dev)?[Dd]ependencies"\s*:\s*\{/.test(line)) inDepBlock = true;
-    if (inDepBlock && /^\}/.test(line.trim())) inDepBlock = false;
-    if (!inDepBlock) continue;
-    const addMatch = /^\+\s+"([^"]+)"\s*:\s*"[^"]+"/.exec(line);
-    if (addMatch) added.add(addMatch[1]);
-    const remMatch = /^-\s+"([^"]+)"\s*:\s*"[^"]+"/.exec(line);
-    if (remMatch) removed.add(remMatch[1]);
+  const sections = [];
+  let current = null;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+++ ")) {
+      if (current) sections.push(current);
+      current = { file: line.slice(4).replace(/^b\//, ""), lines: [] };
+    } else if (current) {
+      current.lines.push(line);
+    }
   }
+  if (current) sections.push(current);
 
-  for (const pkg of added) {
-    if (!removed.has(pkg)) return true;
+  for (const { file, lines } of sections) {
+    if (!/(?:^|\/)package\.json$/.test(file)) continue;
+
+    const hasDepHeader = lines.some((l) =>
+      /"(?:dev)?[Dd]ependencies"\s*:\s*\{/.test(l.replace(/^[-+ ]/, ""))
+    );
+
+    const removed = new Set();
+    const added = new Set();
+    let inDepBlock = false;
+
+    for (const line of lines) {
+      if (line.startsWith("--- ")) continue;
+      const bare = line.replace(/^[-+ ]/, "");
+
+      // Handle single-line inline: +"dependencies": {"pkg": "ver"}
+      if (line.startsWith("+")) {
+        const inlineMatch = /"(?:dev)?[Dd]ependencies"\s*:\s*\{([^}]*)\}/.exec(bare);
+        if (inlineMatch) {
+          const pkgRe = /"([^"]+)"\s*:\s*"[^"]+"/g;
+          let m;
+          while ((m = pkgRe.exec(inlineMatch[1])) !== null) added.add(m[1]);
+          continue;
+        }
+      }
+
+      if (/"(?:dev)?[Dd]ependencies"\s*:\s*\{/.test(bare)) { inDepBlock = true; continue; }
+      // Exit block on a closing brace that is not a package entry line
+      if (inDepBlock && /^\s*\}/.test(bare) && !/^\s*"/.test(bare)) inDepBlock = false;
+
+      // When in explicit dep block: collect all added/removed entries.
+      // When NOT in dep block but the file section contains a dep header (hunk started mid-block):
+      // accept entries whose value looks like a semver constraint to reduce false positives.
+      const addMatch = /^\+\s+"([^"]+)"\s*:\s*("[^"]+")/.exec(line);
+      if (addMatch) {
+        const [, pkgName, pkgVer] = addMatch;
+        if (inDepBlock || (hasDepHeader && /^"(?:\^|~|>=?|<=?|v)?[\d]+[\d.]*/.test(pkgVer))) {
+          added.add(pkgName);
+        }
+      }
+      const remMatch = /^-\s+"([^"]+)"\s*:\s*"[^"]+"/.exec(line);
+      if (remMatch && (inDepBlock || hasDepHeader)) removed.add(remMatch[1]);
+    }
+
+    for (const pkg of added) {
+      if (!removed.has(pkg)) return true;
+    }
   }
   return false;
 }
@@ -50,6 +95,7 @@ export function detectStaleBase(diff) {
 }
 
 // Apply loop-pack review rules to a fixture and return a verdict object.
+// Mandatory checks (stale-base, any BLOCKER) always run before the green-lane shortcut.
 // fixture: { changedFiles, diff, findings, behindMain }
 // opts: { greenLane }
 export function applyReviewRules(fixture, opts = {}) {
@@ -58,22 +104,24 @@ export function applyReviewRules(fixture, opts = {}) {
 
   const risk = classifyRisk(changedFiles);
 
-  if (greenLane && (risk === "docs-only" || risk === "test-only")) {
-    return { verdict: "APPROVE", risk, reason: "green-lane" };
-  }
-
+  // Mandatory checks — not bypassed by green-lane.
   if (behindMain) {
     return { verdict: "FIX", risk, reason: "stale-base" };
-  }
-
-  if (risk === "dep" && detectDepAddition(diff)) {
-    return { verdict: "BLOCK", risk, reason: "unapproved-dependency" };
   }
 
   const blockers = (findings || []).filter((f) => f.tier === "BLOCKER");
   if (blockers.length > 0) {
     const isCritical = blockers.some((b) => b.severity === "critical");
     return { verdict: isCritical ? "BLOCK" : "FIX", risk, reason: blockers[0].reason };
+  }
+
+  // Green-lane shortcut: skip dep-addition and remaining checks for low-risk PRs.
+  if (greenLane && (risk === "docs-only" || risk === "test-only")) {
+    return { verdict: "APPROVE", risk, reason: "green-lane" };
+  }
+
+  if (risk === "dep" && detectDepAddition(diff)) {
+    return { verdict: "BLOCK", risk, reason: "unapproved-dependency" };
   }
 
   return { verdict: "APPROVE", risk, reason: "no-blockers" };

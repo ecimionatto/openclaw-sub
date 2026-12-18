@@ -7,5 +7,5 @@
     "detectDepAddition returns true for a diff that adds a new package",
     "applyReviewRules returns verdict=BLOCK with reason='unapproved-dependency'"
   ],
-  "acceptanceTest": "../tests/task-05.test.mjs"
+  "acceptanceTest": "../../test/loop-pack-review-rules.test.mjs"
 }
