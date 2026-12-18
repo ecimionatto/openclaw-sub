@@ -199,31 +199,15 @@ function cmdInitWizard(flags) {
     console.log(`Probing ${providerList.length} provider(s): ${providerList.join(", ")}`);
   }
 
-  // In dry-run mode use local config check only; in live mode run authenticated binary probe.
+  // Both dry-run and live mode run an authenticated probe; dry-run uses a shorter timeout.
   const probeResults = providerList.map((id) => {
     try {
-      if (dryRun) {
-        const info = inspectProvider(id, { homeDir });
-        if (info.configured) {
-          const model = discoverModel(id, homeDir) ?? DEFAULT_MODELS[id] ?? null;
-          return { id, ok: true, error: null, model, _status: 'success' };
-        }
-        if (!info.installed) {
-          return { id, ok: false, error: `not installed — ${PROVIDERS[id]?.installHint ?? 'see docs'}`, model: null, _status: 'not_installed' };
-        }
-        // Not configured via directory check but binary is installed — run live probe
-        const lp = probeProvider(id, { homeDir, timeoutMs: 5000 });
-        const ok = lp.status === 'success';
-        const model = ok ? (discoverModel(id, homeDir) ?? DEFAULT_MODELS[id] ?? null) : null;
-        const prov = PROVIDERS[id];
-        const error = !ok
-          ? lp.status === 'auth' ? `auth required — run: ${prov?.loginHint ?? id + ' login'}`
-          : lp.status === 'timeout' ? 'probe timed out'
-          : `not installed — ${prov?.installHint ?? 'see docs'}`
-          : null;
-        return { id, ok, error, model, _status: lp.status };
+      const info = inspectProvider(id, { homeDir });
+      if (!info.installed) {
+        return { id, ok: false, error: `not installed — ${PROVIDERS[id]?.installHint ?? "see docs"}`, model: null, _status: "not_installed" };
       }
-      const lp = probeProvider(id, { homeDir, timeoutMs: 15000 });
+      const timeoutMs = dryRun ? 5000 : 15000;
+      const lp = probeProvider(id, { homeDir, timeoutMs });
       const ok = lp.status === "success";
       const model = ok ? (discoverModel(id, homeDir) ?? DEFAULT_MODELS[id] ?? null) : null;
       const prov = PROVIDERS[id];
@@ -245,19 +229,53 @@ function cmdInitWizard(flags) {
       console.log(`  ${badge} ${r.id.padEnd(8)} — ${r.ok ? `auth OK${r.model ? ` (${r.model})` : ""}` : r.error}`);
       if (!r.ok && r._status === "auth" && interactive) {
         const prov = PROVIDERS[r.id];
-        if (prov?.loginHint) {
-          process.stderr.write(`    → Run: ${prov.loginHint}\n    → Press Enter after logging in to retry... `);
+        const envKey = API_KEY_ENV[r.id];
+        if (envKey) {
+          process.stderr.write(`    → Paste your ${envKey} and press Enter (or just Enter to skip): `);
           try {
-            spawnSync("bash", ["-c", "read -r _"], { stdio: ["inherit", "inherit", "inherit"], timeout: 60000 });
-            const retry = probeProvider(r.id, { homeDir, timeoutMs: 15000 });
-            if (retry.status === "success") {
-              r.ok = true;
-              r.error = null;
-              r.model = discoverModel(r.id, homeDir) ?? DEFAULT_MODELS[r.id] ?? null;
-              r._status = "success";
-              console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after retry${r.model ? ` (${r.model})` : ""}`);
+            const res = spawnSync("bash", ["-c", "read -r t && printf '%s' \"$t\""], { stdio: ["inherit", "pipe", "inherit"], timeout: 60000 });
+            const token = res.stdout?.toString().trim();
+            if (token) {
+              process.env[envKey] = token;
+              const retry = probeProvider(r.id, { homeDir, timeoutMs: 15000 });
+              if (retry.status === "success") {
+                r.ok = true;
+                r.error = null;
+                r.model = discoverModel(r.id, homeDir) ?? DEFAULT_MODELS[r.id] ?? null;
+                r._status = "success";
+                console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after token entry${r.model ? ` (${r.model})` : ""}`);
+              }
             }
           } catch { /* stdin not available */ }
+        } else if (prov?.loginHint) {
+          process.stderr.write(`    → Attempting login: ${prov.loginHint}\n`);
+          try {
+            const loginResult = spawnSync("bash", ["-c", `${prov.loginHint} --no-browser 2>/dev/null || ${prov.loginHint}`], { stdio: "inherit", timeout: 30000 });
+            if (loginResult.status === 0) {
+              const retry = probeProvider(r.id, { homeDir, timeoutMs: 15000 });
+              if (retry.status === "success") {
+                r.ok = true;
+                r.error = null;
+                r.model = discoverModel(r.id, homeDir) ?? DEFAULT_MODELS[r.id] ?? null;
+                r._status = "success";
+                console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after login${r.model ? ` (${r.model})` : ""}`);
+              }
+            }
+          } catch { /* command unavailable */ }
+          if (!r.ok) {
+            process.stderr.write(`    → Press Enter after completing login to retry... `);
+            try {
+              spawnSync("bash", ["-c", "read -r _"], { stdio: ["inherit", "inherit", "inherit"], timeout: 60000 });
+              const retry = probeProvider(r.id, { homeDir, timeoutMs: 15000 });
+              if (retry.status === "success") {
+                r.ok = true;
+                r.error = null;
+                r.model = discoverModel(r.id, homeDir) ?? DEFAULT_MODELS[r.id] ?? null;
+                r._status = "success";
+                console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after retry${r.model ? ` (${r.model})` : ""}`);
+              }
+            } catch { /* stdin not available */ }
+          }
         }
       }
     }

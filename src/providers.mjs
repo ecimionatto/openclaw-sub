@@ -287,6 +287,17 @@ export function probeProvider(providerId, opts = {}) {
   const provider = PROVIDERS[providerId];
   if (!provider) throw new Error(`Unknown provider: ${providerId}`);
 
+  // Test-only stub: CLAWSUB_PROBE_STUB={"claude":"success","codex":"auth"} overrides live probe
+  const _stub = process.env.CLAWSUB_PROBE_STUB;
+  if (_stub) {
+    try {
+      const _stubMap = JSON.parse(_stub);
+      if (_stubMap[providerId]) {
+        return { providerId, status: _stubMap[providerId], checkedAt: new Date().toISOString() };
+      }
+    } catch { /* ignore malformed stub */ }
+  }
+
   const checkedAt = new Date().toISOString();
   const runner = opts.commandRunner || defaultCommandRunner;
   const isCustomRunner = Boolean(opts.commandRunner);

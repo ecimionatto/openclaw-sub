@@ -88,14 +88,15 @@ test("buildRoleMatrix: 3 providers — independent provider families per role", 
   assert.ok(["agy", "codex", "ollama"].includes(heartbeatProvider) || heartbeatProvider);
 });
 
-test("buildRoleMatrix: chain order respects input order", () => {
+test("buildRoleMatrix: chain is ordered by provider capability tier, not input order", () => {
   const providers = [
     { id: "agy", model: undefined },
     { id: "claude", model: undefined },
   ];
   const result = buildRoleMatrix(providers);
-  assert.equal(result.chain[0].provider, "agy");
-  assert.equal(result.chain[1].provider, "claude");
+  // claude has worker tier 1, agy has tier 3 — claude leads regardless of input order
+  assert.equal(result.chain[0].provider, "claude");
+  assert.equal(result.chain[1].provider, "agy");
 });
 
 // ---------------------------------------------------------------------------
@@ -454,9 +455,33 @@ test("planWizard: returns matrix and harnessContext without writing files", () =
   assert.equal(result.matrix.roles.reviewer.model, "gpt-4o");
 });
 
-test("CLI --wizard --dry-run: does not write files, exits 0, outputs preview", () => {
+test("CLI --wizard --dry-run: does not write files, exits 0, stubs authenticated probe success", () => {
   const homeDir = makeTmpHome("cli-dryrun");
-  // Provide a fake ~/.claude dir so claude passes inspectProvider auth check
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+
+  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const result = spawnSync(
+    process.execPath,
+    [bin, "init", "--wizard", "--dry-run", "--non-interactive", "--providers", "claude"],
+    {
+      encoding: "utf8",
+      timeout: 10000,
+      env: {
+        ...process.env,
+        HOME: homeDir,
+        CLAWSUB_STATE_DIR: stateDir,
+        CLAWSUB_PROBE_STUB: JSON.stringify({ claude: "success" }),
+      },
+    }
+  );
+
+  assert.equal(result.status, 0, `CLI exited non-zero:\n${result.stderr}`);
+  assert.ok(!fs.existsSync(stateDir), "dry-run must not create stateDir");
+  assert.ok(result.stdout.includes("dry-run"), "stdout must mention dry-run");
+});
+
+test("CLI --wizard --dry-run: expired credential stubs auth failure, writes no files", () => {
+  const homeDir = makeTmpHome("cli-dryrun-expired");
   fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
   const stateDir = path.join(homeDir, ".openclaw-sub");
 
@@ -467,13 +492,17 @@ test("CLI --wizard --dry-run: does not write files, exits 0, outputs preview", (
     {
       encoding: "utf8",
       timeout: 10000,
-      env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir },
+      env: {
+        ...process.env,
+        HOME: homeDir,
+        CLAWSUB_STATE_DIR: stateDir,
+        CLAWSUB_PROBE_STUB: JSON.stringify({ claude: "auth" }),
+      },
     }
   );
 
-  assert.equal(result.status, 0, `CLI exited non-zero:\n${result.stderr}`);
-  assert.ok(!fs.existsSync(stateDir), "dry-run must not create stateDir");
-  assert.ok(result.stdout.includes("dry-run"), "stdout must mention dry-run");
+  assert.notEqual(result.status, 0, "must exit non-zero when probe returns auth failure");
+  assert.ok(!fs.existsSync(stateDir), "expired credential must not create stateDir");
 });
 
 test("CLI --wizard --json: probe error produces structured JSON on failure", () => {
@@ -689,10 +718,11 @@ test("buildRoleMatrix: single provider uses tiered models for worker vs heartbea
   assert.notEqual(result.roles.worker.model, result.roles.heartbeat.model, "worker and heartbeat should use different tiered models");
 });
 
-test("buildRoleMatrix: single provider with explicit model uses that model for all roles", () => {
+test("buildRoleMatrix: single provider with explicit model uses strong for worker, tiered fast for heartbeat", () => {
   const result = buildRoleMatrix([{ id: "claude", model: "claude-custom" }]);
+  // Worker uses the probe-discovered model; heartbeat prefers the tiered fast model when available
   assert.equal(result.roles.worker.model, "claude-custom");
-  assert.equal(result.roles.heartbeat.model, "claude-custom");
+  assert.equal(result.roles.heartbeat.model, "claude-haiku-4-5");
 });
 
 test("buildRoleMatrix: success probe with model preserves model in roles", () => {

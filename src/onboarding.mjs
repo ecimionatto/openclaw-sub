@@ -30,10 +30,15 @@ const CREDENTIAL_RE = /[A-Za-z0-9+/=_-]{40,}/;
 
 const SAFE_DURATION_RE = /^\d+(\.\d+)?(ms|s|m|h|d)?$/;
 
+const SAFE_SCHEDULE_TYPES = new Set(["cron", "interval", "once", "recurring", "onetime", "daily", "weekly", "monthly"]);
+
 function sanitizeScheduleObject(obj) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return undefined;
   const safe = {};
-  if (typeof obj.type === "string") safe.type = obj.type.slice(0, 50);
+  if (typeof obj.type === "string") {
+    const t = obj.type.toLowerCase().trim();
+    if (SAFE_SCHEDULE_TYPES.has(t)) safe.type = t;
+  }
   if (typeof obj.interval === "number") {
     safe.interval = obj.interval;
   } else if (typeof obj.interval === "string" && SAFE_DURATION_RE.test(obj.interval)) {
@@ -42,7 +47,12 @@ function sanitizeScheduleObject(obj) {
   if (typeof obj.everyMs === "number" && obj.everyMs > 0) safe.everyMs = obj.everyMs;
   if (typeof obj.expr === "string" && isValidCronString(obj.expr)) safe.expr = obj.expr.trim();
   if (typeof obj.cron === "string" && isValidCronString(obj.cron)) safe.cron = obj.cron.trim();
-  if (typeof obj.at === "string") safe.at = obj.at.slice(0, 50);
+  if (typeof obj.at === "string") {
+    const at = obj.at.slice(0, 30);
+    if (/^\d{4}-\d{2}-\d{2}(T[\d:.Z+-]{1,25})?$/.test(at) || /^\d{2}:\d{2}(:\d{2})?$/.test(at)) {
+      safe.at = at;
+    }
+  }
   return Object.keys(safe).length > 0 ? safe : undefined;
 }
 
@@ -296,11 +306,17 @@ export function buildRoleMatrix(validProviders) {
     throw new Error("at least one valid provider is required to build a role matrix");
   }
 
-  const chain = validProviders.map((p) => ({
-    provider: p.id,
-    model: p.model ?? undefined,
-    optional: false,
-  }));
+  const chain = [...validProviders]
+    .sort((a, b) => {
+      const at = (PROVIDER_TIER[a.id] ?? {})["worker"] ?? 99;
+      const bt = (PROVIDER_TIER[b.id] ?? {})["worker"] ?? 99;
+      return at - bt;
+    })
+    .map((p) => ({
+      provider: p.id,
+      model: p.model ?? undefined,
+      optional: false,
+    }));
 
   let warning = null;
   const roles = {};
@@ -310,7 +326,8 @@ export function buildRoleMatrix(validProviders) {
     const p = validProviders[0];
     const tiered = TIERED_PROVIDER_MODELS[p.id];
     const strongModel = p.model ?? tiered?.strong ?? null;
-    const fastModel = p.model ?? tiered?.fast ?? null;
+    // Heartbeat prefers the tiered fast model so worker and heartbeat use distinct models when supported
+    const fastModel = tiered?.fast ?? p.model ?? null;
     for (const role of ROLES) {
       roles[role] = {
         provider: p.id,
