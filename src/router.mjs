@@ -191,6 +191,18 @@ export function routePrompt(prompt, opts = {}) {
 
     // 6a-pre. Timed-out attempt — classify distinctly, no cooldown recorded
     if (result.timedOut) {
+      if (!heartbeat && config.enableSessionBaton !== false && effectiveFailover !== false) {
+        recordMidTurnCreditExhaustion(batonStore, {
+          sessionKey,
+          failedProvider: entryKey,
+          prompt,
+          partialOutput: result.stdout || "",
+          cwd: config.workspace,
+          failureReason: "timed_out",
+          now,
+        });
+        batonDirty = true;
+      }
       attempts.push({ provider: providerId, key: entryKey, status: "timed_out", latencyMs: result.latencyMs, timeoutMs: effectiveTimeoutMs });
       if (effectiveFailover === false) { stoppedByFailover = true; break; }
       continue;
@@ -247,6 +259,7 @@ export function routePrompt(prompt, opts = {}) {
           prompt,
           partialOutput: result.stdout || "",
           cwd: config.workspace,
+          failureReason: "quota_exhausted",
           now,
         });
         batonDirty = true;
@@ -283,6 +296,7 @@ export function routePrompt(prompt, opts = {}) {
           prompt,
           partialOutput: result.stdout || "",
           cwd: config.workspace,
+          failureReason: "exec_error",
           now,
         });
         batonDirty = true;

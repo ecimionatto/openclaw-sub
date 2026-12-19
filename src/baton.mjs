@@ -35,7 +35,10 @@ export function saveBatonStore(store, stateDir = getDefaultStateDir()) {
     ...store,
     updatedAt: new Date().toISOString(),
   };
-  fs.writeFileSync(getBatonPath(stateDir), JSON.stringify(next, null, 2) + "\n", "utf8");
+  const finalPath = getBatonPath(stateDir);
+  const tmpPath = `${finalPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2) + "\n", "utf8");
+  fs.renameSync(tmpPath, finalPath);
   return next;
 }
 
@@ -120,6 +123,7 @@ export function recordMidTurnCreditExhaustion(
     prompt,
     partialOutput = "",
     cwd = null,
+    failureReason = "quota_exhausted",
     now = new Date(),
   }
 ) {
@@ -131,6 +135,7 @@ export function recordMidTurnCreditExhaustion(
     prompt: truncateText(redactSecrets(prompt), 800),
     partialOutput: truncateText(redactSecrets(partialOutput), 800),
     worktree,
+    failureReason,
   };
   return session.pendingMidTurnHandoff;
 }
@@ -244,10 +249,17 @@ function _buildHandoffResult(store, { sessionKey = "main", targetProvider }) {
   }
 
   if (hasMidTurn) {
+    const failureReason = midTurn.failureReason || "quota_exhausted";
+    const failureDesc =
+      failureReason === "timed_out"
+        ? `timed out (hit per-attempt timeout limit) — inspect any uncommitted edits before continuing`
+        : failureReason === "exec_error"
+          ? `exited with an unexpected error — inspect any uncommitted edits before continuing`
+          : `ran out of subscription credits`;
     lines.push(
       "",
-      `--- Mid-Turn Credit Exhaustion Handoff from ${midTurn.failedProvider} ---`,
-      `Provider '${midTurn.failedProvider}' ran out of subscription credits while executing this request.`
+      `--- Mid-Turn Handoff from ${midTurn.failedProvider} (${failureReason}) ---`,
+      `Provider '${midTurn.failedProvider}' ${failureDesc}.`
     );
     if (midTurn.worktree?.modifiedFiles?.length) {
       lines.push(
