@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
   compactBatonSession,
@@ -8,7 +10,8 @@ import {
   saveBatonStore,
 } from "../src/baton.mjs";
 import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
-import { PROVIDERS, detectBinary, inspectProvider, formatAuthRemediation } from "../src/providers.mjs";
+import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard, TIERED_PROVIDER_MODELS } from "../src/onboarding.mjs";
+import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation } from "../src/providers.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import {
@@ -47,6 +50,7 @@ Run OpenClaw 24/7 on flat-rate AI subscriptions (Claude, Codex, Antigravity/Gemi
 Usage:
   clawsub loop init [--workspace <path>] [--dry-run] [--force]
   clawsub init [--chain claude,codex,agy] [--role worker=claude,codex] [--workspace <path>] [--install-openclaw] [--openclaw-version <ver>] [--install-skill] [--probe]
+  clawsub init --wizard [--providers claude,codex,agy] [--workspace <path>] [--non-interactive] [--json] [--dry-run]
   clawsub install-ubuntu [--openclaw-version <ver>] [--chain claude,codex,agy] [--dry-run]
   clawsub install-systemd [--enable] [--migrate] [--dry-run]
   clawsub install-skill [--workspace <path>] [--global]
@@ -107,6 +111,61 @@ function parseFlags(argv) {
   return { positional, flags };
 }
 
+const API_KEY_ENV = {
+  claude: 'ANTHROPIC_API_KEY',
+  codex: 'OPENAI_API_KEY',
+  agy: 'GOOGLE_AI_API_KEY',
+};
+
+const DEFAULT_MODELS = {
+  claude: "claude-3-5-sonnet",
+  codex: "gpt-4o",
+  agy: "gemini-2.0-flash",
+  ollama: "llama3.2",
+};
+
+function discoverModel(id, homeDir) {
+  try {
+    if (id === "claude") {
+      const p = path.join(homeDir, ".claude.json");
+      if (fs.existsSync(p)) {
+        const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+        return cfg?.primaryModel ?? cfg?.model ?? null;
+      }
+    } else if (id === "codex") {
+      const p = path.join(homeDir, ".codex", "config.json");
+      if (fs.existsSync(p)) {
+        const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+        return cfg?.model ?? null;
+      }
+    } else if (id === "agy") {
+      for (const sub of [path.join(".gemini", "config.json"), path.join(".agy", "config.json")]) {
+        const p = path.join(homeDir, sub);
+        if (fs.existsSync(p)) {
+          const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+          if (cfg?.model) return cfg.model;
+        }
+      }
+    } else if (id === "ollama") {
+      return DEFAULT_MODELS.ollama;
+    }
+  } catch {
+    // ignore read/parse errors
+  }
+  return null;
+}
+
+function verifyModelCandidates(id, { homeDir, timeoutMs }) {
+  const tiered = TIERED_PROVIDER_MODELS[id];
+  if (!tiered) return null;
+  const strongOk = probeProvider(id, { homeDir, timeoutMs, model: tiered.strong }).status === "success";
+  const fastOk = probeProvider(id, { homeDir, timeoutMs, model: tiered.fast }).status === "success";
+  // Return empty verification object (not null) so buildRoleMatrix knows probes ran and failed,
+  // rather than treating it as "verification never attempted" and falling back to tiered defaults.
+  if (!strongOk && !fastOk) return { strong: null, fast: null };
+  return { strong: strongOk ? tiered.strong : null, fast: fastOk ? tiered.fast : null };
+}
+
 function readStdinIfPiped() {
   if (process.stdin.isTTY) return "";
   try {
@@ -116,7 +175,185 @@ function readStdinIfPiped() {
   }
 }
 
+function cmdInitWizard(flags) {
+  const stateDir = getDefaultStateDir();
+  const homeDir = flags._homeDir ?? os.homedir();
+  // Only use --workspace when it was given a string value; a bare --workspace (boolean true) or
+  // absent flag should let captureHarnessContext discover the OpenClaw-configured workspace instead.
+  const workspaceDir = typeof flags.workspace === "string" ? flags.workspace : null;
+  const dryRun = !!flags["dry-run"];
+  const json = !!flags.json;
+  const interactive = !flags["non-interactive"] && process.stdin.isTTY;
+
+  // Validate and deduplicate providers against known registry — prevents prototype-inherited names and dupes
+  const VALID_PROVIDER_KEYS = new Set(Object.keys(PROVIDERS));
+  const rawIds = flags.providers
+    ? String(flags.providers).split(",").map((s) => s.trim()).filter((s) => s.length > 0)
+    : ["claude", "codex", "agy"];
+  const unknownIds = rawIds.filter((id) => !VALID_PROVIDER_KEYS.has(id));
+  const providerList = [...new Set(rawIds.filter((id) => VALID_PROVIDER_KEYS.has(id)))];
+
+  if (providerList.length === 0) {
+    const msg = `no valid providers. Valid options: ${[...VALID_PROVIDER_KEYS].join(", ")}`;
+    if (json) {
+      console.log(JSON.stringify({ ok: false, error: msg }));
+    } else {
+      console.error(`Error: ${msg}`);
+    }
+    process.exit(1);
+  }
+
+  if (!json) {
+    if (unknownIds.length > 0) {
+      // Don't echo raw unknown values — a pasted credential could appear in diagnostics
+      console.warn(`Warning: ${unknownIds.length} unknown provider(s) ignored`);
+    }
+    console.log(`🦞 clawsub v${CLAWSUB_VERSION} — Guided Onboarding Wizard\n`);
+    console.log(`Probing ${providerList.length} provider(s): ${providerList.join(", ")}`);
+  }
+
+  // Both dry-run and live mode run an authenticated probe; dry-run uses a shorter timeout.
+  const probeResults = providerList.map((id) => {
+    try {
+      const info = inspectProvider(id, { homeDir });
+      if (!info.installed) {
+        return { id, ok: false, error: `not installed — ${PROVIDERS[id]?.installHint ?? "see docs"}`, model: null, _status: "not_installed" };
+      }
+      const timeoutMs = dryRun ? 5000 : 15000;
+      const lp = probeProvider(id, { homeDir, timeoutMs });
+      const ok = lp.status === "success";
+      let model = null;
+      let verifiedModels = null;
+      if (ok) {
+        verifiedModels = verifyModelCandidates(id, { homeDir, timeoutMs });
+        model = verifiedModels?.strong ?? verifiedModels?.fast ?? null;
+      }
+      const prov = PROVIDERS[id];
+      let error = null;
+      if (!ok) {
+        if (lp.status === "auth") error = `auth required — run: ${prov?.loginHint ?? id + " login"}`;
+        else if (lp.status === "timeout") error = `probe timed out`;
+        else error = `not installed — ${prov?.installHint ?? "see docs"}`;
+      }
+      return { id, ok, error, model, verifiedModels, _status: lp.status };
+    } catch {
+      return { id, ok: false, error: `probe failed for ${id}`, model: null, _status: "unavailable" };
+    }
+  });
+
+  if (!json) {
+    for (const r of probeResults) {
+      const badge = r.ok ? "✓" : "✗";
+      console.log(`  ${badge} ${r.id.padEnd(8)} — ${r.ok ? `auth OK${r.model ? ` (${r.model})` : ""}` : r.error}`);
+      if (!r.ok && r._status === "auth" && interactive) {
+        const prov = PROVIDERS[r.id];
+        const envKey = API_KEY_ENV[r.id];
+        if (envKey) {
+          process.stderr.write(`    → Paste your ${envKey} and press Enter (or just Enter to skip): `);
+          try {
+            const res = spawnSync("bash", ["-c", "read -rs t && printf '%s' \"$t\""], { stdio: ["inherit", "pipe", "inherit"], timeout: 60000 });
+            const token = res.stdout?.toString().trim();
+            if (token) {
+              process.env[envKey] = token;
+              const retry = probeProvider(r.id, { homeDir, timeoutMs: 15000 });
+              if (retry.status === "success") {
+                r.ok = true;
+                r.error = null;
+                r.verifiedModels = verifyModelCandidates(r.id, { homeDir, timeoutMs: 15000 });
+                r.model = r.verifiedModels?.strong ?? r.verifiedModels?.fast ?? null;
+                r._status = "success";
+                console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after token entry${r.model ? ` (${r.model})` : ""}`);
+              }
+            }
+          } catch { /* stdin not available */ }
+        } else if (prov?.loginHint) {
+          process.stderr.write(`    → Attempting login: ${prov.loginHint}\n`);
+          try {
+            const loginResult = spawnSync("bash", ["-c", `${prov.loginHint} --no-browser 2>/dev/null || ${prov.loginHint}`], { stdio: "inherit", timeout: 30000 });
+            if (loginResult.status === 0) {
+              const retry = probeProvider(r.id, { homeDir, timeoutMs: 15000 });
+              if (retry.status === "success") {
+                r.ok = true;
+                r.error = null;
+                r.verifiedModels = verifyModelCandidates(r.id, { homeDir, timeoutMs: 15000 });
+                r.model = r.verifiedModels?.strong ?? r.verifiedModels?.fast ?? null;
+                r._status = "success";
+                console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after login${r.model ? ` (${r.model})` : ""}`);
+              }
+            }
+          } catch { /* command unavailable */ }
+          if (!r.ok) {
+            process.stderr.write(`    → Press Enter after completing login to retry... `);
+            try {
+              spawnSync("bash", ["-c", "read -r _"], { stdio: ["inherit", "inherit", "inherit"], timeout: 60000 });
+              const retry = probeProvider(r.id, { homeDir, timeoutMs: 15000 });
+              if (retry.status === "success") {
+                r.ok = true;
+                r.error = null;
+                r.verifiedModels = verifyModelCandidates(r.id, { homeDir, timeoutMs: 15000 });
+                r.model = r.verifiedModels?.strong ?? r.verifiedModels?.fast ?? null;
+                r._status = "success";
+                console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after retry${r.model ? ` (${r.model})` : ""}`);
+              }
+            } catch { /* stdin not available */ }
+          }
+        }
+      }
+    }
+  }
+
+  // Plan first (pure, no FS writes) so preview can be shown before any commit
+  const plan = planWizard({ homeDir, workspaceDir, probeResults });
+
+  if (!plan.ok) {
+    if (json) {
+      if (plan.matrix) {
+        console.log(JSON.stringify({ ok: true, preview: true, dryRun, matrix: plan.matrix, harnessContext: plan.harnessContext }));
+      }
+      console.log(JSON.stringify({ ok: false, error: plan.error }));
+    } else {
+      console.error(`\nError: ${plan.error}`);
+    }
+    process.exit(1);
+  }
+
+  // Emit full sanitized preview BEFORE any backup or config write (both human and JSON mode)
+  if (!json) {
+    console.log("\n" + formatWizardPreview({ matrix: plan.matrix, harnessContext: plan.harnessContext, dryRun }));
+  } else {
+    console.log(JSON.stringify({ ok: true, preview: true, dryRun, matrix: plan.matrix, harnessContext: plan.harnessContext }));
+  }
+
+  if (dryRun) {
+    if (!json) console.log("\n(dry-run) No files written.");
+    return;
+  }
+
+  // Commit phase — pass pre-computed plan so the written config is exactly what was previewed
+  const result = runWizard({ homeDir, workspaceDir, stateDir, dryRun: false, providers: providerList, probeResults, interactive, plan });
+
+  if (!result.ok) {
+    if (json) {
+      console.log(JSON.stringify({ ok: false, error: result.error }));
+    } else {
+      console.error(`\nError: ${result.error}`);
+    }
+    process.exit(1);
+  }
+
+  if (!json) {
+    console.log(`\n✓ Config written to: ${stateDir}/clawsub.json`);
+    if (result.backupPath) console.log(`✓ Backup: ${result.backupPath}`);
+  } else {
+    console.log(JSON.stringify({ ok: true, dryRun: false, matrix: result.matrix, harnessContext: result.harnessContext, backupPath: result.backupPath ?? null }));
+  }
+}
+
 function cmdInit(flags) {
+  if (flags.wizard) {
+    cmdInitWizard(flags);
+    return;
+  }
   if (flags.role === true) {
     console.error("--role must be in format name=chain (e.g. --role worker=claude,codex), got no value");
     process.exit(1);

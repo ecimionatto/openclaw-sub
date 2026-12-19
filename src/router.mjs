@@ -57,6 +57,7 @@ export function routePrompt(prompt, opts = {}) {
   const now = opts.now || new Date();
   const stateDir = opts.stateDir;
   const config = opts.config || loadConfig(stateDir);
+  const harnessContext = config.harnessContext ?? null;
   const topLevelFailover = config.failover !== undefined ? config.failover : true;
   const state = opts.state || loadState(stateDir);
   const batonStore = opts.batonStore || loadBatonStore(stateDir);
@@ -176,11 +177,21 @@ export function routePrompt(prompt, opts = {}) {
     const effectiveTimeoutMs = remaining !== null ? Math.min(perAttemptTimeoutMs, remaining) : perAttemptTimeoutMs;
 
     const provOpts = config.providerOptions?.[providerId] || {};
-    const effectivePrompt = roleConfig?.systemPrompt
+    const effectiveWorkspace = opts.workspace ?? config.workspace ?? harnessContext?.workspaceDir ?? undefined;
+    const basePrompt = roleConfig?.systemPrompt
       ? `${roleConfig.systemPrompt}\n\n${baton.prompt}`
       : baton.prompt;
-    const cmdSpec = provider.buildCommand(effectivePrompt, {
-      workspace: config.workspace,
+    const promptWithCtx = (() => {
+      if (!harnessContext) return basePrompt;
+      const parts = [];
+      if (harnessContext.skills?.length) parts.push('Available skills: ' + harnessContext.skills.map(s => s.name).join(', '));
+      if (harnessContext.asyncTasks?.length) parts.push('Scheduled tasks: ' + harnessContext.asyncTasks.map(t => t.name ?? t.id).filter(Boolean).join(', '));
+      if (harnessContext.cronJobs?.length) parts.push('Cron jobs: ' + harnessContext.cronJobs.map(j => (j.name ?? j.id) + ' (' + j.schedule + ')').join(', '));
+      if (!parts.length) return basePrompt;
+      return '[Context]\n' + parts.join('\n') + '\n[/Context]\n\n' + basePrompt;
+    })();
+    const cmdSpec = provider.buildCommand(promptWithCtx, {
+      workspace: effectiveWorkspace,
       ...provOpts,
       ...(entry.model !== undefined ? { model: entry.model } : {}),
       ...(entry.args !== undefined ? { extraArgs: entry.args } : {}),
@@ -188,7 +199,7 @@ export function routePrompt(prompt, opts = {}) {
 
     const result = runner({
       ...cmdSpec,
-      cwd: config.workspace,
+      cwd: effectiveWorkspace,
       timeoutMs: effectiveTimeoutMs,
     });
 
@@ -345,7 +356,7 @@ export function routePrompt(prompt, opts = {}) {
     }
 
     recordTurnSavings(state, providerId, {
-      promptChars: effectivePrompt.length,
+      promptChars: promptWithCtx.length,
       responseChars: (result.stdout || "").length,
       now,
       role,
@@ -375,6 +386,7 @@ export function routePrompt(prompt, opts = {}) {
       latencyMs: result.latencyMs,
       handoffInjected: baton.handoffInjected,
       authExpiredHints: authExpiredHints.length ? authExpiredHints : undefined,
+      harnessContext: harnessContext ?? undefined,
       attempts,
     };
     break;
