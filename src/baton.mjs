@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getDefaultStateDir } from "./state.mjs";
@@ -36,8 +37,8 @@ export function saveBatonStore(store, stateDir = getDefaultStateDir()) {
     updatedAt: new Date().toISOString(),
   };
   const finalPath = getBatonPath(stateDir);
-  const tmpPath = `${finalPath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2) + "\n", "utf8");
+  const tmpPath = `${finalPath}.${crypto.randomUUID()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2) + "\n", { encoding: "utf8", flag: "wx" });
   fs.renameSync(tmpPath, finalPath);
   return next;
 }

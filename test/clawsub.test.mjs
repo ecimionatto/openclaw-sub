@@ -6957,27 +6957,66 @@ test("_buildHandoffResult header wording varies by failureReason", () => {
 test("timed_out handoff includes partialOutput and worktree snapshot in header", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs79-"));
   try {
-    fs.mkdirSync(path.join(tmpDir, "repo"), { recursive: true });
-    spawnSync("git", ["init"], { cwd: path.join(tmpDir, "repo"), encoding: "utf8" });
-    fs.writeFileSync(path.join(tmpDir, "repo", "partial.mjs"), "// partial\n");
+    const repoDir = path.join(tmpDir, "repo");
+    fs.mkdirSync(repoDir, { recursive: true });
+    const gitInit = spawnSync("git", ["init"], { cwd: repoDir, encoding: "utf8" });
+    assert.equal(gitInit.status, 0, `git init must succeed: ${gitInit.stderr}`);
+    // Use a name absent from stdout and prompt to prove worktree capture, not stdout matching
+    const untrackedFile = "uncommitted-edits-xq7z.mjs";
+    fs.writeFileSync(path.join(repoDir, untrackedFile), "// wip\n");
 
     const store = { sessions: {} };
     recordMidTurnCreditExhaustion(store, {
       failedProvider: "claude",
       prompt: "implement feature",
-      partialOutput: "I started editing partial.mjs",
-      cwd: path.join(tmpDir, "repo"),
+      partialOutput: "beginning task execution",
+      cwd: repoDir,
       failureReason: "timed_out",
     });
 
     const header = buildSessionHandoffHeader(store, { targetProvider: "codex" });
     assert.ok(header, "must produce a header");
     assert.match(header, /timed_out/);
-    assert.match(header, /partial\.mjs/, "worktree snapshot must include untracked file");
-    assert.match(header, /I started editing partial\.mjs/, "partialOutput must appear");
+    assert.match(header, /uncommitted-edits-xq7z\.mjs/, "worktree snapshot must include untracked file via git status capture");
+    assert.match(header, /beginning task execution/, "partialOutput must appear");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("routePrompt timed_out: fallback provider receives timeout reason and partial stdout in prompt", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs79-route-"));
+  spawnSync("git", ["init"], { cwd: tmpDir });
+  fs.writeFileSync(path.join(tmpDir, "wip.mjs"), "// wip\n");
+
+  const now = new Date(2026, 10, 25, 16, 0);
+  const config = {
+    chain: ["claude", "codex"],
+    perAttemptTimeoutMs: 500,
+    workspace: tmpDir,
+    defaultCooldownMinutes: 60,
+    cooldownBufferMinutes: 5,
+    quietWindows: [],
+    quotaReservationWindows: [],
+  };
+  const state = { providers: {} };
+  const batonStore = { sessions: {} };
+  let codexReceivedPrompt = null;
+
+  const mockRunner = ({ command, input, args }) => {
+    if (command === "claude") {
+      return { exitCode: null, stdout: "PARTIAL_TIMEOUT_OUTPUT", stderr: "", timedOut: true, latencyMs: 500 };
+    }
+    codexReceivedPrompt = input || args[args.length - 1];
+    return { exitCode: 0, stdout: "CODEX_OK", stderr: "", timedOut: false, latencyMs: 100 };
+  };
+
+  const res = routePrompt("do work now", { stateDir: tmpDir, config, state, batonStore, runner: mockRunner, now });
+  assert.equal(res.ok, true, "succeeds via codex after claude times out");
+  assert.ok(codexReceivedPrompt, "codex must have been called");
+  assert.match(codexReceivedPrompt, /timed_out/, "fallback prompt must include timed_out reason");
+  assert.match(codexReceivedPrompt, /PARTIAL_TIMEOUT_OUTPUT/, "fallback prompt must include partial stdout from timed-out attempt");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
 test("saveBatonStore writes atomically via temp file + rename (no truncated file on concurrent writes)", () => {
@@ -6995,6 +7034,37 @@ test("saveBatonStore writes atomically via temp file + rename (no truncated file
 
     const loaded = JSON.parse(fs.readFileSync(finalPath, "utf8"));
     assert.deepEqual(loaded.sessions, store.sessions);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("saveBatonStore rename failure leaves previous baton intact (atomic guarantee)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs79-atomic2-"));
+  try {
+    const storeA = { sessions: { main: { turnCounter: 1, turns: [] } } };
+    saveBatonStore(storeA, tmpDir);
+
+    const finalPath = path.join(tmpDir, "clawsub-baton.json");
+    const contentsA = fs.readFileSync(finalPath, "utf8");
+
+    const origRenameSync = fs.renameSync;
+    fs.renameSync = (src) => {
+      try { fs.unlinkSync(src); } catch (_) {}
+      throw new Error("injected rename failure");
+    };
+    const storeB = { sessions: { main: { turnCounter: 2, turns: [] } } };
+    let threw = false;
+    try {
+      saveBatonStore(storeB, tmpDir);
+    } catch (_) {
+      threw = true;
+    } finally {
+      fs.renameSync = origRenameSync;
+    }
+
+    assert.ok(threw, "saveBatonStore must throw when rename fails");
+    assert.equal(fs.readFileSync(finalPath, "utf8"), contentsA, "previous baton must be intact after rename failure");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
