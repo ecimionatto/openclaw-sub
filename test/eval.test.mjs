@@ -875,15 +875,14 @@ exit 0`;
         capturedPrompt !== null && capturedPrompt.includes(testPrompt),
         `received prompt for "${role}" should contain "${testPrompt}"; got: ${capturedPrompt}`
       );
-      // Verify the session key was used: baton should have a session entry for sessionKey
+      // Verify the session key was used: baton must exist and contain sessionKey
       const batonPath = path.join(tmpDir, ".openclaw", "clawsub-baton.json");
-      if (fs.existsSync(batonPath)) {
-        const baton = JSON.parse(fs.readFileSync(batonPath, "utf8"));
-        assert.ok(
-          baton.sessions && sessionKey in baton.sessions,
-          `session "${sessionKey}" should be recorded in baton after dispatch; found keys: ${JSON.stringify(Object.keys(baton.sessions || {}))}`
-        );
-      }
+      assert.ok(fs.existsSync(batonPath), `baton file must be created after dispatch of role "${role}"`);
+      const baton = JSON.parse(fs.readFileSync(batonPath, "utf8"));
+      assert.ok(
+        baton.sessions && sessionKey in baton.sessions,
+        `session "${sessionKey}" should be recorded in baton after dispatch; found keys: ${JSON.stringify(Object.keys(baton.sessions || {}))}`
+      );
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true });
@@ -942,11 +941,23 @@ exit 0`;
     assert.ok(logContent.includes("reviewed ->"), `log should contain 'reviewed ->' event; got: ${logContent}`);
     assert.ok(logContent.includes("reviewer="), `log should carry reviewer= identity; got: ${logContent}`);
 
-    // Eval metrics should attribute the verdict to the stub reviewer family
-    const events = parseLog(logContent);
-    const rm = computeReviewerMetrics(events);
-    const families = Object.keys(rm);
-    assert.ok(families.some((f) => f !== "unknown"), `eval should attribute verdict to a named reviewer family; got: ${JSON.stringify(families)}`);
+    // Eval metrics subprocess must attribute verdict to the actual selected stub provider family
+    const evalR = spawnSync(
+      process.execPath,
+      [BIN, "eval", "metrics", "--by-reviewer", "--json", "--log", logPath],
+      { encoding: "utf8", env: baseEnv }
+    );
+    assert.equal(evalR.status, 0, `eval metrics should exit 0; stderr: ${evalR.stderr}`);
+    const evalOut = JSON.parse(evalR.stdout);
+    const reviewerMetrics = evalOut.reviewerMetrics ?? {};
+    const namedFamilies = Object.keys(reviewerMetrics).filter((f) => f !== "unknown");
+    assert.ok(namedFamilies.length > 0, `eval --by-reviewer should attribute verdict to a named reviewer family; got: ${JSON.stringify(reviewerMetrics)}`);
+    // The first provider in the default chain (claude) should be selected by the stub environment
+    const selectedFamily = namedFamilies[0];
+    assert.ok(
+      reviewerMetrics[selectedFamily].reviewCount >= 1,
+      `selected family "${selectedFamily}" should have at least 1 review; got: ${JSON.stringify(reviewerMetrics[selectedFamily])}`
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true });
   }
@@ -981,16 +992,78 @@ exit 0`;
       }
     );
     assert.equal(reviewerR.status, 0, `reviewer dispatch should exit 0; stderr: ${reviewerR.stderr}`);
+    assert.ok(
+      /APPROVE|FIX|BLOCK/.test(reviewerR.stdout),
+      `reviewer without prior worker must still emit a verdict; got: ${reviewerR.stdout}`
+    );
     assert.ok(!reviewerR.stdout.includes("coding=1"), `reviewer without prior worker must NOT carry coding=1; got: ${reviewerR.stdout}`);
 
+    // Log must be written and avoidedFix must be 0
+    assert.ok(fs.existsSync(logPath), "log file must be created by --log flag even without coding eligibility");
+    const logContent = fs.readFileSync(logPath, "utf8");
+    assert.ok(logContent.includes("reviewed ->"), `log must contain 'reviewed ->' event; got: ${logContent}`);
+    const events = parseLog(logContent);
+    const rm = computeReviewerMetrics(events);
+    for (const [family, stats] of Object.entries(rm)) {
+      assert.equal(stats.avoidedFix, 0, `ineligible coding dispatch: avoidedFix must be 0 for family "${family}"; got ${stats.avoidedFix}`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("clawsub run --role: worker on non-coding provider (agy-only) does not confer coding eligibility to reviewer", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-noncoding-worker-"));
+  const stubDir = path.join(tmpDir, "stubs");
+  const logPath = path.join(tmpDir, "work-tick.log");
+  fs.mkdirSync(stubDir, { recursive: true });
+
+  const stubScript = `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "stub-agy 0.0.1"; exit 0; fi
+echo "APPROVE sha=stubsha"
+exit 0`;
+  // Only provide agy stub — claude and codex are absent, forcing the router to use agy (non-coding family)
+  fs.writeFileSync(path.join(stubDir, "agy"), stubScript, { mode: 0o755 });
+
+  const baseEnv = {
+    PATH: stubDir,
+    HOME: tmpDir,
+    ANTHROPIC_API_KEY: "",
+    OPENAI_API_KEY: "",
+    GEMINI_API_KEY: "",
+  };
+
+  try {
+    // Worker dispatch on agy — not a coding family, so no coding eligibility conferred
+    const workerR = spawnSync(process.execPath, [BIN, "run", "--role", "worker", "--session", "T-noncoding", "worker-prompt"], {
+      encoding: "utf8",
+      env: baseEnv,
+    });
+    assert.equal(workerR.status, 0, `worker on agy should exit 0; stderr: ${workerR.stderr}`);
+
+    // Reviewer dispatch — should NOT carry coding=1 since worker used non-coding provider
+    const reviewerR = spawnSync(
+      process.execPath,
+      [BIN, "run", "--role", "reviewer", "--session", "T-noncoding", "--log", logPath, "--repo", "org/repo", "reviewer-prompt"],
+      { encoding: "utf8", env: baseEnv }
+    );
+    assert.equal(reviewerR.status, 0, `reviewer after agy worker should exit 0; stderr: ${reviewerR.stderr}`);
+    assert.ok(
+      /APPROVE|FIX|BLOCK/.test(reviewerR.stdout),
+      `reviewer must still emit a verdict; got: ${reviewerR.stdout}`
+    );
+    assert.ok(
+      !reviewerR.stdout.includes("coding=1"),
+      `reviewer after non-coding-family worker must NOT carry coding=1; got: ${reviewerR.stdout}`
+    );
+
     // Eval must not credit avoidedFix
-    const logContent = fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8") : "";
-    if (logContent) {
-      const events = parseLog(logContent);
-      const rm = computeReviewerMetrics(events);
-      for (const [family, stats] of Object.entries(rm)) {
-        assert.equal(stats.avoidedFix, 0, `ineligible coding dispatch: avoidedFix must be 0 for family "${family}"; got ${stats.avoidedFix}`);
-      }
+    assert.ok(fs.existsSync(logPath), "log file must be created");
+    const logContent = fs.readFileSync(logPath, "utf8");
+    const events = parseLog(logContent);
+    const rm = computeReviewerMetrics(events);
+    for (const [family, stats] of Object.entries(rm)) {
+      assert.equal(stats.avoidedFix, 0, `non-coding worker: avoidedFix must be 0 for family "${family}"; got ${stats.avoidedFix}`);
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true });

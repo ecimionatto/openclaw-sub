@@ -55,8 +55,8 @@ A verdict increments `avoidedFix` only when **all** of the following hold:
 - The verdict is `APPROVE` on the first review of the task (index 0 in the review sequence).
 - No `fix attempt N` event precedes the APPROVE in the task event list.
 - The verdict metadata includes `coding=1`, which is **set by the dispatcher** (`clawsub run`) based on the primary coding dispatch:
-  - `--role worker` always receives `coding=1` (the worker IS the coding dispatch).
-  - `--role reviewer` receives `coding=1` only when the same session had a prior successful `--role worker` dispatch (tracked via the session baton). A reviewer dispatched without a preceding worker dispatch is ineligible and receives no `coding=1`.
+  - `--role worker` receives `coding=1` only when dispatched on a **coding family** provider (`claude` or `codex`). A worker that runs on a non-coding provider (e.g. `agy`/Gemini) is not a coding dispatch and does not set eligibility.
+  - `--role reviewer` receives `coding=1` only when the same session had a prior successful `--role worker` dispatch on a coding family (tracked via the session baton). A reviewer dispatched without a qualifying worker is ineligible and receives no `coding=1`.
   - Non-coding roles (`pm`, `research`) are always ineligible.
   - `coding=1` is never set by the reviewer itself.
 

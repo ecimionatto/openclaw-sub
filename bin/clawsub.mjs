@@ -1603,7 +1603,7 @@ function main() {
       }
     }
     let finalOutput = res.output;
-    if (res.ok && role && res.provider) {
+    if (res.ok && role === "reviewer" && res.provider) {
       const dispatchModel = res.key?.includes(":") ? res.key.slice(res.provider.length + 1) : undefined;
       const dispatchTag = `reviewer=${res.provider}${dispatchModel ? `:${dispatchModel}` : ""}${res.codingEligible ? " coding=1" : ""};;`;
       finalOutput = res.output.replace(
@@ -1611,7 +1611,7 @@ function main() {
         (_m, prefix, _verb, trail) => `${prefix} ${dispatchTag}${trail}`
       );
     }
-    if (logPath && res.ok && role) {
+    if (logPath && res.ok && role === "reviewer") {
       const verdictMatch = /^(APPROVE|FIX|BLOCK)\b[^\n]*/m.exec(finalOutput);
       if (verdictMatch) {
         const ts = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");

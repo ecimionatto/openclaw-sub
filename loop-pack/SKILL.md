@@ -70,21 +70,38 @@ Each stage in the SDLC loop should be launched via `clawsub run --role <role>`. 
 | `pm` | `clawsub run --role pm --session <id> "<rendered-prompt>"` | `templates/standup.md` |
 | `research` | `clawsub run --role research --session nightly "<rendered-prompt>"` | _(nightly research prompt)_ |
 
-Actual launch commands (pass the rendered prompt inline):
+Actual launch commands (templates use `<<placeholder>>` syntax — render them before dispatching):
 
 ```bash
 # Worker — produces the initial implementation
-clawsub run --role worker --session T-01 "$(cat templates/worker-prompt.md)"
+# Render: replace <<...>> placeholders with your values, then dispatch.
+worker_prompt=$(sed \
+  -e 's/<<TASK-ID>>/T-01/g' \
+  -e 's/<<task description>>/implement feature X/g' \
+  -e 's/<<absolute path to worktree>>/\/home\/user\/work\/T-01/g' \
+  -e 's|<<owner/repo>>|org/repo|g' \
+  -e 's/<<repo constraints>>/none/g' \
+  templates/worker-prompt.md)
+clawsub run --role worker --session T-01 "$worker_prompt"
 
 # Blind reviewer — evaluates the worker's output; logs verdict with --log
-clawsub run --role reviewer --session T-01 --log work-tick.log --repo org/repo \
-  "$(cat templates/review-prompt.md)"
+reviewer_prompt=$(sed \
+  -e 's/<<TASK-ID>>/T-01/g' \
+  -e 's/<<PR_NUMBER>>/42/g' \
+  -e 's|<<owner/repo>>|org/repo|g' \
+  -e 's/<<paste acceptance criteria[^>]*>>/See task spec/g' \
+  templates/review-prompt.md)
+clawsub run --role reviewer --session T-01 --log work-tick.log --repo org/repo "$reviewer_prompt"
 
-# Standup / PM — daily status and backlog triage
-clawsub run --role pm --session T-01 "$(cat templates/standup.md)"
+# Standup / PM — daily status and backlog triage (standup.md has no placeholders)
+clawsub run --role pm --session standup "$(cat templates/standup.md)"
 
 # Nightly research — background knowledge refresh
-clawsub run --role research --session nightly "$(cat templates/research-prompt.md)"
+research_prompt=$(sed \
+  -e 's|<<owner/repo>>|org/repo|g' \
+  -e 's/<<comma-separated TASK-IDs currently in flight>>/T-01, T-02/g' \
+  templates/research-prompt.md)
+clawsub run --role research --session nightly "$research_prompt"
 ```
 
 The dispatcher annotates reviewer verdicts with `reviewer=<cli>:<model>` and, for coding-eligible sessions (those with a prior successful worker dispatch), adds `coding=1`. The `;;` terminal marker enables the eval parser to distinguish authoritative dispatcher metadata from free-form reason text. This enables cross-family comparison via:

@@ -19,6 +19,8 @@ import {
   saveState,
 } from "./state.mjs";
 
+const CODING_FAMILIES = new Set(["claude", "codex"]);
+
 function resolveChainEntries(rawConfig) {
   if (rawConfig.chainEntries) return rawConfig.chainEntries;
   const normalized = normalizeChain({
@@ -356,7 +358,7 @@ export function routePrompt(prompt, opts = {}) {
       batonDirty = true;
     }
 
-    if (role === "worker") {
+    if (role === "worker" && CODING_FAMILIES.has(providerId)) {
       const session = getSessionBaton(batonStore, sessionKey);
       session.codingEligible = true;
       batonDirty = true;
@@ -385,7 +387,7 @@ export function routePrompt(prompt, opts = {}) {
         loginHint: PROVIDERS[a.provider]?.loginHint,
       }));
 
-    const codingEligible = role === "worker" ||
+    const codingEligible = (role === "worker" && CODING_FAMILIES.has(providerId)) ||
       (role === "reviewer" && Boolean(getSessionBaton(batonStore, sessionKey).codingEligible));
 
     successResult = {
