@@ -110,3 +110,29 @@ export function isGreenLaneEligible(files) {
 export function isGreenLaneEnabled(env = process.env) {
   return env.CLAWSUB_GREEN_LANE === "1";
 }
+
+/**
+ * Applies SEVERITY_TIERS verdict rules to a finding list.
+ * Returns { verdict, reason } when a BLOCKER is present; null otherwise.
+ * Extracted so both production gate scripts and adversarial test suites share
+ * the same decision path — a regression in tier rules propagates to all callers.
+ */
+export function applyFindingsVerdict(findings = []) {
+  const blockers = findings.filter((f) => f.tier === SEVERITY_TIERS.BLOCKER.label);
+  if (blockers.length === 0) return null;
+  const isCritical = blockers.some((b) => b.severity === "critical");
+  return { verdict: isCritical ? "BLOCK" : "FIX", reason: blockers[0].reason };
+}
+
+/**
+ * Production gate: runs mandatory checks (stale-base and BLOCKER findings) in the
+ * order the production loop-pack gate applies them.
+ * Returns { verdict, reason } when a mandatory check triggers; null to continue.
+ * Both the production gate and the adversarial eval suite call this so that any
+ * regression in stale-base or SEVERITY_TIERS logic propagates to both callers.
+ */
+export function runMandatoryChecks({ findings = [], behindMain = false } = {}) {
+  if (behindMain) return { verdict: "FIX", reason: "stale-base" };
+  return applyFindingsVerdict(findings);
+}
+
