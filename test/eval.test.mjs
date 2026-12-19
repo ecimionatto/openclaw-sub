@@ -848,10 +848,40 @@ exit 0`;
     fs.writeFileSync(path.join(stubDir, bin), stubScript(bin), { mode: 0o755 });
   }
 
+  const TEMPLATES_DIR = path.join(__dirname, "..", "loop-pack", "templates");
+  const renderTemplate = (file, replacements) => {
+    let content = fs.readFileSync(path.join(TEMPLATES_DIR, file), "utf8");
+    for (const [from, to] of Object.entries(replacements)) {
+      content = content.replaceAll(from, to);
+    }
+    return content;
+  };
+  const ROLE_PROMPTS = {
+    worker: renderTemplate("worker-prompt.md", {
+      "<<TASK-ID>>": "T-01",
+      "<<task description>>": "test task",
+      "<<absolute path to worktree>>": "/tmp/worktree",
+      "<<owner/repo>>": "org/repo",
+      "<<repo constraints>>": "none",
+    }),
+    reviewer: renderTemplate("review-prompt.md", {
+      "<<TASK-ID>>": "T-01",
+      "<<PR_NUMBER>>": "1",
+      "<<owner/repo>>": "org/repo",
+      "<<paste acceptance criteria from the original task description>>": "Test criteria",
+      "<<repo constraints>>": "none",
+    }),
+    pm: fs.readFileSync(path.join(TEMPLATES_DIR, "standup.md"), "utf8"),
+    research: renderTemplate("research-prompt.md", {
+      "<<owner/repo>>": "org/repo",
+      "<<comma-separated TASK-IDs currently in flight>>": "T-01",
+    }),
+  };
+
   const VALID_ROLES = ["worker", "reviewer", "pm", "research"];
   try {
     for (const role of VALID_ROLES) {
-      const testPrompt = `dispatch-test-${role}`;
+      const testPrompt = ROLE_PROMPTS[role];
       const sessionKey = `${role}-session`;
       const r = spawnSync(process.execPath, [BIN, "run", "--role", role, "--session", sessionKey, testPrompt], {
         encoding: "utf8",
@@ -871,9 +901,10 @@ exit 0`;
       const capturedPrompt = fs.existsSync(`${captureBase}-prompt-${role}`)
         ? fs.readFileSync(`${captureBase}-prompt-${role}`, "utf8")
         : null;
-      assert.ok(
-        capturedPrompt !== null && capturedPrompt.includes(testPrompt),
-        `received prompt for "${role}" should contain "${testPrompt}"; got: ${capturedPrompt}`
+      assert.strictEqual(
+        capturedPrompt?.trim(),
+        testPrompt.trim(),
+        `received prompt for "${role}" should exactly match rendered template; got: ${capturedPrompt?.slice(0, 200)}`
       );
       // Verify the session key was used: baton must exist and contain sessionKey
       const batonPath = path.join(tmpDir, ".openclaw", "clawsub-baton.json");
@@ -941,7 +972,17 @@ exit 0`;
     assert.ok(logContent.includes("reviewed ->"), `log should contain 'reviewed ->' event; got: ${logContent}`);
     assert.ok(logContent.includes("reviewer="), `log should carry reviewer= identity; got: ${logContent}`);
 
-    // Eval metrics subprocess must attribute verdict to the actual selected stub provider family
+    // Capture the selected stub provider/model independently from the log entry
+    const reviewedLine = logContent.split("\n").find((l) => l.includes("reviewed ->"));
+    assert.ok(reviewedLine, `log must have a reviewed -> line`);
+    assert.ok(/;;/.test(reviewedLine), `reviewed line must contain ;; terminal marker; got: ${reviewedLine}`);
+    const tagMatch = reviewedLine.match(/reviewer=([^\s;]+)/);
+    assert.ok(tagMatch, `reviewed line must contain reviewer=<identity> terminal tag; got: ${reviewedLine}`);
+    const reviewerIdInLog = tagMatch[1];
+    const selectedFamily = extractReviewerFamily(reviewerIdInLog);
+    assert.ok(selectedFamily !== "unknown", `reviewer family must be identified from log tag; tag: ${reviewerIdInLog}`);
+
+    // Eval metrics subprocess must attribute verdict to the exact selected stub provider family
     const evalR = spawnSync(
       process.execPath,
       [BIN, "eval", "metrics", "--by-reviewer", "--json", "--log", logPath],
@@ -950,14 +991,9 @@ exit 0`;
     assert.equal(evalR.status, 0, `eval metrics should exit 0; stderr: ${evalR.stderr}`);
     const evalOut = JSON.parse(evalR.stdout);
     const reviewerMetrics = evalOut.reviewerMetrics ?? {};
-    const namedFamilies = Object.keys(reviewerMetrics).filter((f) => f !== "unknown");
-    assert.ok(namedFamilies.length > 0, `eval --by-reviewer should attribute verdict to a named reviewer family; got: ${JSON.stringify(reviewerMetrics)}`);
-    // The first provider in the default chain (claude) should be selected by the stub environment
-    const selectedFamily = namedFamilies[0];
-    assert.ok(
-      reviewerMetrics[selectedFamily].reviewCount >= 1,
-      `selected family "${selectedFamily}" should have at least 1 review; got: ${JSON.stringify(reviewerMetrics[selectedFamily])}`
-    );
+    assert.ok(selectedFamily in reviewerMetrics, `eval must attribute verdict to family "${selectedFamily}"; got: ${JSON.stringify(reviewerMetrics)}`);
+    assert.equal(reviewerMetrics[selectedFamily].reviewCount, 1, `"${selectedFamily}" must have exactly 1 review; got: ${JSON.stringify(reviewerMetrics[selectedFamily])}`);
+    assert.equal(reviewerMetrics[selectedFamily].avoidedFix, 1, `"${selectedFamily}" must have avoidedFix=1 for coding-eligible worker; got: ${JSON.stringify(reviewerMetrics[selectedFamily])}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true });
   }
@@ -1065,6 +1101,9 @@ exit 0`;
     for (const [family, stats] of Object.entries(rm)) {
       assert.equal(stats.avoidedFix, 0, `non-coding worker: avoidedFix must be 0 for family "${family}"; got ${stats.avoidedFix}`);
     }
+    assert.ok("agy" in rm, `agy reviewer family must exist in metrics; got: ${JSON.stringify(Object.keys(rm))}`);
+    assert.equal(rm.agy.reviewCount, 1, `agy reviewer must have exactly 1 review; got ${rm.agy.reviewCount}`);
+    assert.equal(rm.agy.avoidedFix, 0, `agy reviewer must have 0 avoidedFix; got ${rm.agy.avoidedFix}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true });
   }

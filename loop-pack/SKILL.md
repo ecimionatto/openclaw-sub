@@ -78,7 +78,7 @@ Actual launch commands (templates use `<<placeholder>>` syntax — render them b
 worker_prompt=$(sed \
   -e 's/<<TASK-ID>>/T-01/g' \
   -e 's/<<task description>>/implement feature X/g' \
-  -e 's/<<absolute path to worktree>>/\/home\/user\/work\/T-01/g' \
+  -e "s|<<absolute path to worktree>>|$HOME/work/T-01|g" \
   -e 's|<<owner/repo>>|org/repo|g' \
   -e 's/<<repo constraints>>/none/g' \
   templates/worker-prompt.md)
