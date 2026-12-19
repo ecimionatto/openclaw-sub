@@ -28,6 +28,9 @@ function isValidCronString(s) {
 // A long unbroken base64/hex run is likely a credential, not a name or description
 const CREDENTIAL_RE = /[A-Za-z0-9+/=_-]{40,}/;
 
+const SAFE_TARGET_CHANNELS = new Set(["telegram", "discord", "whatsapp", "slack", "local", "cli", "email", "msteams", "teams", "webhook"]);
+const SAFE_TARGET_KEYS = new Set(["type", "channel", "id", "name", "chatId"]);
+
 const SAFE_DURATION_RE = /^\d+(\.\d+)?(ms|s|m|h|d)?$/;
 
 const SAFE_SCHEDULE_TYPES = new Set(["cron", "interval", "once", "recurring", "onetime", "daily", "weekly", "monthly"]);
@@ -73,24 +76,17 @@ function sanitizeTask(task) {
       if (typeof v === "string" && isValidCronString(v)) safe[k] = v.trim();
     } else if (k === "target") {
       if (typeof v === "string") {
-        const s = v.slice(0, 200);
-        if (!CREDENTIAL_RE.test(s)) safe[k] = s;
+        const s = v.trim().toLowerCase();
+        if (SAFE_TARGET_CHANNELS.has(s)) safe[k] = s;
       } else if (typeof v === "object" && !Array.isArray(v)) {
         const obj = {};
         for (const [tk, tv] of Object.entries(v)) {
-          if (typeof tv !== "string" && typeof tv !== "number") continue;
-          if (SECRET_FIELD_RE.test(tk)) continue;
+          if (!SAFE_TARGET_KEYS.has(tk)) continue;
           if (typeof tv === "string") {
-            let s = tv.slice(0, 200);
-            // Strip query strings from URLs — query params may carry credential tokens
-            if (/^https?:\/\//i.test(s) && s.includes("?")) {
-              try {
-                const u = new URL(s);
-                s = u.origin + u.pathname;
-              } catch { /* not a parseable URL — apply normal checks below */ }
-            }
-            if (!CREDENTIAL_RE.test(s)) obj[tk] = s;
-          } else {
+            const s = tv.slice(0, 100);
+            if (/[:/\?@]/.test(s) || CREDENTIAL_RE.test(s)) continue;
+            obj[tk] = s;
+          } else if (typeof tv === "number") {
             obj[tk] = tv;
           }
         }
@@ -325,8 +321,9 @@ export function buildRoleMatrix(validProviders) {
     warning = `Only 1 provider configured (${validProviders[0].id}). Add a second provider for cross-provider failover redundancy.`;
     const p = validProviders[0];
     const tiered = TIERED_PROVIDER_MODELS[p.id];
-    const strongModel = p.model ?? tiered?.strong ?? null;
-    // Heartbeat prefers the tiered fast model so worker and heartbeat use distinct models when supported
+    // If discovered model equals the fast/cheap tier, upgrade worker to the strong tier
+    // so single-provider setups get distinct models for worker vs heartbeat.
+    const strongModel = (tiered && p.model === tiered.fast) ? tiered.strong : (p.model ?? tiered?.strong ?? null);
     const fastModel = tiered?.fast ?? p.model ?? null;
     for (const role of ROLES) {
       roles[role] = {

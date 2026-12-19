@@ -431,11 +431,9 @@ test("captureHarnessContext: nested secret fields in automations are excluded fr
   assert.ok(!serialized.includes("sk-secret"), "nested token must be excluded");
   assert.ok(!serialized.includes("key-456"), "apiKey must be excluded");
   assert.ok(!serialized.includes("hunter2"), "nested password must be excluded");
-  // target object is now included but with secret fields stripped; safe fields like 'url' remain
-  if (serialized.includes("target")) {
-    assert.ok(!serialized.includes("sk-secret"), "token inside target must still be excluded");
-    assert.ok(!serialized.includes("hunter2"), "password inside target must still be excluded");
-  }
+  // target with only unknown/unsafe keys (url, token) is dropped entirely by the strict allowlist
+  assert.ok(!serialized.includes("sk-secret"), "token inside target must be excluded");
+  assert.ok(!serialized.includes("hunter2"), "password inside target must be excluded");
 });
 
 test("planWizard: returns matrix and harnessContext without writing files", () => {
@@ -457,6 +455,7 @@ test("planWizard: returns matrix and harnessContext without writing files", () =
 
 test("CLI --wizard --dry-run: does not write files, exits 0, stubs authenticated probe success", () => {
   const homeDir = makeTmpHome("cli-dryrun");
+  const binDir = makeFakeBin(homeDir, "claude", "#!/bin/sh\nexit 0\n");
   const stateDir = path.join(homeDir, ".openclaw-sub");
 
   const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
@@ -470,7 +469,7 @@ test("CLI --wizard --dry-run: does not write files, exits 0, stubs authenticated
         ...process.env,
         HOME: homeDir,
         CLAWSUB_STATE_DIR: stateDir,
-        CLAWSUB_PROBE_STUB: JSON.stringify({ claude: "success" }),
+        PATH: binDir + ":" + process.env.PATH,
       },
     }
   );
@@ -482,6 +481,7 @@ test("CLI --wizard --dry-run: does not write files, exits 0, stubs authenticated
 
 test("CLI --wizard --dry-run: expired credential stubs auth failure, writes no files", () => {
   const homeDir = makeTmpHome("cli-dryrun-expired");
+  const binDir = makeFakeBin(homeDir, "claude", "#!/bin/sh\necho 'unauthorized: not logged in' >&2\nexit 1\n");
   fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
   const stateDir = path.join(homeDir, ".openclaw-sub");
 
@@ -496,7 +496,7 @@ test("CLI --wizard --dry-run: expired credential stubs auth failure, writes no f
         ...process.env,
         HOME: homeDir,
         CLAWSUB_STATE_DIR: stateDir,
-        CLAWSUB_PROBE_STUB: JSON.stringify({ claude: "auth" }),
+        PATH: binDir + ":" + process.env.PATH,
       },
     }
   );
@@ -735,11 +735,42 @@ test("sanitizeTask: target string field is captured via captureHarnessContext", 
   const openclawDir = path.join(homeDir, ".openclaw");
   fs.mkdirSync(openclawDir, { recursive: true });
   fs.writeFileSync(path.join(openclawDir, "automations.json"), JSON.stringify([
-    { id: "t1", name: "deploy", schedule: "0 * * * *", target: "apps/web" },
+    { id: "t1", name: "deploy", schedule: "0 * * * *", target: "slack" },
   ]));
   const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
   assert.ok(ctx.asyncTasks.length > 0, "should capture automation");
-  assert.equal(ctx.asyncTasks[0].target, "apps/web", "target string should be preserved");
+  assert.equal(ctx.asyncTasks[0].target, "slack", "safe channel name should be preserved");
+  fs.rmSync(homeDir, { recursive: true, force: true });
+});
+
+test("sanitizeTask: target URL string is rejected (credential carrier)", () => {
+  const homeDir = makeTmpHome("target-url-reject");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  fs.writeFileSync(path.join(openclawDir, "automations.json"), JSON.stringify([
+    { id: "t1", name: "deploy", schedule: "0 * * * *", target: "https://example.com/?token=abc123" },
+  ]));
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  const task = ctx.asyncTasks[0];
+  assert.ok(task, "should capture automation");
+  assert.equal(task.target, undefined, "URL string target must be rejected");
+  fs.rmSync(homeDir, { recursive: true, force: true });
+});
+
+test("sanitizeTask: target object with unknown keys is stripped", () => {
+  const homeDir = makeTmpHome("target-obj-unknown");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  fs.writeFileSync(path.join(openclawDir, "automations.json"), JSON.stringify([
+    { id: "t1", name: "deploy", schedule: "0 * * * *", target: { type: "telegram", chatId: "12345", url: "https://hook.example.com" } },
+  ]));
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  const task = ctx.asyncTasks[0];
+  assert.ok(task, "should capture automation");
+  assert.ok(task.target, "target with safe keys should be preserved");
+  assert.equal(task.target.type, "telegram", "safe 'type' key preserved");
+  assert.equal(task.target.chatId, "12345", "safe 'chatId' key preserved");
+  assert.equal(task.target.url, undefined, "unknown 'url' key must be dropped");
   fs.rmSync(homeDir, { recursive: true, force: true });
 });
 
