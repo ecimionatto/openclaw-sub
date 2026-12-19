@@ -142,6 +142,25 @@ Remove a row when the linked ticket merges and the scenario's `KNOWN_BLOCKER` li
 
 *(No open blockers — table will be populated if new ones are added.)*
 
+### Stub-based tests vs. real OpenClaw runtime drill
+
+**`npm run gate:v1` and `node --test test/*.test.mjs` use CLI stubs, not a live OpenClaw session.**
+
+The gate validates routing logic, failover ordering, failure classification, and exit codes against
+controlled fixtures. It intentionally runs offline and without real API credentials. Passing the gate
+does **not** prove that the host is properly configured to run OpenClaw.
+
+Before claiming *host readiness* (e.g., "my machine is ready to run OpenClaw 24/7"), a separately
+recorded **real OpenClaw runtime drill** is required:
+
+1. Remove all stubs from `PATH`.
+2. Ensure at least one subscription CLI is authenticated (`claude`, `codex`, or `agy`).
+3. Run `clawsub run "hello"` with the real binary — not `npm run gate:v1`.
+4. Record the session output and confirm the response is from the live model.
+
+This drill is **not automated** and must be completed by a human operator before each production
+deployment claim. Document the result (operator name, date, provider used) in the deployment log.
+
 ### Steps to cut v1.0.0
 
 `next-version.mjs` guards against an accidental 0.x → 1.0.0 jump: when no tag matching

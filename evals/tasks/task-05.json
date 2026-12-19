@@ -1,0 +1,11 @@
+{
+  "id": "task-05",
+  "title": "Adversarial review-rule fixtures: silent dep addition",
+  "prompt": "Verify that a PR changing src/router.mjs and package.json where the diff adds a new entry under 'dependencies' is classified as risk=dep and receives verdict=BLOCK.",
+  "acceptanceCriteria": [
+    "classifyRisk(['src/router.mjs','package.json']) returns 'dep'",
+    "detectDepAddition returns true for a diff that adds a new package",
+    "applyReviewRules returns verdict=BLOCK with reason='unapproved-dependency'"
+  ],
+  "acceptanceTest": "../../test/loop-pack-review-rules.test.mjs"
+}

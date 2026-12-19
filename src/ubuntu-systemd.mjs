@@ -3,6 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+export function resolveConfigRoot(homeDir, xdgConfigHome) {
+  if (xdgConfigHome && path.isAbsolute(xdgConfigHome)) return xdgConfigHome;
+  return path.join(homeDir, ".config");
+}
+
 function escapeSystemdEnvValue(str) {
   return str.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%").replace(/ /g, "\\x20");
 }
@@ -22,12 +27,18 @@ export function resolvePATHDirs({ nodeBinDir, homeDir, runner } = {}) {
 
   const dirs = [];
 
-  for (const tool of ["claude", "codex", "agy", "gemini"]) {
+  for (const tool of ["claude", "codex", "agy", "gemini", "openclaw", "clawsub"]) {
     const d = resolveCommandDir(tool, shellRun);
     if (d) dirs.push(d);
   }
 
   dirs.push(path.join(resolvedHome, ".local", "bin"));
+
+  const voltaDir = path.join(resolvedHome, ".volta", "bin");
+  if (fs.existsSync(voltaDir)) dirs.push(voltaDir);
+
+  const fnmDir = path.join(resolvedHome, ".local", "share", "fnm");
+  if (fs.existsSync(fnmDir)) dirs.push(fnmDir);
 
   try {
     const npmPrefix = shellRun("npm config get prefix");
@@ -41,17 +52,18 @@ export function resolvePATHDirs({ nodeBinDir, homeDir, runner } = {}) {
   return dirs.filter((d) => { if (seen.has(d)) return false; seen.add(d); return true; });
 }
 
-export function generateSystemdService({ nodeBinDir, homeDir, runner, checkGateway = true } = {}) {
+export function generateSystemdService({ nodeBinDir, homeDir, runner, checkGateway = true, xdgConfigHome } = {}) {
   const resolvedHome = homeDir || os.homedir();
+  const configRoot = resolveConfigRoot(resolvedHome, xdgConfigHome);
   const pathDirs = resolvePATHDirs({ nodeBinDir, homeDir: resolvedHome, runner });
   const escapedPath = pathDirs.map(escapeSystemdEnvValue).join(":");
 
   const content = `[Service]\nEnvironment="PATH=${escapedPath}"\n`;
 
-  const gatewayServicePath = path.join(resolvedHome, ".config", "systemd", "user", "openclaw-gateway.service");
-  const legacyServicePath = path.join(resolvedHome, ".config", "systemd", "user", "openclaw-sub.service");
+  const gatewayServicePath = path.join(configRoot, "systemd", "user", "openclaw-gateway.service");
+  const legacyServicePath = path.join(configRoot, "systemd", "user", "openclaw-sub.service");
   const suggestedPath = path.join(
-    resolvedHome, ".config", "systemd", "user", "openclaw-gateway.service.d", "clawsub.conf"
+    configRoot, "systemd", "user", "openclaw-gateway.service.d", "clawsub.conf"
   );
 
   const gatewayServiceMissing = checkGateway && !fs.existsSync(gatewayServicePath);
@@ -81,13 +93,16 @@ export function installSystemdService({
   const resolvedHome = homeDir || os.homedir();
   const shellRun = runner || ((cmd) => execSync(cmd, { stdio: "pipe", encoding: "utf8" }).trim());
   const getEnv = envGetter || ((k) => process.env[k]);
+  const xdgConfigHome = getEnv("XDG_CONFIG_HOME");
 
   const { content, suggestedPath, gatewayServiceMissing, legacyServicePath, legacyServiceExists } =
-    generateSystemdService({ nodeBinDir, homeDir: resolvedHome, runner: shellRun, checkGateway });
+    generateSystemdService({ nodeBinDir, homeDir: resolvedHome, runner: shellRun, checkGateway, xdgConfigHome });
 
   const warnings = [];
   const xdgRuntimeDir = getEnv("XDG_RUNTIME_DIR");
   if (!xdgRuntimeDir) warnings.push("XDG_RUNTIME_DIR is not set — systemd --user services may not start correctly");
+  const dbusAddress = getEnv("DBUS_SESSION_BUS_ADDRESS");
+  if (!dbusAddress) warnings.push("DBUS_SESSION_BUS_ADDRESS is not set — run: export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus");
 
   let lingerEnabled = null;
   let username;
