@@ -7069,3 +7069,59 @@ test("saveBatonStore rename failure leaves previous baton intact (atomic guarant
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("CS-80: docs/CODE-FACTORY.md exists and contains required content", () => {
+  const cfPath = fileURLToPath(new URL("../docs/CODE-FACTORY.md", import.meta.url));
+  assert.ok(fs.existsSync(cfPath), "docs/CODE-FACTORY.md must exist");
+  const content = fs.readFileSync(cfPath, "utf8");
+  assert.ok(content.includes("npx openclaw-sub"), "CODE-FACTORY.md must include npx openclaw-sub command");
+  assert.ok(content.includes("clawsub loop init"), "CODE-FACTORY.md must include clawsub loop init command");
+  assert.ok(content.includes("clawsub eval metrics --by-reviewer"), "CODE-FACTORY.md must include eval metrics command");
+  assert.ok(content.includes("```mermaid"), "CODE-FACTORY.md must include a Mermaid diagram");
+  assert.ok(content.includes("worker"), "CODE-FACTORY.md diagram must reference worker role");
+  assert.ok(content.includes("reviewer"), "CODE-FACTORY.md diagram must reference reviewer role");
+  assert.ok(content.includes("OIDC"), "CODE-FACTORY.md must reference OIDC release");
+});
+
+test("CS-80: README.md links to docs/CODE-FACTORY.md below Quickstart", () => {
+  const readmePath = fileURLToPath(new URL("../README.md", import.meta.url));
+  const content = fs.readFileSync(readmePath, "utf8");
+  assert.ok(content.includes("CODE-FACTORY.md"), "README.md must link to docs/CODE-FACTORY.md");
+  const quickstartIdx = content.indexOf("## Quickstart");
+  assert.ok(quickstartIdx !== -1, "README.md must contain Quickstart section");
+  const factoryIdx = content.indexOf("CODE-FACTORY.md");
+  assert.ok(factoryIdx > quickstartIdx, "README.md link to CODE-FACTORY.md must appear after Quickstart");
+});
+
+test("CS-80: llms.txt contains Code Factory Mode pointer", () => {
+  const llmsPath = fileURLToPath(new URL("../llms.txt", import.meta.url));
+  const content = fs.readFileSync(llmsPath, "utf8");
+  assert.ok(content.includes("clawsub loop init"), "llms.txt must reference clawsub loop init");
+  assert.ok(content.includes("CODE-FACTORY.md"), "llms.txt must reference CODE-FACTORY.md");
+});
+
+test("CS-80: SKILL.md contains Code Factory Mode pointer", () => {
+  const skillPath = fileURLToPath(new URL("../SKILL.md", import.meta.url));
+  const content = fs.readFileSync(skillPath, "utf8");
+  assert.ok(content.includes("clawsub loop init"), "SKILL.md must reference clawsub loop init");
+  assert.ok(content.includes("CODE-FACTORY.md"), "SKILL.md must reference CODE-FACTORY.md");
+});
+
+test("CS-80: docs/SOCIALIZATION.md section 7 contains Code Factory Mode launch kit", () => {
+  const socPath = fileURLToPath(new URL("../docs/SOCIALIZATION.md", import.meta.url));
+  const content = fs.readFileSync(socPath, "utf8");
+  assert.ok(content.includes("## 7."), "SOCIALIZATION.md must contain Section 7 heading");
+  const sec7Start = content.indexOf("## 7.");
+  const afterSec7 = content.slice(sec7Start);
+  assert.ok(/Code Factory/i.test(afterSec7.slice(0, 200)), "Section 7 must be about Code Factory Mode");
+  assert.ok(afterSec7.includes("clawsub loop init"), "Section 7 must reference clawsub loop init");
+  assert.ok(afterSec7.includes("Show HN") || afterSec7.includes("show hn"), "Section 7 must include a Show HN post");
+  assert.ok(
+    afterSec7.includes("Tweet") || afterSec7.includes("Twitter") || afterSec7.includes("X /"),
+    "Section 7 must include an X/Twitter post"
+  );
+  assert.ok(
+    afterSec7.includes("Discord") || afterSec7.includes("Reddit"),
+    "Section 7 must include a Discord or Reddit post"
+  );
+});

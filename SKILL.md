@@ -150,3 +150,9 @@ The workspace defaults to `config.workspace` if set, otherwise the current direc
    - Fix: keep file operations inside `--workspace` or enable auto-approve in `~/.gemini/antigravity-cli/settings.json` on the host.
 3. **Morning standup fails with `usage_limit_reached`:**
    - Ensure `quotaReservationWindows` (`06:30-08:45`, `19:00-21:30`) are enabled in `~/.openclaw/clawsub.json` so overnight background heartbeats pause before scheduled briefings.
+
+---
+
+## 7. Code Factory Mode (Autonomous PR Loop)
+
+Run `clawsub loop init` in your workspace to initialize the autonomous factory scaffolding. Full setup, architecture diagram, and real-repo receipts: [`docs/CODE-FACTORY.md`](https://github.com/ecimionatto/openclaw-sub/blob/main/docs/CODE-FACTORY.md).

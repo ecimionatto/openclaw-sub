@@ -43,5 +43,8 @@ mid-turn, the partial output and modified files are recorded so the fallback can
 ## Zero external dependencies
 Node.js >= 18 built-ins only. `npx openclaw-sub` executes instantly with no install step.
 
+## Code Factory Mode (autonomous PR loop)
+Run `clawsub loop init` to set up an autonomous software factory on your subscriptions. See `docs/CODE-FACTORY.md` for architecture, role separation, and verifiable real-repo receipts.
+
 ## Repository
 https://github.com/ecimionatto/openclaw-sub
