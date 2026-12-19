@@ -429,6 +429,39 @@ test("production gate: applyReviewRules verdicts are consistent with classifyPRR
   assert.equal(testGreen.risk, "test", "test risk must use production name 'test'");
 });
 
+// Manifest context via applyReviewRules: "build": "1.0.0" added under scripts must NOT
+// trigger a dep-addition BLOCK even though the value looks like a semver constraint.
+test("applyReviewRules: scripts section addition via manifest context → APPROVE", () => {
+  const base = { scripts: { test: "node --test" }, dependencies: { "node-fetch": "^3.3.0" } };
+  const head = { scripts: { build: "1.0.0", test: "node --test" }, dependencies: { "node-fetch": "^3.3.0" } };
+  const result = applyReviewRules({
+    changedFiles: ["package.json"],
+    diff: `--- a/package.json\n+++ b/package.json\n@@ -20,4 +20,5 @@\n+    "build": "1.0.0",\n     "test": "node --test"\n   }`,
+    findings: [],
+    behindMain: false,
+    basePackageJson: base,
+    headPackageJson: head,
+  });
+  assert.equal(result.verdict, "APPROVE", "scripts addition must not trigger dep-addition BLOCK");
+});
+
+// Manifest context via applyReviewRules: "axios": "latest" added under dependencies must
+// BLOCK even though "latest" is a dist-tag (not a semver constraint).
+test("applyReviewRules: dependencies section dist-tag addition via manifest context → BLOCK", () => {
+  const base = { dependencies: { "node-fetch": "^3.3.0" } };
+  const head = { dependencies: { axios: "latest", "node-fetch": "^3.3.0" } };
+  const result = applyReviewRules({
+    changedFiles: ["package.json"],
+    diff: `--- a/package.json\n+++ b/package.json\n@@ -13,3 +13,4 @@\n+    "axios": "latest",\n     "node-fetch": "^3.3.0"`,
+    findings: [],
+    behindMain: false,
+    basePackageJson: base,
+    headPackageJson: head,
+  });
+  assert.equal(result.verdict, "BLOCK", "dist-tag dep addition must BLOCK");
+  assert.equal(result.reason, "unapproved-dependency");
+});
+
 // Production gate integration: BLOCKER tier rule from SEVERITY_TIERS must require
 // FIX or BLOCK — not APPROVE — matching the applyReviewRules mandatory-check behaviour.
 test("production gate: BLOCKER tier verdictRule requires FIX or BLOCK; applyReviewRules honours it", () => {

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { classifyPRRisk, runMandatoryChecks } from "../loop-pack.mjs";
+import { classifyPRRisk, applyProductionGate } from "../loop-pack.mjs";
 
 const DEP_FILES = /^(package\.json|pyproject\.toml|requirements.*\.txt|Cargo\.toml|go\.mod|pom\.xml|build\.gradle(\.kts)?)$/i;
 const DOC_EXTS = /\.(md|txt|rst|adoc)$/i;
@@ -200,15 +200,22 @@ export function detectStaleBase(diff) {
 // fixture: { changedFiles, diff, findings, behindMain }
 // opts: { greenLane }
 export function applyReviewRules(fixture, opts = {}) {
-  const { changedFiles = [], diff = "", findings = [], behindMain = false } = fixture;
+  const {
+    changedFiles = [],
+    diff = "",
+    findings = [],
+    behindMain = false,
+    basePackageJson = null,
+    headPackageJson = null,
+  } = fixture;
   const { greenLane = false } = opts;
 
   // Use production gate risk classification so production regressions fail these tests.
   const risk = classifyPRRisk(changedFiles);
 
-  // Delegate mandatory checks (stale-base + BLOCKER findings) to the production gate helper
-  // so changes to runMandatoryChecks in loop-pack propagate to the adversarial suite.
-  const mandatory = runMandatoryChecks({ findings, behindMain });
+  // Delegate mandatory checks to the production gate entry point so any change to the
+  // production gate decision logic propagates to the adversarial suite automatically.
+  const mandatory = applyProductionGate({ findings, behindMain });
   if (mandatory) return { ...mandatory, risk };
 
   // Green-lane shortcut: skip dep-addition and remaining checks for low-risk PRs.
@@ -218,10 +225,10 @@ export function applyReviewRules(fixture, opts = {}) {
   }
 
   // Check dep additions whenever package.json is present, regardless of overall risk tier.
-  // A silent dep addition is a security concern even when other code changes co-exist
-  // (classifyPRRisk returns "code" for mixed PRs, but the dep check must still run).
+  // Forward parsed manifest objects when provided so headerless hunks are classified by
+  // actual section membership rather than semver heuristics.
   const hasPackageJson = changedFiles.some((f) => /(?:^|\/)package\.json$/.test(f));
-  if (hasPackageJson && detectDepAddition(diff)) {
+  if (hasPackageJson && detectDepAddition(diff, { base: basePackageJson, head: headPackageJson })) {
     return { verdict: "BLOCK", risk, reason: "unapproved-dependency" };
   }
 
