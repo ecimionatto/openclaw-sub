@@ -99,6 +99,18 @@ test("buildRoleMatrix: chain is ordered by provider capability tier, not input o
   assert.equal(result.chain[1].provider, "agy");
 });
 
+test("buildRoleMatrix: 1 provider with verifiedModels — uses verified strong/fast tiers", () => {
+  const result = buildRoleMatrix([{ id: "agy", model: "gemini-2.0-flash", verifiedModels: { strong: "gemini-2.0-pro", fast: "gemini-2.0-flash" } }]);
+  assert.equal(result.roles.worker.model, "gemini-2.0-pro", "worker must use verified strong model");
+  assert.equal(result.roles.heartbeat.model, "gemini-2.0-flash", "heartbeat must use verified fast model");
+});
+
+test("buildRoleMatrix: 1 provider — only fast model verified — both roles fallback gracefully", () => {
+  const result = buildRoleMatrix([{ id: "agy", model: "gemini-2.0-flash", verifiedModels: { strong: null, fast: "gemini-2.0-flash" } }]);
+  assert.ok(result.roles.worker.model, "worker must have a model");
+  assert.equal(result.roles.heartbeat.model, "gemini-2.0-flash", "heartbeat must use fast model");
+});
+
 // ---------------------------------------------------------------------------
 // captureHarnessContext
 // ---------------------------------------------------------------------------
@@ -587,6 +599,38 @@ test("captureHarnessContext: discovers jobs from dedicated crons.json store", ()
   const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
   assert.equal(ctx.cronJobs.length, 1, "cron from crons.json must appear in cronJobs");
   assert.equal(ctx.cronJobs[0].id, "nightly");
+});
+
+test("captureHarnessContext: object target with invalid channel value is dropped", () => {
+  const homeDir = makeTmpHome("sanitize-target-channel");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  const tasks = [
+    { id: "t1", name: "Task", schedule: "0 * * * *", target: { channel: "token=abc123", id: "secret123" } },
+    { id: "t2", name: "Task2", schedule: "0 * * * *", target: { channel: "slack", id: "my-channel" } },
+  ];
+  fs.writeFileSync(path.join(openclawDir, "automations.json"), JSON.stringify(tasks), "utf8");
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  const t1 = ctx.asyncTasks.find((t) => t.id === "t1");
+  const t2 = ctx.asyncTasks.find((t) => t.id === "t2");
+  assert.ok(!t1?.target?.channel || !t1.target.channel.includes("token"), "invalid channel value must not appear");
+  assert.ok(t2?.target?.channel === "slack", "valid channel must be preserved");
+});
+
+test("captureHarnessContext: string target with URL-like token is dropped", () => {
+  const homeDir = makeTmpHome("sanitize-target-url");
+  const openclawDir = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openclawDir, { recursive: true });
+  const tasks = [
+    { id: "t1", name: "Task", schedule: "0 * * * *", target: "https://example.com/?token=abc123" },
+    { id: "t2", name: "Task2", schedule: "0 * * * *", target: "slack" },
+  ];
+  fs.writeFileSync(path.join(openclawDir, "automations.json"), JSON.stringify(tasks), "utf8");
+  const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
+  const t1 = ctx.asyncTasks.find((t) => t.id === "t1");
+  const t2 = ctx.asyncTasks.find((t) => t.id === "t2");
+  assert.ok(!t1?.target, "URL target with token must be dropped");
+  assert.equal(t2?.target, "slack", "valid channel target must be preserved");
 });
 
 test("sanitizeTask: rejects credential-like schedule strings", () => {

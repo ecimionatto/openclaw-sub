@@ -10,7 +10,7 @@ import {
   saveBatonStore,
 } from "../src/baton.mjs";
 import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
-import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard } from "../src/onboarding.mjs";
+import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard, TIERED_PROVIDER_MODELS } from "../src/onboarding.mjs";
 import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation } from "../src/providers.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
@@ -153,6 +153,15 @@ function discoverModel(id, homeDir) {
   return null;
 }
 
+function verifyModelCandidates(id, { homeDir, timeoutMs }) {
+  const tiered = TIERED_PROVIDER_MODELS[id];
+  if (!tiered) return null;
+  const strongOk = probeProvider(id, { homeDir, timeoutMs, model: tiered.strong }).status === "success";
+  const fastOk = probeProvider(id, { homeDir, timeoutMs, model: tiered.fast }).status === "success";
+  if (!strongOk && !fastOk) return null;
+  return { strong: strongOk ? tiered.strong : null, fast: fastOk ? tiered.fast : null };
+}
+
 function readStdinIfPiped() {
   if (process.stdin.isTTY) return "";
   try {
@@ -209,7 +218,12 @@ function cmdInitWizard(flags) {
       const timeoutMs = dryRun ? 5000 : 15000;
       const lp = probeProvider(id, { homeDir, timeoutMs });
       const ok = lp.status === "success";
-      const model = ok ? (discoverModel(id, homeDir) ?? DEFAULT_MODELS[id] ?? null) : null;
+      let model = null;
+      let verifiedModels = null;
+      if (ok) {
+        verifiedModels = verifyModelCandidates(id, { homeDir, timeoutMs });
+        model = verifiedModels?.strong ?? discoverModel(id, homeDir) ?? DEFAULT_MODELS[id] ?? null;
+      }
       const prov = PROVIDERS[id];
       let error = null;
       if (!ok) {
@@ -217,7 +231,7 @@ function cmdInitWizard(flags) {
         else if (lp.status === "timeout") error = `probe timed out`;
         else error = `not installed — ${prov?.installHint ?? "see docs"}`;
       }
-      return { id, ok, error, model, _status: lp.status };
+      return { id, ok, error, model, verifiedModels, _status: lp.status };
     } catch {
       return { id, ok: false, error: `probe failed for ${id}`, model: null, _status: "unavailable" };
     }
@@ -242,6 +256,8 @@ function cmdInitWizard(flags) {
                 r.ok = true;
                 r.error = null;
                 r.model = discoverModel(r.id, homeDir) ?? DEFAULT_MODELS[r.id] ?? null;
+                r.verifiedModels = verifyModelCandidates(r.id, { homeDir, timeoutMs: 15000 });
+                if (r.verifiedModels?.strong) r.model = r.verifiedModels.strong;
                 r._status = "success";
                 console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after token entry${r.model ? ` (${r.model})` : ""}`);
               }
@@ -257,6 +273,8 @@ function cmdInitWizard(flags) {
                 r.ok = true;
                 r.error = null;
                 r.model = discoverModel(r.id, homeDir) ?? DEFAULT_MODELS[r.id] ?? null;
+                r.verifiedModels = verifyModelCandidates(r.id, { homeDir, timeoutMs: 15000 });
+                if (r.verifiedModels?.strong) r.model = r.verifiedModels.strong;
                 r._status = "success";
                 console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after login${r.model ? ` (${r.model})` : ""}`);
               }
@@ -271,6 +289,8 @@ function cmdInitWizard(flags) {
                 r.ok = true;
                 r.error = null;
                 r.model = discoverModel(r.id, homeDir) ?? DEFAULT_MODELS[r.id] ?? null;
+                r.verifiedModels = verifyModelCandidates(r.id, { homeDir, timeoutMs: 15000 });
+                if (r.verifiedModels?.strong) r.model = r.verifiedModels.strong;
                 r._status = "success";
                 console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after retry${r.model ? ` (${r.model})` : ""}`);
               }

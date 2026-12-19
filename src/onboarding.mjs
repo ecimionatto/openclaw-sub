@@ -83,9 +83,14 @@ function sanitizeTask(task) {
         for (const [tk, tv] of Object.entries(v)) {
           if (!SAFE_TARGET_KEYS.has(tk)) continue;
           if (typeof tv === "string") {
-            const s = tv.slice(0, 100);
-            if (/[:/\?@]/.test(s) || CREDENTIAL_RE.test(s)) continue;
-            obj[tk] = s;
+            if (tk === "channel") {
+              const ch = tv.toLowerCase().trim();
+              if (SAFE_TARGET_CHANNELS.has(ch)) obj[tk] = ch;
+            } else {
+              const s = tv.slice(0, 100);
+              if (/[:/\?@=]/.test(s) || CREDENTIAL_RE.test(s)) continue;
+              obj[tk] = s;
+            }
           } else if (typeof tv === "number") {
             obj[tk] = tv;
           }
@@ -268,7 +273,7 @@ export function captureHarnessContext({ homeDir, workspaceDir }) {
 }
 
 // Per-provider tiered model names: strong (high-capability) and fast (low-latency/cheap)
-const TIERED_PROVIDER_MODELS = {
+export const TIERED_PROVIDER_MODELS = {
   claude:  { strong: "claude-sonnet-4-5", fast: "claude-haiku-4-5" },
   codex:   { strong: "gpt-4o",            fast: "gpt-4o-mini" },
   agy:     { strong: "gemini-2.0-pro",    fast: "gemini-2.0-flash" },
@@ -321,10 +326,9 @@ export function buildRoleMatrix(validProviders) {
     warning = `Only 1 provider configured (${validProviders[0].id}). Add a second provider for cross-provider failover redundancy.`;
     const p = validProviders[0];
     const tiered = TIERED_PROVIDER_MODELS[p.id];
-    // If discovered model equals the fast/cheap tier, upgrade worker to the strong tier
-    // so single-provider setups get distinct models for worker vs heartbeat.
-    const strongModel = (tiered && p.model === tiered.fast) ? tiered.strong : (p.model ?? tiered?.strong ?? null);
-    const fastModel = tiered?.fast ?? p.model ?? null;
+    // Use verified tiers when available; only select a model tier if it was confirmed by a live probe.
+    const strongModel = p.verifiedModels?.strong ?? (tiered && p.model === tiered.fast ? tiered.strong : null) ?? p.model ?? tiered?.strong ?? null;
+    const fastModel = p.verifiedModels?.fast ?? tiered?.fast ?? p.model ?? null;
     for (const role of ROLES) {
       roles[role] = {
         provider: p.id,
