@@ -126,6 +126,16 @@ test("buildRoleMatrix: fast-only Claude + strong-verified Codex — Codex leads 
   assert.equal(result.roles.heartbeat.model, "claude-haiku-3-5", "heartbeat must use Claude fast model");
 });
 
+test("buildRoleMatrix: 1 provider — both model probes failed — no unverified model selected", () => {
+  // verifyModelCandidates returns { strong: null, fast: null } when both probes fail.
+  // buildRoleMatrix must NOT fall back to tiered defaults; roles should have model: null.
+  const result = buildRoleMatrix([{ id: "agy", model: null, verifiedModels: { strong: null, fast: null } }]);
+  assert.equal(result.roles.worker.model, null, "worker must not select an unverified model");
+  assert.equal(result.roles.heartbeat.model, null, "heartbeat must not select an unverified model");
+  assert.equal(result.roles.reviewer.model, null, "reviewer must not select an unverified model");
+  assert.ok(!result.chain[0].model, "chain entry must not select an unverified model");
+});
+
 test("buildRoleMatrix: 2 providers — heartbeat picks verified fast model, not strong", () => {
   // agy has both models verified; claude has only fast verified.
   // heartbeat should use agy's fast model (not its strong model).

@@ -160,7 +160,9 @@ function verifyModelCandidates(id, { homeDir, timeoutMs }) {
   if (!tiered) return null;
   const strongOk = probeProvider(id, { homeDir, timeoutMs, model: tiered.strong }).status === "success";
   const fastOk = probeProvider(id, { homeDir, timeoutMs, model: tiered.fast }).status === "success";
-  if (!strongOk && !fastOk) return null;
+  // Return empty verification object (not null) so buildRoleMatrix knows probes ran and failed,
+  // rather than treating it as "verification never attempted" and falling back to tiered defaults.
+  if (!strongOk && !fastOk) return { strong: null, fast: null };
   return { strong: strongOk ? tiered.strong : null, fast: fastOk ? tiered.fast : null };
 }
 
