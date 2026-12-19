@@ -33,6 +33,7 @@ import { installSystemdService } from "../src/ubuntu-systemd.mjs";
 import { evalMetrics } from "../src/eval/metrics.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
 import { runEval, normalizeProvider } from "../src/eval.mjs";
+import { runMandatoryChecks } from "../src/loop-pack.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
 import { fileURLToPath } from "node:url";
@@ -57,6 +58,7 @@ Usage:
   clawsub eval [--cases <file>] [--models <list>] [--apply] [--dry-run] [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
   clawsub eval replay --task <id> [--tasks-dir <dir>] [--json] --dry-run
+  clawsub eval gate --findings <json> [--behind-main] [--json]
   clawsub run [--session <key>] <prompt>
   clawsub exec <provider> [--session <key>] [--] <prompt>
   clawsub test [--chain claude,codex,agy]
@@ -1077,6 +1079,32 @@ function main() {
       evalReplay({ taskId: flags.task, tasksDir: flags["tasks-dir"], json: flags.json });
       return;
     }
+    if (evalSubcmd === "gate") {
+      if (!flags.findings) {
+        console.error("Usage: clawsub eval gate --findings <json> [--behind-main] [--json]");
+        process.exit(1);
+      }
+      let findings;
+      try {
+        findings = JSON.parse(flags.findings);
+        if (!Array.isArray(findings)) throw new Error("findings must be a JSON array");
+      } catch (e) {
+        console.error(`error: --findings must be a valid JSON array: ${e.message}`);
+        process.exit(1);
+      }
+      const behindMain = Boolean(flags["behind-main"]);
+      const verdict = runMandatoryChecks({ findings, behindMain });
+      if (flags.json) {
+        console.log(JSON.stringify(verdict ?? { verdict: null, reason: null }, null, 2));
+      } else {
+        if (verdict) {
+          console.log(`verdict: ${verdict.verdict}  reason: ${verdict.reason}`);
+        } else {
+          console.log("verdict: null (no mandatory check triggered)");
+        }
+      }
+      return;
+    }
     if (!evalSubcmd) {
       const forceDryRun = !!flags["dry-run"];
       const doApply = Boolean(flags.apply) && !forceDryRun;
@@ -1182,7 +1210,7 @@ function main() {
       return;
     }
     console.error(`Unknown eval subcommand: ${evalSubcmd}`);
-    console.error("Available: (no subcommand), metrics, replay");
+    console.error("Available: (no subcommand), gate, metrics, replay");
     process.exit(1);
   }
 

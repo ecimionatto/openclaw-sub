@@ -136,12 +136,3 @@ export function runMandatoryChecks({ findings = [], behindMain = false } = {}) {
   return applyFindingsVerdict(findings);
 }
 
-/**
- * Production gate entry point: applies mandatory checks (stale-base and BLOCKER findings).
- * Returns { verdict, reason } when blocked; null to continue.
- * Both the production CLI path and the adversarial eval suite call this so any regression
- * in the gate decision propagates to both callers.
- */
-export function applyProductionGate({ findings = [], behindMain = false } = {}) {
-  return runMandatoryChecks({ findings, behindMain });
-}

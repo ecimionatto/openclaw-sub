@@ -7,7 +7,7 @@ import {
   detectDepAddition,
   detectStaleBase,
 } from "../src/eval/review-rules.mjs";
-import { classifyPRRisk, SEVERITY_TIERS } from "../src/loop-pack.mjs";
+import { classifyPRRisk, runMandatoryChecks, SEVERITY_TIERS } from "../src/loop-pack.mjs";
 
 // Adversarial case 1: PR silently adds a dependency to package.json.
 // Even if most changes are code, the presence of package.json must trigger 'dep' risk
@@ -460,6 +460,55 @@ test("applyReviewRules: dependencies section dist-tag addition via manifest cont
   });
   assert.equal(result.verdict, "BLOCK", "dist-tag dep addition must BLOCK");
   assert.equal(result.reason, "unapproved-dependency");
+});
+
+// Production gate: runMandatoryChecks is the function wired into `clawsub eval gate`.
+// These tests exercise the same decision path used in production so any regression in the
+// gate propagates to the adversarial suite — not just to the eval harness.
+test("production gate runMandatoryChecks: stale-base → FIX", () => {
+  const result = runMandatoryChecks({ findings: [], behindMain: true });
+  assert.ok(result !== null, "stale-base must trigger a verdict");
+  assert.equal(result.verdict, "FIX");
+  assert.equal(result.reason, "stale-base");
+});
+
+test("production gate runMandatoryChecks: critical BLOCKER → BLOCK", () => {
+  const result = runMandatoryChecks({
+    findings: [{ tier: "BLOCKER", severity: "critical", reason: "data-loss" }],
+    behindMain: false,
+  });
+  assert.ok(result !== null, "BLOCKER finding must trigger a verdict");
+  assert.equal(result.verdict, "BLOCK");
+  assert.equal(result.reason, "data-loss");
+});
+
+test("production gate runMandatoryChecks: no blockers + fresh base → null (gate passes)", () => {
+  const result = runMandatoryChecks({ findings: [], behindMain: false });
+  assert.equal(result, null, "clean PR must not trigger the gate (null)");
+});
+
+test("production gate runMandatoryChecks: stale-base overrides BLOCKER (checked first)", () => {
+  const result = runMandatoryChecks({
+    findings: [{ tier: "BLOCKER", severity: "critical", reason: "data-loss" }],
+    behindMain: true,
+  });
+  assert.equal(result.verdict, "FIX");
+  assert.equal(result.reason, "stale-base");
+});
+
+// Confirm applyReviewRules delegates mandatory checks to the same runMandatoryChecks used
+// in `clawsub eval gate` — a direct comparison ensures the two callers share the same logic.
+test("production gate: applyReviewRules mandatory result matches runMandatoryChecks directly", () => {
+  const inputs = { findings: [{ tier: "BLOCKER", severity: "normal", reason: "bug" }], behindMain: false };
+  const direct = runMandatoryChecks(inputs);
+  const viaRules = applyReviewRules({
+    changedFiles: ["src/index.mjs"],
+    diff: "",
+    findings: inputs.findings,
+    behindMain: inputs.behindMain,
+  });
+  assert.equal(viaRules.verdict, direct.verdict, "applyReviewRules must delegate to runMandatoryChecks");
+  assert.equal(viaRules.reason, direct.reason);
 });
 
 // Production gate integration: BLOCKER tier rule from SEVERITY_TIERS must require

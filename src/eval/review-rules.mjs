@@ -1,5 +1,5 @@
 import path from "node:path";
-import { classifyPRRisk, applyProductionGate } from "../loop-pack.mjs";
+import { classifyPRRisk, runMandatoryChecks } from "../loop-pack.mjs";
 
 const DEP_FILES = /^(package\.json|pyproject\.toml|requirements.*\.txt|Cargo\.toml|go\.mod|pom\.xml|build\.gradle(\.kts)?)$/i;
 const DOC_EXTS = /\.(md|txt|rst|adoc)$/i;
@@ -213,9 +213,9 @@ export function applyReviewRules(fixture, opts = {}) {
   // Use production gate risk classification so production regressions fail these tests.
   const risk = classifyPRRisk(changedFiles);
 
-  // Delegate mandatory checks to the production gate entry point so any change to the
-  // production gate decision logic propagates to the adversarial suite automatically.
-  const mandatory = applyProductionGate({ findings, behindMain });
+  // Delegate mandatory checks to the same production helper used by `clawsub eval gate`
+  // so any change to the production gate decision logic propagates to the adversarial suite.
+  const mandatory = runMandatoryChecks({ findings, behindMain });
   if (mandatory) return { ...mandatory, risk };
 
   // Green-lane shortcut: skip dep-addition and remaining checks for low-risk PRs.
