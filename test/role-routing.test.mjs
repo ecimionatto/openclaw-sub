@@ -296,6 +296,10 @@ describe("round-trip coverage", () => {
 
   it("savings byRole stores __proto__ as own property, persists to disk, and reloads correctly", () => {
     const dir = makeTmpDir();
+    // Seed with a different role first, save and reload so byRole is deserialized from JSON (no __proto__ key yet)
+    const state0 = loadState(dir);
+    recordTurnSavings(state0, "claude", { promptChars: 100, responseChars: 200, role: "worker" });
+    saveState(state0, dir);
     const state = loadState(dir);
     recordTurnSavings(state, "claude", { promptChars: 100, responseChars: 200, role: "__proto__" });
     assert.ok(Object.prototype.hasOwnProperty.call(state.savings.byRole, "__proto__"), "__proto__ stored as own property before save");
@@ -326,6 +330,22 @@ describe("round-trip coverage", () => {
     assert.ok(!output.includes("[1/5]"), "validation must fail before setup begins");
   });
 
+  it("init --role validation: repeated --role array including bare flag fails before setup", () => {
+    const tmpHome = makeTmpDir();
+    const result = spawnSync(
+      process.execPath,
+      [path.resolve("./bin/clawsub.mjs"), "init", "--chain", "claude", "--role", "worker=claude", "--role"],
+      {
+        encoding: "utf8",
+        timeout: 5000,
+        env: { PATH: process.env.PATH, HOME: tmpHome, CLAWSUB_HOME: tmpHome, NO_COLOR: "1" },
+      }
+    );
+    assert.notEqual(result.status, 0, "bare --role in repeated array must exit non-zero");
+    const output = (result.stdout || "") + (result.stderr || "");
+    assert.ok(!output.includes("[1/5]"), "validation must fail before setup begins");
+  });
+
   it("init --role validation: malformed flag (no =) fails before setup", () => {
     const tmpHome = makeTmpDir();
     const result = spawnSync(
@@ -342,18 +362,12 @@ describe("round-trip coverage", () => {
     assert.ok(!output.includes("[1/5]"), "validation must fail before setup begins");
   });
 
-  it("init preserves untouched roles including entry-level failover when no --role flags given", () => {
+  it("init preserves untouched roles including own __proto__, model qualifiers, and entry-level failover when no --role flags given", () => {
     const tmpHome = makeTmpDir();
-    const rawJson = JSON.stringify({
-      chain: ["claude"],
-      workspace: tmpHome,
-      roles: {
-        worker: { chain: [{ provider: "codex", failover: false }] },
-        reviewer: { chain: ["agy"] },
-      },
-    });
+    // Write JSON directly as a string so __proto__ is a literal key (not a prototype setter)
+    const rawJson = `{"chain":["claude"],"workspace":${JSON.stringify(tmpHome)},"roles":{"__proto__":{"chain":["codex"]},"worker":{"chain":[{"provider":"codex","model":"o3","failover":false}]},"reviewer":{"chain":["agy"]}}}`;
     fs.writeFileSync(path.join(tmpHome, "clawsub.json"), rawJson);
-    spawnSync(
+    const result = spawnSync(
       process.execPath,
       [path.resolve("./bin/clawsub.mjs"), "init", "--chain", "claude", "--workspace", tmpHome],
       {
@@ -362,13 +376,18 @@ describe("round-trip coverage", () => {
         env: { PATH: process.env.PATH, HOME: tmpHome, CLAWSUB_HOME: tmpHome, NO_COLOR: "1" },
       }
     );
+    assert.equal(result.status, 0, "init must exit 0 on success");
     const savedRaw = fs.readFileSync(path.join(tmpHome, "clawsub.json"), "utf8");
     const saved = JSON.parse(savedRaw);
     assert.ok(saved.roles, "roles preserved after init");
+    // __proto__ must be preserved as a literal key in the saved JSON
+    assert.ok(savedRaw.includes('"__proto__"'), "__proto__ key preserved in saved JSON");
     const workerChain = saved.roles?.worker?.chain;
     assert.ok(Array.isArray(workerChain) && workerChain.length > 0, "worker chain preserved");
     const hasEntryFailover = workerChain.some(e => typeof e === "object" && e.failover === false);
     assert.ok(hasEntryFailover, "entry-level failover:false preserved in worker chain");
+    const hasModelQualifier = workerChain.some(e => typeof e === "object" && e.model === "o3");
+    assert.ok(hasModelQualifier, "model qualifier preserved in worker chain");
     assert.ok(saved.roles?.reviewer, "reviewer role preserved");
   });
 });
