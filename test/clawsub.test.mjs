@@ -6726,3 +6726,122 @@ test("CS-73: pre-push-check rejects tab-only entry in --allowed patterns", () =>
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
+
+// ── CS-77: bare `npx openclaw-sub` smart dispatch ────────────────────────────
+
+test("bare clawsub (no args) with unconfigured CLAWSUB_HOME routes to init and exits 0", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs77-nocfg-"));
+  try {
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, `exit code must be 0; stderr: ${result.stderr}`);
+    assert.ok(
+      result.stdout.includes("clawsub") && result.stdout.includes("Subscription"),
+      `stdout should contain init output; got: ${result.stdout.slice(0, 300)}`
+    );
+    assert.ok(
+      fs.existsSync(path.join(tmpDir, "clawsub.json")),
+      "init must write clawsub.json to CLAWSUB_HOME"
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("bare clawsub (no args) with existing config routes to status and exits 0", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs77-cfg-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "clawsub.json"),
+      JSON.stringify({ chain: ["claude", "codex"], workspace: tmpDir })
+    );
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, `exit code must be 0; stderr: ${result.stderr}`);
+    assert.ok(
+      result.stdout.includes("clawsub status"),
+      `stdout should contain status header; got: ${result.stdout.slice(0, 300)}`
+    );
+    assert.ok(
+      result.stdout.includes("clawsub init") || result.stdout.includes("clawsub doctor"),
+      `stdout should include next-action hint; got: ${result.stdout.slice(0, 300)}`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("bare clawsub (no args) is non-TTY safe — works with stdin redirected from /dev/null", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs77-notty-"));
+  try {
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const nullFd = fs.openSync("/dev/null", "r");
+    const result = spawnSync(process.execPath, [binPath], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+      timeout: 10_000,
+      stdio: [nullFd, "pipe", "pipe"],
+    });
+    fs.closeSync(nullFd);
+    assert.equal(result.status, 0, `exit code must be 0 with /dev/null stdin; stderr: ${result.stderr}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("flags-only invocations (e.g. --help) do not trigger smart dispatch or write config", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs77-flags-"));
+  try {
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "--help"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, `--help must exit 0; stderr: ${result.stderr}`);
+    assert.ok(
+      result.stdout.includes("Usage") || result.stdout.includes("Commands") || result.stdout.includes("clawsub"),
+      `--help must print help text; got: ${result.stdout.slice(0, 300)}`
+    );
+    assert.ok(
+      !fs.existsSync(path.join(tmpDir, "clawsub.json")),
+      "--help must not create clawsub.json (must not trigger init)"
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CS-77 regression: --probe alone (flags-only, no subcommand) does not trigger smart dispatch or write config", () => {
+  // --probe has an empty positional array but argv.slice(2) is non-empty; before the fix
+  // the smart dispatch checked positional.length === 0, which would have incorrectly
+  // treated --probe as a bare invocation and created clawsub.json.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs77-probe-"));
+  try {
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "--probe"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, `--probe alone must exit 0; stderr: ${result.stderr}`);
+    assert.ok(
+      result.stdout.includes("Usage") || result.stdout.includes("Commands") || result.stdout.includes("clawsub"),
+      `--probe alone must print help text (no subcommand given); got: ${result.stdout.slice(0, 300)}`
+    );
+    assert.ok(
+      !fs.existsSync(path.join(tmpDir, "clawsub.json")),
+      "--probe alone must not create clawsub.json (must not trigger smart dispatch)"
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
