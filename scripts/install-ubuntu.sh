@@ -17,6 +17,7 @@ CLAWSUB_VERSION="${CLAWSUB_VERSION:-latest}"
 CLAWSUB_CHAIN="${CLAWSUB_CHAIN:-claude,codex,agy}"
 CLAWSUB_WORKSPACE="${CLAWSUB_WORKSPACE:-$HOME/clawbot/workspace}"
 INSTALL_PROVIDER_CLIS="${INSTALL_PROVIDER_CLIS:-1}"
+ENABLE_SYSTEMD="${ENABLE_SYSTEMD:-1}"
 DRY_RUN="${DRY_RUN:-0}"
 
 log()  { printf "\033[1;34m[clawsub-ubuntu]\033[0m %s\n" "$*"; }
@@ -134,14 +135,30 @@ log "[5/5] Initializing clawsub router, version snapshot, and agent SKILL.md..."
 run_cmd mkdir -p "$CLAWSUB_WORKSPACE"
 run_cmd clawsub init --chain "$CLAWSUB_CHAIN" --workspace "$CLAWSUB_WORKSPACE" --install-skill
 
+# 6. Chain gateway install + systemd unit + linger (non-fatal in containers)
+if [[ "$ENABLE_SYSTEMD" == "1" ]]; then
+  log "[6/6] Setting up gateway service, systemd auto-start, and linger..."
+  if [[ "$DRY_RUN" == "1" ]]; then
+    printf "  [dry-run] openclaw gateway install\n"
+    printf "  [dry-run] clawsub install-systemd --enable\n"
+    printf "  [dry-run] loginctl enable-linger %s\n" "$USER"
+  else
+    if command -v openclaw >/dev/null 2>&1; then
+      openclaw gateway install || warn "openclaw gateway install failed (non-fatal — container or no openclaw?)"
+    fi
+    clawsub install-systemd --enable || warn "clawsub install-systemd --enable failed (non-fatal — no systemd user bus?)"
+    loginctl enable-linger "$USER" || warn "loginctl enable-linger failed (non-fatal — container or no systemd?); retry with: loginctl enable-linger $USER"
+  fi
+  ok "Service setup complete (or skipped where unsupported)"
+fi
+
 log "🎉 Ubuntu setup complete!"
 log "Next steps:"
-log "  Headless/SSH login hints (if no browser available):"
-log "    Claude:  CLAUDE_CODE_OAUTH_TOKEN=<token>  or: claude setup-token"
-log "    Codex:   codex login --device-auth  or: ssh -L 1455:localhost:1455 <host>"
-log "    Gemini:  NO_BROWSER=true gemini"
-log "  1. Install gateway service:  openclaw gateway install"
-log "  2. Enable auto-start:        clawsub install-systemd --enable && loginctl enable-linger \$USER"
-log "  3. Authenticate your CLIs (no API keys needed): claude login  |  codex login  |  agy"
-log "  4. Verify failover probes:   clawsub test"
-log "  5. Connect Telegram/Discord: openclaw onboard"
+if [[ -n "${SSH_CONNECTION:-}" || -n "${SSH_TTY:-}" ]]; then
+  log "  Headless/SSH login hints (SSH session detected — no browser available):"
+  log "    Claude:  CLAUDE_CODE_OAUTH_TOKEN=<token>  or: claude setup-token"
+  log "    Codex:   codex login --device-auth  or: ssh -L 1455:localhost:1455 <host>"
+  log "    Gemini:  NO_BROWSER=true gemini"
+fi
+log "  1. Authenticate your CLIs (no API keys needed): claude login  |  codex login  |  agy"
+log "  2. Connect Telegram/Discord: openclaw onboard"
