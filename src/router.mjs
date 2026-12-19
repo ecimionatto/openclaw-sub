@@ -64,6 +64,7 @@ export function routePrompt(prompt, opts = {}) {
   const sessionKey = opts.sessionKey || "main";
   const runner = opts.runner || defaultCommandRunner;
   const checkBinary = opts.detectBinary || detectBinary;
+  const role = opts.role || null;
   const heartbeat = isHeartbeatPrompt(prompt);
   const rawPerAttempt = opts.perAttemptTimeoutMs ?? config.perAttemptTimeoutMs;
   if (rawPerAttempt != null && !(Number.isInteger(rawPerAttempt) && rawPerAttempt > 0)) {
@@ -100,7 +101,11 @@ export function routePrompt(prompt, opts = {}) {
     }
   }
 
-  const allEntries = resolveChainEntries(config);
+  const roleConfig = role && config.roles && Object.hasOwn(config.roles, role) ? config.roles[role] : null;
+  const roleLevelFailover = roleConfig?.failover !== undefined ? roleConfig.failover : topLevelFailover;
+  const allEntries = roleConfig
+    ? (roleConfig.chainEntries || resolveChainEntries(roleConfig))
+    : resolveChainEntries(config);
   const chain = opts.onlyProvider
     ? (() => {
         const match = allEntries.find(e => e.provider === opts.onlyProvider || e.key === opts.onlyProvider);
@@ -173,14 +178,17 @@ export function routePrompt(prompt, opts = {}) {
 
     const provOpts = config.providerOptions?.[providerId] || {};
     const effectiveWorkspace = opts.workspace ?? config.workspace ?? harnessContext?.workspaceDir ?? undefined;
+    const basePrompt = roleConfig?.systemPrompt
+      ? `${roleConfig.systemPrompt}\n\n${baton.prompt}`
+      : baton.prompt;
     const promptWithCtx = (() => {
-      if (!harnessContext) return baton.prompt;
+      if (!harnessContext) return basePrompt;
       const parts = [];
       if (harnessContext.skills?.length) parts.push('Available skills: ' + harnessContext.skills.map(s => s.name).join(', '));
       if (harnessContext.asyncTasks?.length) parts.push('Scheduled tasks: ' + harnessContext.asyncTasks.map(t => t.name ?? t.id).filter(Boolean).join(', '));
       if (harnessContext.cronJobs?.length) parts.push('Cron jobs: ' + harnessContext.cronJobs.map(j => (j.name ?? j.id) + ' (' + j.schedule + ')').join(', '));
-      if (!parts.length) return baton.prompt;
-      return '[Context]\n' + parts.join('\n') + '\n[/Context]\n\n' + baton.prompt;
+      if (!parts.length) return basePrompt;
+      return '[Context]\n' + parts.join('\n') + '\n[/Context]\n\n' + basePrompt;
     })();
     const cmdSpec = provider.buildCommand(promptWithCtx, {
       workspace: effectiveWorkspace,
@@ -197,8 +205,8 @@ export function routePrompt(prompt, opts = {}) {
 
     const combinedOutput = [result.stdout, result.stderr, result.error].filter(Boolean).join("\n");
 
-    // Effective failover: entry-level overrides top-level config.failover
-    const effectiveFailover = entry.failover !== undefined ? entry.failover : topLevelFailover;
+    // Effective failover: entry-level overrides role-level, role-level overrides top-level config.failover
+    const effectiveFailover = entry.failover !== undefined ? entry.failover : roleLevelFailover;
 
     // 6a-pre. Timed-out attempt — classify distinctly, no cooldown recorded
     if (result.timedOut) {
@@ -342,14 +350,16 @@ export function routePrompt(prompt, opts = {}) {
         prompt,
         response: result.stdout,
         now,
+        role,
       });
       batonDirty = true;
     }
 
     recordTurnSavings(state, providerId, {
-      promptChars: baton.prompt.length,
+      promptChars: promptWithCtx.length,
       responseChars: (result.stdout || "").length,
       now,
+      role,
     });
 
     attempts.push({
