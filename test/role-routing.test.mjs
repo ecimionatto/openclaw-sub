@@ -378,10 +378,10 @@ describe("round-trip coverage", () => {
     );
     assert.equal(result.status, 0, "init must exit 0 on success");
     const savedRaw = fs.readFileSync(path.join(tmpHome, "clawsub.json"), "utf8");
+    assert.notEqual(savedRaw, rawJson, "init must rewrite the config file");
     const saved = JSON.parse(savedRaw);
     assert.ok(saved.roles, "roles preserved after init");
-    // __proto__ must be preserved as a literal key in the saved JSON
-    assert.ok(savedRaw.includes('"__proto__"'), "__proto__ key preserved in saved JSON");
+    assert.ok(Object.hasOwn(saved.roles, "__proto__"), "__proto__ is own property of saved.roles");
     const workerChain = saved.roles?.worker?.chain;
     assert.ok(Array.isArray(workerChain) && workerChain.length > 0, "worker chain preserved");
     const hasEntryFailover = workerChain.some(e => typeof e === "object" && e.failover === false);
