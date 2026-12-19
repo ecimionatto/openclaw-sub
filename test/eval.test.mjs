@@ -931,6 +931,12 @@ test("clawsub run --role reviewer: dispatch→log→eval attribution end-to-end"
 if [ "$1" = "--version" ]; then echo "stub-${name} 0.0.1"; exit 0; fi
 echo "${name}" > "${captureBase}-provider-\${CLAWSUB_ROLE}"
 echo "\${CLAWSUB_ROLE}" > "${captureBase}-role-\${CLAWSUB_ROLE}"
+_model=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--model" ] && [ -n "$2" ]; then _model="$2"; fi
+  shift
+done
+echo "\${_model}" > "${captureBase}-model-\${CLAWSUB_ROLE}"
 /bin/cat > "${captureBase}-prompt-\${CLAWSUB_ROLE}" 2>/dev/null || true
 echo "APPROVE sha=stubsha"
 exit 0`;
@@ -973,21 +979,23 @@ exit 0`;
     assert.ok(logContent.includes("reviewed ->"), `log should contain 'reviewed ->' event; got: ${logContent}`);
     assert.ok(logContent.includes("reviewer="), `log should carry reviewer= identity; got: ${logContent}`);
 
-    // Independently capture which stub provider was selected (not derived from the log)
+    // Independently capture which stub provider and model were selected (not derived from the log)
     const capturedProviderFile = `${captureBase}-provider-reviewer`;
     assert.ok(fs.existsSync(capturedProviderFile), "stub must write its provider name to capture file on reviewer dispatch");
     const selectedProvider = fs.readFileSync(capturedProviderFile, "utf8").trim();
+    const capturedModelFile = `${captureBase}-model-reviewer`;
+    const selectedModel = fs.existsSync(capturedModelFile) ? fs.readFileSync(capturedModelFile, "utf8").trim() : "";
+    const expectedIdentity = selectedModel ? `${selectedProvider}:${selectedModel}` : selectedProvider;
 
-    // Verify the log's reviewer= identity exactly matches the independently-captured provider
+    // Verify the log's reviewer= identity exactly matches the independently-captured provider+model
     const reviewedLine = logContent.split("\n").find((l) => l.includes("reviewed ->"));
     assert.ok(reviewedLine, `log must have a reviewed -> line`);
     assert.ok(/;;/.test(reviewedLine), `reviewed line must contain ;; terminal marker; got: ${reviewedLine}`);
     const tagMatch = reviewedLine.match(/reviewer=([^\s;]+)/);
     assert.ok(tagMatch, `reviewed line must contain reviewer=<identity> terminal tag; got: ${reviewedLine}`);
     const reviewerIdInLog = tagMatch[1];
-    assert.ok(
-      reviewerIdInLog === selectedProvider || reviewerIdInLog.startsWith(`${selectedProvider}:`),
-      `logged reviewer= identity "${reviewerIdInLog}" must match independently-captured provider "${selectedProvider}"`
+    assert.strictEqual(reviewerIdInLog, expectedIdentity,
+      `logged reviewer= identity "${reviewerIdInLog}" must exactly match independently-captured identity "${expectedIdentity}"`
     );
     const selectedFamily = extractReviewerFamily(selectedProvider);
     assert.ok(selectedFamily !== "unknown", `reviewer family must be identified from captured provider "${selectedProvider}"`);
