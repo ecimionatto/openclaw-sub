@@ -56,6 +56,8 @@ curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scrip
 
 `clawsub` routes every OpenClaw turn through your subscription CLIs (e.g. `claude → codex → agy`), hands off context on failover, and pauses heartbeats overnight. Full advanced options below.
 
+> **Going further — Code Factory Mode:** To run a fully autonomous software factory (task queue → PR → blind review → auto-merge → OIDC release) on your existing subscriptions, see [docs/CODE-FACTORY.md](docs/CODE-FACTORY.md).
+
 ---
 
 ## What `clawsub` Is Not

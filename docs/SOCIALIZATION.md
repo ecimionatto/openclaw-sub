@@ -188,3 +188,100 @@ Key facts to surface:
 
 GitHub (MIT, zero npm runtime dependencies): https://github.com/ecimionatto/openclaw-sub
 ````
+
+## 7. Code Factory Mode — Launch Kit
+
+Ready-to-post copy for sharing Code Factory Mode with the OpenClaw, Claude Code, and self-hosted AI communities. These posts are layered on top of the subscription failover story — not replacing it.
+
+---
+
+### X / Twitter Thread — Code Factory Mode
+
+**Tweet 1 (Hook):**
+I've been running a fully autonomous software factory on flat-rate AI subscriptions — zero per-token API bills, no human merging PRs.
+
+Built on `openclaw-sub` (`clawsub`), which already handles multi-subscription failover. Code Factory Mode adds the loop on top.
+
+🧵👇
+https://github.com/ecimionatto/openclaw-sub/blob/main/docs/CODE-FACTORY.md
+
+**Tweet 2 (What it does):**
+The factory loop:
+1. Worker agent pulls a task from BACKLOG.md
+2. Writes code, runs tests, opens a branch + PR
+3. A *blind* reviewer agent reviews the diff (no worker reasoning visible — no rationalization bias)
+4. Severity gate: `GREEN` → auto-merge → OIDC release. `RED` → human queue.
+
+**Tweet 3 (3-command setup):**
+3 commands to launch:
+
+```bash
+npx openclaw-sub         # install / verify runtime
+clawsub loop init        # scaffold the factory loop in your workspace
+clawsub eval metrics --log .clawsub-loop/worker.log  # inspect reviewer quality after first cycle
+```
+
+**Tweet 4 (Real-world receipt):**
+`openclaw-sub` builds itself this way.
+Every `feat/cs-*` branch in the repo was opened by a worker agent, reviewed by a blind reviewer, and merged by the green-lane gate.
+
+OIDC release runs with no human token rotation: https://github.com/ecimionatto/openclaw-sub/releases
+
+**Tweet 5 (Failover wedge):**
+The failover layer underneath is unchanged — each factory turn still routes through your subscription chain (`claude → codex → agy`), with cross-model context batons on failover. $0 extra API bills.
+
+Repo (MIT): https://github.com/ecimionatto/openclaw-sub
+
+---
+
+### Show HN / Reddit Post — Code Factory Mode
+
+**Title:**
+Show HN: openclaw-sub Code Factory Mode — autonomous PR loop on flat-rate AI subscriptions ($0 API bill)
+
+**Body:**
+Hey everyone — I've been running a fully autonomous software factory on my existing Claude/Codex/Gemini subscriptions with no extra per-token costs.
+
+The core layer is `openclaw-sub` (`clawsub`), which already handles multi-subscription failover (`claude → codex → agy`, cross-model context batons, 0ms quota skip). Code Factory Mode is the `loop-pack` layer on top — it adds the task queue, blind reviewer, and severity/green-lane gate:
+
+**3-command setup:**
+```bash
+npx openclaw-sub         # install / verify runtime
+clawsub loop init        # scaffold the factory loop in your workspace
+clawsub eval metrics --log .clawsub-loop/worker.log  # inspect reviewer quality after first cycle
+```
+
+**What "blind reviewer" means:** The worker agent and the reviewer agent are separate `clawsub run` invocations. The reviewer only sees the PR diff — not the worker's internal reasoning. This prevents rationalization bias where a reviewer rubber-stamps the work it also wrote.
+
+**Green-lane gate:** The severity classifier in `src/loop-pack.mjs` reads the reviewer's findings, classifies the PR as `GREEN` / `YELLOW` / `RED`, and auto-merges `GREEN` PRs into an OIDC-authenticated `npm publish` via GitHub Actions — no human token rotation.
+
+**Verifiable receipt:** `openclaw-sub` builds itself this way. Every `feat/cs-*` branch in [the repo](https://github.com/ecimionatto/openclaw-sub) was opened by a worker agent and reviewed by a blind reviewer.
+
+GitHub (MIT, zero npm runtime dependencies): https://github.com/ecimionatto/openclaw-sub
+
+---
+
+### Discord / Reddit `#showcase` Post — Code Factory Mode
+
+**Code Factory Mode on flat-rate subscriptions — autonomous PRs + OIDC releases** 🏭
+
+If you're already using `openclaw-sub` for subscription failover and want to level up to a fully autonomous software factory, Code Factory Mode is now documented:
+
+🔗 **Docs:** https://github.com/ecimionatto/openclaw-sub/blob/main/docs/CODE-FACTORY.md
+
+**What it adds on top of failover:**
+- **Task queue:** Worker pulls tasks from `BACKLOG.md`, writes code, runs tests, opens a PR
+- **Blind reviewer:** Separate agent sees only the PR diff — not the worker's reasoning
+- **Green-lane gate:** `GREEN` severity → auto-merge → OIDC `npm publish`. `RED` → human queue.
+- **Self-healing:** Each turn still routes through your subscription chain with cross-model context batons
+
+**3-command setup:**
+```bash
+npx openclaw-sub
+clawsub loop init
+clawsub eval metrics --log .clawsub-loop/worker.log
+```
+
+The failover headline stays the same: $0 extra API bills, 0ms quota failover. Code Factory Mode is the loop on top.
+
+---
