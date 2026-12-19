@@ -6873,6 +6873,7 @@ test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=1 prints gateway/systemd/linger
       },
     }
   );
+  assert.equal(result.status, 0, `installer exited non-zero; output:\n${result.stdout + result.stderr}`);
   const out = result.stdout + result.stderr;
   const initPos = out.indexOf("[dry-run] clawsub init");
   const gatewayPos = out.indexOf("[dry-run] openclaw gateway install");
@@ -6904,7 +6905,9 @@ test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=0 omits gateway/systemd/linger 
       },
     }
   );
+  assert.equal(result.status, 0, `installer exited non-zero; output:\n${result.stdout + result.stderr}`);
   const out = result.stdout + result.stderr;
+  assert.ok(out.includes("[dry-run] clawsub init"), `ENABLE_SYSTEMD=0 run must still reach clawsub init; got:\n${out.slice(0, 500)}`);
   assert.ok(!out.includes("openclaw gateway install"), `ENABLE_SYSTEMD=0 must not run gateway install; got:\n${out.slice(0, 500)}`);
   assert.ok(!out.includes("clawsub install-systemd"), `ENABLE_SYSTEMD=0 must not run install-systemd; got:\n${out.slice(0, 500)}`);
   assert.ok(!out.includes("loginctl enable-linger"), `ENABLE_SYSTEMD=0 must not run loginctl; got:\n${out.slice(0, 500)}`);

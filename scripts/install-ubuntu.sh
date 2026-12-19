@@ -147,16 +147,18 @@ if [[ "$ENABLE_SYSTEMD" == "1" ]]; then
       openclaw gateway install || warn "openclaw gateway install failed (non-fatal — container or no openclaw?)"
     fi
     clawsub install-systemd --enable || warn "clawsub install-systemd --enable failed (non-fatal — no systemd user bus?)"
-    loginctl enable-linger "$USER" || warn "loginctl enable-linger failed (non-fatal — container or no systemd?)"
+    loginctl enable-linger "$USER" || warn "loginctl enable-linger failed (non-fatal — container or no systemd?); retry with: loginctl enable-linger $USER"
   fi
   ok "Service setup complete (or skipped where unsupported)"
 fi
 
 log "🎉 Ubuntu setup complete!"
 log "Next steps:"
-log "  Headless/SSH login hints (if no browser available):"
-log "    Claude:  CLAUDE_CODE_OAUTH_TOKEN=<token>  or: claude setup-token"
-log "    Codex:   codex login --device-auth  or: ssh -L 1455:localhost:1455 <host>"
-log "    Gemini:  NO_BROWSER=true gemini"
+if [[ -n "${SSH_CONNECTION:-}" || -n "${SSH_TTY:-}" ]]; then
+  log "  Headless/SSH login hints (SSH session detected — no browser available):"
+  log "    Claude:  CLAUDE_CODE_OAUTH_TOKEN=<token>  or: claude setup-token"
+  log "    Codex:   codex login --device-auth  or: ssh -L 1455:localhost:1455 <host>"
+  log "    Gemini:  NO_BROWSER=true gemini"
+fi
 log "  1. Authenticate your CLIs (no API keys needed): claude login  |  codex login  |  agy"
 log "  2. Connect Telegram/Discord: openclaw onboard"
