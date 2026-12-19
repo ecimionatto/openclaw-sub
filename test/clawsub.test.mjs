@@ -6845,3 +6845,70 @@ test("CS-77 regression: --probe alone (flags-only, no subcommand) does not trigg
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// install-ubuntu.sh bash dry-run tests (CS-78)
+// ---------------------------------------------------------------------------
+const installScript = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "install-ubuntu.sh");
+
+test("install-ubuntu.sh passes bash -n syntax check", () => {
+  const result = spawnSync("bash", ["-n", installScript], { encoding: "utf8" });
+  assert.equal(result.status, 0, `syntax error: ${result.stderr}`);
+});
+
+test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=1 prints gateway/systemd/linger commands in order", () => {
+  const result = spawnSync(
+    "bash",
+    [installScript],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        DRY_RUN: "1",
+        ENABLE_SYSTEMD: "1",
+        INSTALL_PROVIDER_CLIS: "0",
+        CLAWSUB_WORKSPACE: "/tmp/test-clawsub-dryrun",
+        HOME: process.env.HOME || "/tmp",
+        USER: process.env.USER || "testuser",
+      },
+    }
+  );
+  assert.equal(result.status, 0, `installer exited non-zero; output:\n${result.stdout + result.stderr}`);
+  const out = result.stdout + result.stderr;
+  const initPos = out.indexOf("[dry-run] clawsub init");
+  const gatewayPos = out.indexOf("[dry-run] openclaw gateway install");
+  const systemdPos = out.indexOf("[dry-run] clawsub install-systemd --enable");
+  const lingerPos = out.indexOf("[dry-run] loginctl enable-linger");
+  assert.ok(initPos !== -1, `expected [dry-run] clawsub init in output; got:\n${out.slice(0, 500)}`);
+  assert.ok(gatewayPos !== -1, `expected [dry-run] openclaw gateway install in output; got:\n${out.slice(0, 500)}`);
+  assert.ok(systemdPos !== -1, `expected [dry-run] clawsub install-systemd --enable in output; got:\n${out.slice(0, 500)}`);
+  assert.ok(lingerPos !== -1, `expected [dry-run] loginctl enable-linger in output; got:\n${out.slice(0, 500)}`);
+  assert.ok(initPos < gatewayPos, "clawsub init must appear before openclaw gateway install");
+  assert.ok(gatewayPos < systemdPos, "openclaw gateway install must appear before clawsub install-systemd");
+  assert.ok(systemdPos < lingerPos, "clawsub install-systemd must appear before loginctl enable-linger");
+});
+
+test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=0 omits gateway/systemd/linger commands", () => {
+  const result = spawnSync(
+    "bash",
+    [installScript],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        DRY_RUN: "1",
+        ENABLE_SYSTEMD: "0",
+        INSTALL_PROVIDER_CLIS: "0",
+        CLAWSUB_WORKSPACE: "/tmp/test-clawsub-nosystemd",
+        HOME: process.env.HOME || "/tmp",
+        USER: process.env.USER || "testuser",
+      },
+    }
+  );
+  assert.equal(result.status, 0, `installer exited non-zero; output:\n${result.stdout + result.stderr}`);
+  const out = result.stdout + result.stderr;
+  assert.ok(out.includes("[dry-run] clawsub init"), `ENABLE_SYSTEMD=0 run must still reach clawsub init; got:\n${out.slice(0, 500)}`);
+  assert.ok(!out.includes("openclaw gateway install"), `ENABLE_SYSTEMD=0 must not run gateway install; got:\n${out.slice(0, 500)}`);
+  assert.ok(!out.includes("clawsub install-systemd"), `ENABLE_SYSTEMD=0 must not run install-systemd; got:\n${out.slice(0, 500)}`);
+  assert.ok(!out.includes("loginctl enable-linger"), `ENABLE_SYSTEMD=0 must not run loginctl; got:\n${out.slice(0, 500)}`);
+});
