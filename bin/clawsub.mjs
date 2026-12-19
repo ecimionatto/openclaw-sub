@@ -46,7 +46,7 @@ Run OpenClaw 24/7 on flat-rate AI subscriptions (Claude, Codex, Antigravity/Gemi
 
 Usage:
   clawsub loop init [--workspace <path>] [--dry-run] [--force]
-  clawsub init [--chain claude,codex,agy] [--workspace <path>] [--install-openclaw] [--openclaw-version <ver>] [--install-skill] [--probe]
+  clawsub init [--chain claude,codex,agy] [--role worker=claude,codex] [--workspace <path>] [--install-openclaw] [--openclaw-version <ver>] [--install-skill] [--probe]
   clawsub install-ubuntu [--openclaw-version <ver>] [--chain claude,codex,agy] [--dry-run]
   clawsub install-systemd [--enable] [--migrate] [--dry-run]
   clawsub install-skill [--workspace <path>] [--global]
@@ -59,7 +59,7 @@ Usage:
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
   clawsub eval replay --task <id> [--tasks-dir <dir>] [--json] --dry-run
   clawsub eval gate --findings <json> [--behind-main] [--json]
-  clawsub run [--session <key>] <prompt>
+  clawsub run [--role <name>] [--session <key>] <prompt>
   clawsub exec <provider> [--session <key>] [--] <prompt>
   clawsub test [--chain claude,codex,agy]
   clawsub backup [--output <file.tar.gz>] [--include-secrets] [--keep <N>]
@@ -117,6 +117,18 @@ function readStdinIfPiped() {
 }
 
 function cmdInit(flags) {
+  if (flags.role === true) {
+    console.error("--role must be in format name=chain (e.g. --role worker=claude,codex), got no value");
+    process.exit(1);
+  }
+  if (Array.isArray(flags.role)) {
+    for (const r of flags.role) {
+      if (typeof r !== "string") {
+        console.error("--role must be in format name=chain (e.g. --role worker=claude,codex), got no value");
+        process.exit(1);
+      }
+    }
+  }
   const stateDir = getDefaultStateDir();
   let existing;
   try {
@@ -149,6 +161,41 @@ function cmdInit(flags) {
 
   const workspace = flags.workspace || existing.workspace || process.cwd();
   const openclawVersion = flags["openclaw-version"] || "latest";
+
+  const { chainEntries: _ce, roles: _roles, ...existingClean } = existing;
+  const roleFlags = flags.role
+    ? (Array.isArray(flags.role) ? flags.role : [flags.role])
+    : [];
+  for (const rf of roleFlags) {
+    if (!rf.includes("=")) {
+      console.error(`--role must be in format name=chain (e.g. --role worker=claude,codex), got: ${JSON.stringify(rf)}`);
+      process.exit(1);
+    }
+  }
+  const initRoles = roleFlags.length > 0
+    ? Object.assign(Object.create(null), _roles || {})
+    : (_roles ? Object.assign(Object.create(null), _roles) : null);
+  for (const rf of roleFlags) {
+    const eqIdx = rf.indexOf("=");
+    const roleName = rf.slice(0, eqIdx).trim();
+    const roleChainRaw = rf.slice(eqIdx + 1).trim().split(",").map((s) => s.trim()).filter(Boolean);
+    if (!roleName) {
+      console.error("--role name cannot be empty");
+      process.exit(1);
+    }
+    if (roleChainRaw.length === 0) {
+      console.error(`--role "${roleName}" chain cannot be empty`);
+      process.exit(1);
+    }
+    const knownProviders = Object.keys(PROVIDERS);
+    for (const p of roleChainRaw) {
+      if (!knownProviders.includes(p)) {
+        console.error(`--role "${roleName}" references unknown provider "${p}". Known: ${knownProviders.join(", ")}`);
+        process.exit(1);
+      }
+    }
+    initRoles[roleName] = { chain: roleChainRaw };
+  }
 
   console.log(`🦞 clawsub v${CLAWSUB_VERSION} — OpenClaw on Flat-Rate AI Subscriptions ($0 API Bill)\n`);
 
@@ -195,13 +242,38 @@ function cmdInit(flags) {
   }
 
   console.log("\n[3/5] Writing Subscription-Saver Config, Cooldown Shims & Version Snapshot...");
-  const { chainEntries: _ce, ...existingClean } = existing;
+  let rolesForSave;
+  if (initRoles !== null && Object.entries(initRoles).length > 0) {
+    const safe = Object.create(null);
+    for (const [k, v] of Object.entries(initRoles)) {
+      safe[k] = {
+        chain: v.chainEntries
+          ? v.chainEntries.map(e => {
+              const hasExtras = e.failover !== undefined || e.optional || (e.args && e.args.length > 0);
+              if (hasExtras) {
+                const obj = { provider: e.provider };
+                if (e.model !== undefined) obj.model = e.model;
+                if (e.optional) obj.optional = e.optional;
+                if (e.failover !== undefined) obj.failover = e.failover;
+                if (e.args && e.args.length > 0) obj.args = e.args;
+                return obj;
+              }
+              return e.model ? `${e.provider}:${e.model}` : e.provider;
+            })
+          : (v.chain || []),
+        ...(v.failover !== undefined ? { failover: v.failover } : {}),
+        ...(v.systemPrompt !== undefined ? { systemPrompt: v.systemPrompt } : {}),
+      };
+    }
+    rolesForSave = safe;
+  }
   const saved = saveConfig(
     {
       ...existingClean,
       chain: requestedChain,
       failover: normalized.failover,
       workspace,
+      ...(rolesForSave ? { roles: rolesForSave } : {}),
     },
     stateDir
   );
@@ -463,8 +535,15 @@ function cmdStatus(flags) {
   console.log(`Workspace:           ${config.workspace}`);
   console.log(`Last Active CLI:     ${state.lastActiveProvider || "(none yet)"}`);
   console.log(`Quiet Windows:       ${(config.quietWindows || []).join(", ") || "none"}`);
-  console.log(`Quota Reservation:   ${(config.quotaReservationWindows || []).join(", ") || "none"}\n`);
-  console.log("Providers:");
+  console.log(`Quota Reservation:   ${(config.quotaReservationWindows || []).join(", ") || "none"}`);
+  if (config.roles && Object.keys(config.roles).length > 0) {
+    console.log(`\nConfigured Roles:`);
+    for (const [roleName, roleCfg] of Object.entries(config.roles)) {
+      const roleChain = (roleCfg.chainEntries || roleCfg.chain || []).map((e) => (typeof e === "string" ? e : e.key)).join(" -> ");
+      console.log(`  • ${roleName}: ${roleChain}`);
+    }
+  }
+  console.log("\nProviders:");
   for (const r of rows) {
     const latency = r.lastLatencyMs ? ` (${r.lastLatencyMs}ms)` : "";
     const loginInfo = r.loginHint ? ` — run \`${r.loginHint}\`` : "";
@@ -812,6 +891,16 @@ function cmdSavings(flags) {
       `  • ${p.provider.padEnd(8)} (${p.label}): ${p.turnCount} turns, ` +
         `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens → ${savedStr}`
     );
+  }
+  if (flags["by-role"]) {
+    console.log("\nBy Role:");
+    if (!result.byRole || result.byRole.length === 0) {
+      console.log("  No role-based data recorded yet.");
+    } else {
+      for (const r of result.byRole) {
+        console.log(`  • ${r.role.padEnd(12)}: ${r.turnCount} turns, ${r.promptChars} prompt chars, ${r.responseChars} response chars`);
+      }
+    }
   }
 }
 
@@ -1222,11 +1311,24 @@ function main() {
   if (subcmd === "run") {
     const prompt = positional.slice(1).join(" ").trim() || readStdinIfPiped();
     if (!prompt) {
-      console.error("Usage: clawsub run [--session <key>] <prompt>");
+      console.error("Usage: clawsub run [--role <name>] [--session <key>] <prompt>");
+      process.exit(1);
+    }
+    if (flags.role === true) {
+      console.error("clawsub run --role requires a value (e.g. --role worker)");
+      process.exit(1);
+    }
+    if (Array.isArray(flags.role)) {
+      console.error("clawsub run --role may only be specified once");
+      process.exit(1);
+    }
+    if (typeof flags.role === "string" && !flags.role.trim()) {
+      console.error("clawsub run --role requires a non-empty, non-whitespace value");
       process.exit(1);
     }
     const sessionKey = typeof flags.session === "string" ? flags.session : "main";
-    const res = routePrompt(prompt, { sessionKey });
+    const role = typeof flags.role === "string" ? flags.role.trim() : undefined;
+    const res = routePrompt(prompt, { sessionKey, role });
     if (res.authExpiredHints?.length) {
       for (const h of res.authExpiredHints) {
         const nativeCmd = h.loginHint ? ` run \`${h.loginHint}\` then` : "";
