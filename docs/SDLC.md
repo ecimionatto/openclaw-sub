@@ -54,7 +54,11 @@ clawsub eval dashboard --log <work-tick.log> [--board <backlog.md>] [--json]
 A verdict increments `avoidedFix` only when **all** of the following hold:
 - The verdict is `APPROVE` on the first review of the task (index 0 in the review sequence).
 - No `fix attempt N` event precedes the APPROVE in the task event list.
-- The verdict metadata includes `coding=1`, which is **set by the dispatcher** (`clawsub run`) when the role is `worker` or `reviewer`. It is never set by the reviewer itself. Non-coding roles (`pm`, `research`) are explicitly ineligible.
+- The verdict metadata includes `coding=1`, which is **set by the dispatcher** (`clawsub run`) based on the primary coding dispatch:
+  - `--role worker` always receives `coding=1` (the worker IS the coding dispatch).
+  - `--role reviewer` receives `coding=1` only when the same session had a prior successful `--role worker` dispatch (tracked via the session baton). A reviewer dispatched without a preceding worker dispatch is ineligible and receives no `coding=1`.
+  - Non-coding roles (`pm`, `research`) are always ineligible.
+  - `coding=1` is never set by the reviewer itself.
 
 ## Loop-Pack Templates
 

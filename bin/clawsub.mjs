@@ -1580,6 +1580,8 @@ function main() {
     }
     if (role) process.env.CLAWSUB_ROLE = role;
     const sessionKey = typeof flags.session === "string" ? flags.session : (role ?? "main");
+    const logPath = typeof flags.log === "string" ? flags.log : null;
+    const repoLabel = typeof flags.repo === "string" ? flags.repo : "stub";
     const res = routePrompt(prompt, { sessionKey, role });
     if (res.ok && res.provider) {
       const dispatchModel = res.key?.includes(":") ? res.key.slice(res.provider.length + 1) : undefined;
@@ -1602,13 +1604,19 @@ function main() {
     }
     let finalOutput = res.output;
     if (res.ok && role && res.provider) {
-      const isCodingRole = role === "worker" || role === "reviewer";
       const dispatchModel = res.key?.includes(":") ? res.key.slice(res.provider.length + 1) : undefined;
-      const dispatchTag = `reviewer=${res.provider}${dispatchModel ? `:${dispatchModel}` : ""}${isCodingRole ? " coding=1" : ""};;`;
+      const dispatchTag = `reviewer=${res.provider}${dispatchModel ? `:${dispatchModel}` : ""}${res.codingEligible ? " coding=1" : ""};;`;
       finalOutput = res.output.replace(
         /^((APPROVE|FIX|BLOCK)\b[^\n]*?\bsha=\S+)(?:\s+reviewer=\S+)?(?:\s+coding=1)?(?:\s*;;)?([ \t]*)$/m,
         (_m, prefix, _verb, trail) => `${prefix} ${dispatchTag}${trail}`
       );
+    }
+    if (logPath && res.ok && role) {
+      const verdictMatch = /^(APPROVE|FIX|BLOCK)\b[^\n]*/m.exec(finalOutput);
+      if (verdictMatch) {
+        const ts = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+        fs.appendFileSync(logPath, `${ts} repo:${repoLabel} task:${sessionKey} reviewed -> ${verdictMatch[0]}\n`);
+      }
     }
     console.log(finalOutput);
     process.exit(res.ok ? 0 : 1);

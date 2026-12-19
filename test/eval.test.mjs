@@ -839,7 +839,8 @@ test("clawsub run --role: HOME-isolated dispatch with stub CLIs routes all four 
   const stubScript = (name) => `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "stub-${name} 0.0.1"; exit 0; fi
 echo "\${CLAWSUB_ROLE}" > "${captureBase}-role-\${CLAWSUB_ROLE}"
-cat > "${captureBase}-prompt-\${CLAWSUB_ROLE}" 2>/dev/null || true
+printf '%s' "$*" > "${captureBase}-args-\${CLAWSUB_ROLE}"
+/bin/cat > "${captureBase}-prompt-\${CLAWSUB_ROLE}" 2>/dev/null || true
 echo "APPROVE sha=stubsha"
 exit 0`;
 
@@ -851,11 +852,11 @@ exit 0`;
   try {
     for (const role of VALID_ROLES) {
       const testPrompt = `dispatch-test-${role}`;
-      const r = spawnSync("node", [BIN, "run", "--role", role, testPrompt], {
+      const sessionKey = `${role}-session`;
+      const r = spawnSync(process.execPath, [BIN, "run", "--role", role, "--session", sessionKey, testPrompt], {
         encoding: "utf8",
         env: {
-          ...process.env,
-          PATH: stubDir + path.delimiter + process.env.PATH,
+          PATH: stubDir,
           HOME: tmpDir,
           ANTHROPIC_API_KEY: "",
           OPENAI_API_KEY: "",
@@ -874,6 +875,122 @@ exit 0`;
         capturedPrompt !== null && capturedPrompt.includes(testPrompt),
         `received prompt for "${role}" should contain "${testPrompt}"; got: ${capturedPrompt}`
       );
+      // Verify the session key was used: baton should have a session entry for sessionKey
+      const batonPath = path.join(tmpDir, ".openclaw", "clawsub-baton.json");
+      if (fs.existsSync(batonPath)) {
+        const baton = JSON.parse(fs.readFileSync(batonPath, "utf8"));
+        assert.ok(
+          baton.sessions && sessionKey in baton.sessions,
+          `session "${sessionKey}" should be recorded in baton after dispatch; found keys: ${JSON.stringify(Object.keys(baton.sessions || {}))}`
+        );
+      }
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("clawsub run --role reviewer: dispatch→log→eval attribution end-to-end", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-dispatch-log-"));
+  const stubDir = path.join(tmpDir, "stubs");
+  const captureBase = path.join(tmpDir, "captured");
+  const logPath = path.join(tmpDir, "work-tick.log");
+  fs.mkdirSync(stubDir, { recursive: true });
+
+  const stubScript = (name) => `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "stub-${name} 0.0.1"; exit 0; fi
+echo "\${CLAWSUB_ROLE}" > "${captureBase}-role-\${CLAWSUB_ROLE}"
+/bin/cat > "${captureBase}-prompt-\${CLAWSUB_ROLE}" 2>/dev/null || true
+echo "APPROVE sha=stubsha"
+exit 0`;
+
+  for (const bin of ["claude", "codex", "agy"]) {
+    fs.writeFileSync(path.join(stubDir, bin), stubScript(bin), { mode: 0o755 });
+  }
+
+  const baseEnv = {
+    PATH: stubDir,
+    HOME: tmpDir,
+    ANTHROPIC_API_KEY: "",
+    OPENAI_API_KEY: "",
+    GEMINI_API_KEY: "",
+  };
+
+  try {
+    // First: worker dispatch makes the session coding-eligible
+    const workerR = spawnSync(process.execPath, [BIN, "run", "--role", "worker", "--session", "T-01", "worker-prompt"], {
+      encoding: "utf8",
+      env: baseEnv,
+    });
+    assert.equal(workerR.status, 0, `worker dispatch should exit 0; stderr: ${workerR.stderr}`);
+
+    // Then: reviewer dispatch with --log writes attribution to the log file
+    const reviewerR = spawnSync(
+      process.execPath,
+      [BIN, "run", "--role", "reviewer", "--session", "T-01", "--log", logPath, "--repo", "org/repo", "reviewer-prompt"],
+      { encoding: "utf8", env: baseEnv }
+    );
+    assert.equal(reviewerR.status, 0, `reviewer dispatch should exit 0; stderr: ${reviewerR.stderr}`);
+
+    // Stdout should carry reviewer identity tagged by dispatcher
+    assert.ok(reviewerR.stdout.includes("reviewer="), `stdout should contain reviewer= tag; got: ${reviewerR.stdout}`);
+    assert.ok(reviewerR.stdout.includes("coding=1"), `reviewer after worker should carry coding=1; got: ${reviewerR.stdout}`);
+
+    // Log file should have the event
+    assert.ok(fs.existsSync(logPath), "log file should be created by --log flag");
+    const logContent = fs.readFileSync(logPath, "utf8");
+    assert.ok(logContent.includes("reviewed ->"), `log should contain 'reviewed ->' event; got: ${logContent}`);
+    assert.ok(logContent.includes("reviewer="), `log should carry reviewer= identity; got: ${logContent}`);
+
+    // Eval metrics should attribute the verdict to the stub reviewer family
+    const events = parseLog(logContent);
+    const rm = computeReviewerMetrics(events);
+    const families = Object.keys(rm);
+    assert.ok(families.some((f) => f !== "unknown"), `eval should attribute verdict to a named reviewer family; got: ${JSON.stringify(families)}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("clawsub run --role reviewer without prior worker: no coding=1 → avoidedFix not credited", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ineligible-coding-"));
+  const stubDir = path.join(tmpDir, "stubs");
+  const captureBase = path.join(tmpDir, "captured");
+  const logPath = path.join(tmpDir, "work-tick.log");
+  fs.mkdirSync(stubDir, { recursive: true });
+
+  const stubScript = (name) => `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "stub-${name} 0.0.1"; exit 0; fi
+echo "\${CLAWSUB_ROLE}" > "${captureBase}-role-\${CLAWSUB_ROLE}"
+/bin/cat > "${captureBase}-prompt-\${CLAWSUB_ROLE}" 2>/dev/null || true
+echo "APPROVE sha=stubsha"
+exit 0`;
+
+  for (const bin of ["claude", "codex", "agy"]) {
+    fs.writeFileSync(path.join(stubDir, bin), stubScript(bin), { mode: 0o755 });
+  }
+
+  try {
+    // No prior worker dispatch — coding eligibility is absent
+    const reviewerR = spawnSync(
+      process.execPath,
+      [BIN, "run", "--role", "reviewer", "--session", "T-no-worker", "--log", logPath, "--repo", "org/repo", "reviewer-prompt"],
+      {
+        encoding: "utf8",
+        env: { PATH: stubDir, HOME: tmpDir, ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "", GEMINI_API_KEY: "" },
+      }
+    );
+    assert.equal(reviewerR.status, 0, `reviewer dispatch should exit 0; stderr: ${reviewerR.stderr}`);
+    assert.ok(!reviewerR.stdout.includes("coding=1"), `reviewer without prior worker must NOT carry coding=1; got: ${reviewerR.stdout}`);
+
+    // Eval must not credit avoidedFix
+    const logContent = fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8") : "";
+    if (logContent) {
+      const events = parseLog(logContent);
+      const rm = computeReviewerMetrics(events);
+      for (const [family, stats] of Object.entries(rm)) {
+        assert.equal(stats.avoidedFix, 0, `ineligible coding dispatch: avoidedFix must be 0 for family "${family}"; got ${stats.avoidedFix}`);
+      }
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true });

@@ -65,12 +65,29 @@ Each stage in the SDLC loop should be launched via `clawsub run --role <role>`. 
 
 | Role | Invocation | Template |
 |------|-----------|----------|
-| `worker` | `clawsub run --role worker` | `templates/worker-prompt.md` |
-| `reviewer` | `clawsub run --role reviewer` | `templates/review-prompt.md` |
-| `pm` | `clawsub run --role pm` | `templates/standup.md` |
-| `research` | `clawsub run --role research` | _(nightly research prompt)_ |
+| `worker` | `clawsub run --role worker --session <id> "<rendered-prompt>"` | `templates/worker-prompt.md` |
+| `reviewer` | `clawsub run --role reviewer --session <id> "<rendered-prompt>"` | `templates/review-prompt.md` |
+| `pm` | `clawsub run --role pm --session <id> "<rendered-prompt>"` | `templates/standup.md` |
+| `research` | `clawsub run --role research --session nightly "<rendered-prompt>"` | _(nightly research prompt)_ |
 
-Reviewers must include a `sha=<sha> reviewer=<cli>:<model> coding=1;;` trailer in their verdict line. The `;;` terminal marker enables the eval parser to distinguish authoritative logger metadata from free-form reason text. Omit `coding=1` for non-coding roles (pm, research). This enables cross-family comparison via:
+Actual launch commands (pass the rendered prompt inline):
+
+```bash
+# Worker — produces the initial implementation
+clawsub run --role worker --session T-01 "$(cat templates/worker-prompt.md)"
+
+# Blind reviewer — evaluates the worker's output; logs verdict with --log
+clawsub run --role reviewer --session T-01 --log work-tick.log --repo org/repo \
+  "$(cat templates/review-prompt.md)"
+
+# Standup / PM — daily status and backlog triage
+clawsub run --role pm --session T-01 "$(cat templates/standup.md)"
+
+# Nightly research — background knowledge refresh
+clawsub run --role research --session nightly "$(cat templates/research-prompt.md)"
+```
+
+The dispatcher annotates reviewer verdicts with `reviewer=<cli>:<model>` and, for coding-eligible sessions (those with a prior successful worker dispatch), adds `coding=1`. The `;;` terminal marker enables the eval parser to distinguish authoritative dispatcher metadata from free-form reason text. This enables cross-family comparison via:
 
 ```bash
 clawsub eval metrics --log <work-tick.log> --by-reviewer
