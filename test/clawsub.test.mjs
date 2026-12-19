@@ -7076,7 +7076,7 @@ test("CS-80: docs/CODE-FACTORY.md exists and contains required content", () => {
   const content = fs.readFileSync(cfPath, "utf8");
   assert.ok(content.includes("npx openclaw-sub"), "CODE-FACTORY.md must include npx openclaw-sub command");
   assert.ok(content.includes("clawsub loop init"), "CODE-FACTORY.md must include clawsub loop init command");
-  assert.ok(content.includes("clawsub eval metrics --by-reviewer"), "CODE-FACTORY.md must include eval metrics command");
+  assert.ok(content.includes("clawsub eval metrics"), "CODE-FACTORY.md must include eval metrics command");
   assert.ok(content.includes("```mermaid"), "CODE-FACTORY.md must include a Mermaid diagram");
   assert.ok(content.includes("worker"), "CODE-FACTORY.md diagram must reference worker role");
   assert.ok(content.includes("reviewer"), "CODE-FACTORY.md diagram must reference reviewer role");
@@ -7112,7 +7112,8 @@ test("CS-80: docs/SOCIALIZATION.md section 7 contains Code Factory Mode launch k
   const content = fs.readFileSync(socPath, "utf8");
   assert.ok(content.includes("## 7."), "SOCIALIZATION.md must contain Section 7 heading");
   const sec7Start = content.indexOf("## 7.");
-  const afterSec7 = content.slice(sec7Start);
+  const nextSecAfter7 = content.indexOf("\n## ", sec7Start + 4);
+  const afterSec7 = nextSecAfter7 === -1 ? content.slice(sec7Start) : content.slice(sec7Start, nextSecAfter7);
   assert.ok(/Code Factory/i.test(afterSec7.slice(0, 200)), "Section 7 must be about Code Factory Mode");
   assert.ok(afterSec7.includes("clawsub loop init"), "Section 7 must reference clawsub loop init");
   assert.ok(afterSec7.includes("Show HN") || afterSec7.includes("show hn"), "Section 7 must include a Show HN post");

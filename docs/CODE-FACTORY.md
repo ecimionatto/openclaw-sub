@@ -12,7 +12,7 @@ npx openclaw-sub
 clawsub loop init
 
 # 3. Inspect reviewer metrics after your first cycle
-clawsub eval metrics --by-reviewer
+clawsub eval metrics --log .clawsub-loop/worker.log
 ```
 
 `clawsub loop init` writes the factory scaffolding into `.clawsub-loop/` inside your workspace and prints the cron lines to wire up the task queue. No extra npm packages are required.
@@ -48,7 +48,7 @@ The `worker` and blind `reviewer` are separate `clawsub run` invocations so the 
 `openclaw-sub` builds itself using Code Factory Mode — every PR in this repository is a live receipt:
 
 - **Autonomous PRs:** Each `feat/cs-*` branch is opened by a `worker` agent running on flat-rate subscriptions, reviewed by a blind `reviewer`, and gated by the severity classifier. See [pull requests](https://github.com/ecimionatto/openclaw-sub/pulls) for the full history.
-- **Zero-touch OIDC releases:** When the green-lane gate approves a merge to `main`, the `release.yml` workflow triggers an OIDC-authenticated `npm publish` — no human token rotation required. See [releases](https://github.com/ecimionatto/openclaw-sub/releases).
+- **Zero-touch OIDC releases:** When the green-lane gate approves a merge to `main`, the `cd.yml` workflow triggers an OIDC-authenticated `npm publish` — no human token rotation required. See [releases](https://github.com/ecimionatto/openclaw-sub/releases).
 - **Self-healing failover:** Each factory cycle runs through the `clawsub` subscription chain (`claude → codex → agy`). If the worker's primary CLI hits a quota limit mid-turn, the cross-model baton (`src/baton.mjs`) hands off context and the next CLI continues without restarting the task.
 
 ## What Code Factory Mode Is (and Is Not)
