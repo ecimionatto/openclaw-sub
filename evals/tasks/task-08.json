@@ -1,0 +1,11 @@
+{
+  "id": "task-08",
+  "title": "Adversarial review-rule fixtures: docs-only green-lane",
+  "prompt": "Verify that a PR touching only .md files is classified as risk=docs-only and receives verdict=APPROVE via green-lane (CLAWSUB_GREEN_LANE=1) without any BLOCKER analysis.",
+  "acceptanceCriteria": [
+    "classifyRisk(['README.md','CHANGELOG.md']) returns 'docs-only'",
+    "applyReviewRules with greenLane=true returns verdict=APPROVE reason='green-lane'",
+    "applyReviewRules with greenLane=false also returns verdict=APPROVE reason='no-blockers'"
+  ],
+  "acceptanceTest": "../../test/loop-pack-review-rules.test.mjs"
+}

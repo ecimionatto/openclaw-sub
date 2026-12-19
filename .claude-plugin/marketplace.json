@@ -1,0 +1,13 @@
+{
+  "name": "openclaw-sub",
+  "owner": {
+    "name": "ecimionatto",
+    "url": "https://github.com/ecimionatto"
+  },
+  "plugins": [
+    {
+      "name": "openclaw-sub",
+      "source": "./"
+    }
+  ]
+}

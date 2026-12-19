@@ -11,6 +11,14 @@ case "$1" in
         echo "usage_limit_reached. Try again at 3:45 PM" >&2
         exit 1
         ;;
+      rate_limit)
+        echo "rate_limit_error: too many requests" >&2
+        exit 1
+        ;;
+      bearer_401)
+        echo "HTTP 401 Unauthorized: bearer token missing or invalid" >&2
+        exit 1
+        ;;
       *)
         echo "stub-codex-response: ok"
         exit 0

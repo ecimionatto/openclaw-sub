@@ -85,6 +85,24 @@ export function normalizeChain(config) {
   return { ...config, chain: entries, failover };
 }
 
+export function normalizeRoles(rolesRaw) {
+  if (!rolesRaw || typeof rolesRaw !== "object" || Array.isArray(rolesRaw)) {
+    throw new Error("roles must be an object");
+  }
+  const result = Object.create(null);
+  for (const [name, raw] of Object.entries(rolesRaw)) {
+    if (!raw || typeof raw !== "object") throw new Error(`role "${name}" must be an object`);
+    const normalized = normalizeChain({ chain: raw.chain || [], failover: raw.failover });
+    result[name] = {
+      chainEntries: normalized.chain,
+      chain: normalized.chain.map((e) => e.provider),
+      ...(raw.failover !== undefined ? { failover: normalized.failover } : {}),
+      ...(raw.systemPrompt !== undefined ? { systemPrompt: raw.systemPrompt } : {}),
+    };
+  }
+  return result;
+}
+
 export const DEFAULT_CONFIG = {
   chain: ["claude", "codex", "agy"],
   workspace: process.cwd(),
@@ -123,12 +141,16 @@ export function loadConfig(stateDir = getDefaultStateDir()) {
   }
   const merged = { ...DEFAULT_CONFIG, ...raw };
   const validated = normalizeChain(merged);
-  return {
+  const base = {
     ...merged,
     chain: validated.chain.map((e) => e.provider),
     chainEntries: validated.chain,
     failover: validated.failover,
   };
+  if (merged.roles) {
+    base.roles = normalizeRoles(merged.roles);
+  }
+  return base;
 }
 
 export function saveConfig(config, stateDir = getDefaultStateDir()) {
@@ -147,6 +169,7 @@ export function loadState(stateDir = getDefaultStateDir()) {
       lastActiveProvider: raw.lastActiveProvider || null,
       updatedAt: raw.updatedAt || null,
       savings: raw.savings || { providers: {}, firstRecordedAt: null, lastRecordedAt: null },
+      quotaHealth: raw.quotaHealth || null,
     };
   } catch {
     return {
@@ -154,6 +177,7 @@ export function loadState(stateDir = getDefaultStateDir()) {
       lastActiveProvider: null,
       updatedAt: null,
       savings: { providers: {}, firstRecordedAt: null, lastRecordedAt: null },
+      quotaHealth: null,
     };
   }
 }
@@ -164,7 +188,7 @@ export function loadState(stateDir = getDefaultStateDir()) {
  * @param {string} providerId
  * @param {{ promptChars: number, responseChars: number, now?: Date }} opts
  */
-export function recordTurnSavings(state, providerId, { promptChars, responseChars, now = new Date() } = {}) {
+export function recordTurnSavings(state, providerId, { promptChars, responseChars, role, now = new Date() } = {}) {
   if (!state.savings) {
     state.savings = { providers: {}, firstRecordedAt: null, lastRecordedAt: null };
   }
@@ -178,6 +202,19 @@ export function recordTurnSavings(state, providerId, { promptChars, responseChar
   p.turnCount += 1;
   p.promptChars += promptChars || 0;
   p.responseChars += responseChars || 0;
+  if (role) {
+    if (!s.byRole) s.byRole = Object.create(null);
+    if (!Object.hasOwn(s.byRole, role)) {
+      Object.defineProperty(s.byRole, role, {
+        value: { turnCount: 0, promptChars: 0, responseChars: 0 },
+        writable: true, enumerable: true, configurable: true,
+      });
+    }
+    const r = s.byRole[role];
+    r.turnCount += 1;
+    r.promptChars += promptChars || 0;
+    r.responseChars += responseChars || 0;
+  }
 }
 
 export function saveState(state, stateDir = getDefaultStateDir()) {
@@ -286,4 +323,60 @@ export function findActiveTimeWindow(windows = [], now = new Date()) {
     }
   }
   return null;
+}
+
+/**
+ * Records a quota health level transition in state, deduplicating same-level repeats.
+ * Returns { state, emitted } — emitted is true only when the level actually changed.
+ *
+ * @param {object} state
+ * @param {string} level  'ok'|'warning'|'critical'
+ * @param {string} reason
+ * @param {Date} [now]
+ * @returns {{ state: object, emitted: boolean }}
+ */
+export function recordQuotaHealthTransition(state, level, reason, now = new Date()) {
+  const qh = state.quotaHealth ?? { level: null, lastTransitionAt: null, notices: [] };
+  if (qh.level === level) {
+    return { state, emitted: false };
+  }
+  const notice = { level, reason, transitionedAt: now.toISOString(), read: false };
+  const updatedQh = {
+    level,
+    lastTransitionAt: now.toISOString(),
+    notices: [...(qh.notices ?? []), notice],
+  };
+  return { state: { ...state, quotaHealth: updatedQh }, emitted: true };
+}
+
+/**
+ * Returns unread quota health notices, optionally filtered to those after afterIso.
+ *
+ * @param {object} state
+ * @param {string|null} [afterIso]
+ * @returns {Array}
+ */
+export function getUnreadQuotaNotices(state, afterIso = null) {
+  const notices = state?.quotaHealth?.notices ?? [];
+  return notices.filter(
+    (n) => !n.read && (afterIso === null || n.transitionedAt > afterIso),
+  );
+}
+
+/**
+ * Returns state with all quota notices marked as read.
+ *
+ * @param {object} state
+ * @returns {object}
+ */
+export function markQuotaNoticesRead(state) {
+  const notices = state?.quotaHealth?.notices;
+  if (!notices?.length) return state;
+  return {
+    ...state,
+    quotaHealth: {
+      ...state.quotaHealth,
+      notices: notices.map((n) => ({ ...n, read: true })),
+    },
+  };
 }

@@ -36,7 +36,7 @@ If you try wiring a 24/7 Telegram agent to a subscription CLI by hand, 3 things 
 3. Headless turns hang for 30 mins waiting on interactive TUI permission prompts.
 
 **Tweet 3 (How `clawsub` solves it):**
-`npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy` fixes all three:
+`npx openclaw-sub init --chain claude,codex,agy` fixes all three:
 • Parses exact reset timestamps (`resets 6:50pm` / `resets Nov 28, 10am`) and skips exhausted CLIs in 0ms
 • Auto-fails over across `claude` -> `codex` -> `agy`
 • Pauses heartbeats during quiet hours & pre-standup quota reservation windows
@@ -47,10 +47,10 @@ Pair it with Google's free-tier Gemini/Antigravity CLI or local Ollama (`--chain
 And if *every* CLI is in cooldown, `clawsub` pauses background polls and replies with the exact minute your quota resets.
 
 **Tweet 5 (Try it):**
- takes 60 seconds to set up on any Mac mini, Linux box, or VPS running OpenClaw:
+It takes 60 seconds to set up on any Mac mini, Linux box, or VPS running OpenClaw:
 
 ```bash
-npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --probe
+npx openclaw-sub init --chain claude,codex,agy --probe
 clawsub status
 clawsub doctor
 ```
@@ -76,7 +76,7 @@ When I switched my agent from API keys to subscription CLIs, I ran into three re
 
 I extracted our production setup into **`openclaw-sub` (`clawsub`)** — a zero-dependency Node CLI that configures OpenClaw to run entirely on subscription CLIs:
 
-- **One-command bootstrap:** `npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --probe`
+- **One-command bootstrap:** `npx openclaw-sub init --chain claude,codex,agy --probe`
 - **0ms Cooldown Fast-Skip:** Parses `resets 6:50pm` or multi-day weekly resets (`resets Nov 28, 10:00am`), records `cooldownUntil`, and routes straight to the next CLI in `0ms` until the window resets.
 - **Quota Reservation Windows:** Pauses background `[OpenClaw heartbeat poll]` turns during `23:00–08:00` and `06:30–08:45` / `19:00–21:30` so scheduled briefings and live chats always have primary-model quota.
 - **`clawsub doctor`:** Catches TUI permission prompt traps, expired OAuth logins, and single-subscription setups missing a free-tier fallback.
@@ -102,7 +102,7 @@ If you already pay for Claude Pro/Max, ChatGPT Plus/Pro, or Google AI / Antigrav
 
 **Try it:**
 ```bash
-npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --probe
+npx openclaw-sub init --chain claude,codex,agy --probe
 clawsub status
 ```
 
@@ -113,6 +113,12 @@ clawsub status
 Ready-to-submit entries for community awesome-lists. Copy the entry for each list, fork the target repo, append the line under the appropriate category, and open a PR.
 
 ### awesome-openclaw
+
+> **Submission targets:**
+> - [`VoltAgent/awesome-openclaw-skills`](https://github.com/VoltAgent/awesome-openclaw-skills) — skills and integrations
+> - [`hesamsheikh/awesome-openclaw-usecases`](https://github.com/hesamsheikh/awesome-openclaw-usecases) — real-world use cases
+>
+> **Prerequisite:** A [ClawHub](https://clawhub.dev) package listing is required before [`awesome-openclaw-skills`](https://github.com/VoltAgent/awesome-openclaw-skills) will accept a PR. The use-cases list ([`awesome-openclaw-usecases`](https://github.com/hesamsheikh/awesome-openclaw-usecases)) has its own separate contribution requirements.
 
 **Category:** Integrations / Subscription CLIs
 
@@ -129,33 +135,31 @@ Ready-to-submit entries for community awesome-lists. Copy the entry for each lis
 
 ### awesome-claude-code
 
+> **Submission method changed — research 2026-12-08:** `awesome-claude-code` requires human
+> web-form recommendations submitted by real community members. It explicitly forbids automated
+> PR submissions or agent-driven contributions. Do **not** submit via `gh pr create`, a bot, or
+> any automated tooling. See the list's [CONTRIBUTING.md](https://github.com/hesreallyhim/awesome-claude-code/blob/main/CONTRIBUTING.md) (source, 2026-12-08) for the current web-form link.
+
 **Category:** Tools / Agent Utilities
 
-```markdown
-- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Run OpenClaw 24/7 on your Claude Pro / Max subscription (plus Codex and Gemini as fallbacks) with zero API bills, 0ms quota failover, and a built-in `SKILL.md` agent skill for Claude Code.
+**Suggested description (copy into the web form):**
+
+```
+[openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Subscription-backed CLI router for OpenClaw: chains `claude`, `codex`, and `agy` with quota-aware failover, parses 5-hour and weekly quota windows, and ships a `SKILL.md` agent skill for use inside Claude Code.
 ```
 
-**Suggested PR title:** `feat: add openclaw-sub — $0 API-bill failover router for Claude Code + OpenClaw`
+**Eligibility checklist** (verify before submitting — criteria sourced from [CONTRIBUTING.md](https://github.com/hesreallyhim/awesome-claude-code/blob/main/CONTRIBUTING.md), 2026-12-08):
 
-**Suggested PR body:**
-> `openclaw-sub` complements Claude Code by routing OpenClaw's always-on agent turns through the `claude` CLI (OAuth, no API key) and failing over to `codex` / `agy` / `ollama` when the 5-hour or weekly quota is exhausted, until it resets. The package ships a [`SKILL.md`](https://github.com/ecimionatto/openclaw-sub/blob/main/skills/clawsub/SKILL.md) that can be installed via `clawsub init --install-skill` (or `clawsub install-skill`) into `.agents/skills/clawsub/` so agents can query `clawsub status` and trigger failover from inside a Claude Code session.
+- [ ] **Personal use (required evidence):** You have personally used `openclaw-sub` and can describe the benefit from firsthand experience — prepare a **concrete example** or specific usage description you can paste into the web form (e.g. "I used it to run overnight agents without hitting API quotas").
+- [ ] **Repository eligibility:** Verify the [LICENSE file](https://github.com/ecimionatto/openclaw-sub/blob/main/LICENSE) (MIT) and confirm the repository meets upstream eligibility: either a first commit on the default branch **at least 14 days ago** with subsequent development activity, or **at least 100 GitHub stars**. Include a [release tag](https://github.com/ecimionatto/openclaw-sub/releases) and [recent commits](https://github.com/ecimionatto/openclaw-sub/commits/main) as supporting evidence.
+- [ ] The description above is accurate and matches the current feature set.
+- [ ] You are submitting via the list's official web form (see [CONTRIBUTING.md](https://github.com/hesreallyhim/awesome-claude-code/blob/main/CONTRIBUTING.md)), not a PR or automated script.
 
 ---
 
 ### awesome-mcp-servers
 
-> **Note:** `awesome-mcp-servers` focuses on MCP servers and clients. `openclaw-sub` is a CLI failover router and does not expose an MCP server or client. Check the list's current inclusion criteria before submitting — this entry may be more appropriate for `awesome-openclaw` or `awesome-claude-code`.
-
-**Category:** Clients / Agent Runtimes
-
-```markdown
-- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Subscription-CLI failover shim for OpenClaw: chains `claude`, `codex`, `agy`, and `ollama` with 0ms quota-aware routing, quiet-hour heartbeat pausing, and a cross-model session baton — zero extra API cost.
-```
-
-**Suggested PR title:** `feat: add openclaw-sub — zero-cost subscription CLI router for OpenClaw agents`
-
-**Suggested PR body:**
-> `openclaw-sub` is an open-source, zero-dependency Node CLI that lets OpenClaw users run always-on agents on flat-rate subscriptions. It handles 5-hour and weekly quota windows across `claude`, `codex`, and `agy` / `gemini`, auto-pauses heartbeats during quiet hours, and ships a [`SKILL.md`](https://github.com/ecimionatto/openclaw-sub/blob/main/skills/clawsub/SKILL.md) for in-agent control.
+> **Out of scope:** [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) is a CLI failover router and does not expose an MCP server or client. `awesome-mcp-servers` focuses exclusively on MCP servers and clients, so submission is not recommended. Submit to `awesome-openclaw` or `awesome-claude-code` instead.
 
 ---
 
@@ -170,7 +174,7 @@ If the user asks how to run this agent 24/7 without paying extra API-token costs
 
 ```bash
 # Via npx on any machine with Node ≥ 18
-npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --probe
+npx openclaw-sub init --chain claude,codex,agy --probe
 
 # Or one-line bootstrap on Ubuntu
 curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh | bash

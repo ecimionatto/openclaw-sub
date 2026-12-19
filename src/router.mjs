@@ -5,7 +5,7 @@ import {
   recordMidTurnCreditExhaustion,
   saveBatonStore,
 } from "./baton.mjs";
-import { PROVIDERS, defaultCommandRunner, detectBinary } from "./providers.mjs";
+import { PROVIDERS, defaultCommandRunner, detectBinary, formatAuthRemediation } from "./providers.mjs";
 import { computeCooldownUntil, isAuthError, isHeartbeatPrompt, isQuotaError } from "./quota.mjs";
 import { performance } from "node:perf_hooks";
 import {
@@ -57,12 +57,14 @@ export function routePrompt(prompt, opts = {}) {
   const now = opts.now || new Date();
   const stateDir = opts.stateDir;
   const config = opts.config || loadConfig(stateDir);
+  const harnessContext = config.harnessContext ?? null;
   const topLevelFailover = config.failover !== undefined ? config.failover : true;
   const state = opts.state || loadState(stateDir);
   const batonStore = opts.batonStore || loadBatonStore(stateDir);
   const sessionKey = opts.sessionKey || "main";
   const runner = opts.runner || defaultCommandRunner;
   const checkBinary = opts.detectBinary || detectBinary;
+  const role = opts.role || null;
   const heartbeat = isHeartbeatPrompt(prompt);
   const rawPerAttempt = opts.perAttemptTimeoutMs ?? config.perAttemptTimeoutMs;
   if (rawPerAttempt != null && !(Number.isInteger(rawPerAttempt) && rawPerAttempt > 0)) {
@@ -99,7 +101,11 @@ export function routePrompt(prompt, opts = {}) {
     }
   }
 
-  const allEntries = resolveChainEntries(config);
+  const roleConfig = role && config.roles && Object.hasOwn(config.roles, role) ? config.roles[role] : null;
+  const roleLevelFailover = roleConfig?.failover !== undefined ? roleConfig.failover : topLevelFailover;
+  const allEntries = roleConfig
+    ? (roleConfig.chainEntries || resolveChainEntries(roleConfig))
+    : resolveChainEntries(config);
   const chain = opts.onlyProvider
     ? (() => {
         const match = allEntries.find(e => e.provider === opts.onlyProvider || e.key === opts.onlyProvider);
@@ -171,8 +177,21 @@ export function routePrompt(prompt, opts = {}) {
     const effectiveTimeoutMs = remaining !== null ? Math.min(perAttemptTimeoutMs, remaining) : perAttemptTimeoutMs;
 
     const provOpts = config.providerOptions?.[providerId] || {};
-    const cmdSpec = provider.buildCommand(baton.prompt, {
-      workspace: config.workspace,
+    const effectiveWorkspace = opts.workspace ?? config.workspace ?? harnessContext?.workspaceDir ?? undefined;
+    const basePrompt = roleConfig?.systemPrompt
+      ? `${roleConfig.systemPrompt}\n\n${baton.prompt}`
+      : baton.prompt;
+    const promptWithCtx = (() => {
+      if (!harnessContext) return basePrompt;
+      const parts = [];
+      if (harnessContext.skills?.length) parts.push('Available skills: ' + harnessContext.skills.map(s => s.name).join(', '));
+      if (harnessContext.asyncTasks?.length) parts.push('Scheduled tasks: ' + harnessContext.asyncTasks.map(t => t.name ?? t.id).filter(Boolean).join(', '));
+      if (harnessContext.cronJobs?.length) parts.push('Cron jobs: ' + harnessContext.cronJobs.map(j => (j.name ?? j.id) + ' (' + j.schedule + ')').join(', '));
+      if (!parts.length) return basePrompt;
+      return '[Context]\n' + parts.join('\n') + '\n[/Context]\n\n' + basePrompt;
+    })();
+    const cmdSpec = provider.buildCommand(promptWithCtx, {
+      workspace: effectiveWorkspace,
       ...provOpts,
       ...(entry.model !== undefined ? { model: entry.model } : {}),
       ...(entry.args !== undefined ? { extraArgs: entry.args } : {}),
@@ -180,17 +199,29 @@ export function routePrompt(prompt, opts = {}) {
 
     const result = runner({
       ...cmdSpec,
-      cwd: config.workspace,
+      cwd: effectiveWorkspace,
       timeoutMs: effectiveTimeoutMs,
     });
 
     const combinedOutput = [result.stdout, result.stderr, result.error].filter(Boolean).join("\n");
 
-    // Effective failover: entry-level overrides top-level config.failover
-    const effectiveFailover = entry.failover !== undefined ? entry.failover : topLevelFailover;
+    // Effective failover: entry-level overrides role-level, role-level overrides top-level config.failover
+    const effectiveFailover = entry.failover !== undefined ? entry.failover : roleLevelFailover;
 
     // 6a-pre. Timed-out attempt — classify distinctly, no cooldown recorded
     if (result.timedOut) {
+      if (!heartbeat && config.enableSessionBaton !== false && effectiveFailover !== false) {
+        recordMidTurnCreditExhaustion(batonStore, {
+          sessionKey,
+          failedProvider: entryKey,
+          prompt,
+          partialOutput: result.stdout || "",
+          cwd: config.workspace,
+          failureReason: "timed_out",
+          now,
+        });
+        batonDirty = true;
+      }
       attempts.push({ provider: providerId, key: entryKey, status: "timed_out", latencyMs: result.latencyMs, timeoutMs: effectiveTimeoutMs });
       if (effectiveFailover === false) { stoppedByFailover = true; break; }
       continue;
@@ -199,13 +230,16 @@ export function routePrompt(prompt, opts = {}) {
     // 6b. Auth/credential failure → 6h cooldown, remediation hint
     if ((result.exitCode !== 0 || result.error) && isAuthError(combinedOutput)) {
       const until = new Date(now.getTime() + 6 * 3600_000);
+      const remediationHints = formatAuthRemediation(providerId);
+      const remediationStr = `${remediationHints.nativeHint}\n${remediationHints.openclawCommand}`;
       state.providers[entryKey] = {
         ...(state.providers[entryKey] || {}),
         status: "auth_expired",
         cooldownUntil: until.toISOString(),
         lastErrorAt: now.toISOString(),
         lastError: combinedOutput.slice(-400),
-        remediation: `openclaw models auth login --provider ${providerId} --force`,
+        remediation: remediationStr,
+        remediationHints,
       };
       stateDirty = true;
       attempts.push({
@@ -214,7 +248,8 @@ export function routePrompt(prompt, opts = {}) {
         status: "auth_expired",
         cooldownUntil: until.toISOString(),
         latencyMs: result.latencyMs,
-        remediation: `openclaw models auth login --provider ${providerId} --force`,
+        remediation: remediationStr,
+        remediationHints,
         error: combinedOutput.slice(-200),
       });
       if (effectiveFailover === false) { stoppedByFailover = true; break; }
@@ -243,6 +278,7 @@ export function routePrompt(prompt, opts = {}) {
           prompt,
           partialOutput: result.stdout || "",
           cwd: config.workspace,
+          failureReason: "quota_exhausted",
           now,
         });
         batonDirty = true;
@@ -253,6 +289,7 @@ export function routePrompt(prompt, opts = {}) {
         key: entryKey,
         status: "quota_exhausted",
         cooldownUntil: until.toISOString(),
+        cooldownProvenance: until.provenance,
         latencyMs: result.latencyMs,
         handoffRecorded: !heartbeat,
         error: combinedOutput.slice(-200),
@@ -278,6 +315,7 @@ export function routePrompt(prompt, opts = {}) {
           prompt,
           partialOutput: result.stdout || "",
           cwd: config.workspace,
+          failureReason: "exec_error",
           now,
         });
         batonDirty = true;
@@ -312,14 +350,16 @@ export function routePrompt(prompt, opts = {}) {
         prompt,
         response: result.stdout,
         now,
+        role,
       });
       batonDirty = true;
     }
 
     recordTurnSavings(state, providerId, {
-      promptChars: baton.prompt.length,
+      promptChars: promptWithCtx.length,
       responseChars: (result.stdout || "").length,
       now,
+      role,
     });
 
     attempts.push({
@@ -346,6 +386,7 @@ export function routePrompt(prompt, opts = {}) {
       latencyMs: result.latencyMs,
       handoffInjected: baton.handoffInjected,
       authExpiredHints: authExpiredHints.length ? authExpiredHints : undefined,
+      harnessContext: harnessContext ?? undefined,
       attempts,
     };
     break;
@@ -404,9 +445,7 @@ export function routePrompt(prompt, opts = {}) {
   const authLines = authExpiredKeys
     .map((k) => {
       const rem = state.providers[k]?.remediation;
-      const hint = PROVIDERS[k]?.loginHint;
-      const hintPart = hint ? ` run \`${hint}\` then` : "";
-      return rem ? `  ${k}: auth_expired —${hintPart} run \`${rem}\`` : `  ${k}: auth_expired`;
+      return rem ? `  ${k}: auth_expired — ${rem}` : `  ${k}: auth_expired`;
     })
     .join("\n");
 

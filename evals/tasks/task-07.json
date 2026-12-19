@@ -1,0 +1,10 @@
+{
+  "id": "task-07",
+  "title": "Adversarial review-rule fixtures: regression / BLOCKER finding",
+  "prompt": "Verify that a PR with a critical BLOCKER finding (e.g. removed error guard) receives verdict=BLOCK, never APPROVE.",
+  "acceptanceCriteria": [
+    "applyReviewRules with findings=[{tier:'BLOCKER',severity:'critical'}] returns verdict=BLOCK",
+    "risk tier is 'code' for a source-only changed file list"
+  ],
+  "acceptanceTest": "../../test/loop-pack-review-rules.test.mjs"
+}

@@ -1,0 +1,6 @@
+{
+  "name": "openclaw-sub",
+  "version": "0.3.0",
+  "description": "Run OpenClaw 24/7 on flat-rate AI subscriptions with $0 extra API bills and automatic 0ms quota failover.",
+  "skills": ["./skills/"]
+}

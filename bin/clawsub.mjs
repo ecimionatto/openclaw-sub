@@ -1,16 +1,22 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
 import {
+  compactBatonSession,
   getSessionBaton,
   loadBatonStore,
   saveBatonStore,
 } from "../src/baton.mjs";
 import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
-import { PROVIDERS, detectBinary, inspectProvider } from "../src/providers.mjs";
+import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard, TIERED_PROVIDER_MODELS } from "../src/onboarding.mjs";
+import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation } from "../src/providers.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import {
   formatShortStatus,
+  getConfigPath,
   getDefaultStateDir,
   getProviderCooldown,
   loadConfig,
@@ -30,8 +36,13 @@ import { installSystemdService } from "../src/ubuntu-systemd.mjs";
 import { evalMetrics } from "../src/eval/metrics.mjs";
 import { evalDashboard } from "../src/eval/dashboard.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
+import { runEval, normalizeProvider } from "../src/eval.mjs";
+import { runMandatoryChecks } from "../src/loop-pack.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
+import { fileURLToPath } from "node:url";
+import { createBackup, planRestore, pruneBackups, readBackupManifest, restoreBackup, scheduleBackup } from "../src/backup.mjs";
+const __clawsubPath = fileURLToPath(import.meta.url);
 
 function printHelp() {
   console.log(`🦞 clawsub (openclaw-sub v${CLAWSUB_VERSION})
@@ -39,20 +50,26 @@ Run OpenClaw 24/7 on flat-rate AI subscriptions (Claude, Codex, Antigravity/Gemi
 
 Usage:
   clawsub loop init [--workspace <path>] [--dry-run] [--force]
-  clawsub init [--chain claude,codex,agy] [--workspace <path>] [--install-openclaw] [--openclaw-version <ver>] [--install-skill] [--probe]
+  clawsub init [--chain claude,codex,agy] [--role worker=claude,codex] [--workspace <path>] [--install-openclaw] [--openclaw-version <ver>] [--install-skill] [--probe]
+  clawsub init --wizard [--providers claude,codex,agy] [--workspace <path>] [--non-interactive] [--json] [--dry-run]
   clawsub install-ubuntu [--openclaw-version <ver>] [--chain claude,codex,agy] [--dry-run]
   clawsub install-systemd [--enable] [--migrate] [--dry-run]
   clawsub install-skill [--workspace <path>] [--global]
   clawsub version [--json]
   clawsub status [--short] [--json]
-  clawsub baton [--session <key>] [--clear] [--json]
-  clawsub doctor [--json]
+  clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
+  clawsub doctor [--json] [--probe]
   clawsub savings [--json]
+  clawsub eval [--cases <file>] [--models <list>] [--apply] [--dry-run] [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
   clawsub eval replay --task <id> [--tasks-dir <dir>] [--json] --dry-run
-  clawsub run [--session <key>] <prompt>
+  clawsub eval gate --findings <json> [--behind-main] [--json]
+  clawsub run [--role <name>] [--session <key>] <prompt>
   clawsub exec <provider> [--session <key>] [--] <prompt>
   clawsub test [--chain claude,codex,agy]
+  clawsub backup [--output <file.tar.gz>] [--include-secrets] [--keep <N>]
+  clawsub backup --schedule <daily|weekly> [--keep <N>] [--dry-run]
+  clawsub restore <file.tar.gz> [--dry-run] [--yes] [--workspace <path>]
   clawsub uninstall [--dry-run]
   clawsub reset [provider]
   clawsub help
@@ -95,6 +112,61 @@ function parseFlags(argv) {
   return { positional, flags };
 }
 
+const API_KEY_ENV = {
+  claude: 'ANTHROPIC_API_KEY',
+  codex: 'OPENAI_API_KEY',
+  agy: 'GOOGLE_AI_API_KEY',
+};
+
+const DEFAULT_MODELS = {
+  claude: "claude-3-5-sonnet",
+  codex: "gpt-4o",
+  agy: "gemini-2.0-flash",
+  ollama: "llama3.2",
+};
+
+function discoverModel(id, homeDir) {
+  try {
+    if (id === "claude") {
+      const p = path.join(homeDir, ".claude.json");
+      if (fs.existsSync(p)) {
+        const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+        return cfg?.primaryModel ?? cfg?.model ?? null;
+      }
+    } else if (id === "codex") {
+      const p = path.join(homeDir, ".codex", "config.json");
+      if (fs.existsSync(p)) {
+        const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+        return cfg?.model ?? null;
+      }
+    } else if (id === "agy") {
+      for (const sub of [path.join(".gemini", "config.json"), path.join(".agy", "config.json")]) {
+        const p = path.join(homeDir, sub);
+        if (fs.existsSync(p)) {
+          const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+          if (cfg?.model) return cfg.model;
+        }
+      }
+    } else if (id === "ollama") {
+      return DEFAULT_MODELS.ollama;
+    }
+  } catch {
+    // ignore read/parse errors
+  }
+  return null;
+}
+
+function verifyModelCandidates(id, { homeDir, timeoutMs }) {
+  const tiered = TIERED_PROVIDER_MODELS[id];
+  if (!tiered) return null;
+  const strongOk = probeProvider(id, { homeDir, timeoutMs, model: tiered.strong }).status === "success";
+  const fastOk = probeProvider(id, { homeDir, timeoutMs, model: tiered.fast }).status === "success";
+  // Return empty verification object (not null) so buildRoleMatrix knows probes ran and failed,
+  // rather than treating it as "verification never attempted" and falling back to tiered defaults.
+  if (!strongOk && !fastOk) return { strong: null, fast: null };
+  return { strong: strongOk ? tiered.strong : null, fast: fastOk ? tiered.fast : null };
+}
+
 function readStdinIfPiped() {
   if (process.stdin.isTTY) return "";
   try {
@@ -104,7 +176,197 @@ function readStdinIfPiped() {
   }
 }
 
+function cmdInitWizard(flags) {
+  const stateDir = getDefaultStateDir();
+  const homeDir = flags._homeDir ?? os.homedir();
+  // Only use --workspace when it was given a string value; a bare --workspace (boolean true) or
+  // absent flag should let captureHarnessContext discover the OpenClaw-configured workspace instead.
+  const workspaceDir = typeof flags.workspace === "string" ? flags.workspace : null;
+  const dryRun = !!flags["dry-run"];
+  const json = !!flags.json;
+  const interactive = !flags["non-interactive"] && process.stdin.isTTY;
+
+  // Validate and deduplicate providers against known registry — prevents prototype-inherited names and dupes
+  const VALID_PROVIDER_KEYS = new Set(Object.keys(PROVIDERS));
+  const rawIds = flags.providers
+    ? String(flags.providers).split(",").map((s) => s.trim()).filter((s) => s.length > 0)
+    : ["claude", "codex", "agy"];
+  const unknownIds = rawIds.filter((id) => !VALID_PROVIDER_KEYS.has(id));
+  const providerList = [...new Set(rawIds.filter((id) => VALID_PROVIDER_KEYS.has(id)))];
+
+  if (providerList.length === 0) {
+    const msg = `no valid providers. Valid options: ${[...VALID_PROVIDER_KEYS].join(", ")}`;
+    if (json) {
+      console.log(JSON.stringify({ ok: false, error: msg }));
+    } else {
+      console.error(`Error: ${msg}`);
+    }
+    process.exit(1);
+  }
+
+  if (!json) {
+    if (unknownIds.length > 0) {
+      // Don't echo raw unknown values — a pasted credential could appear in diagnostics
+      console.warn(`Warning: ${unknownIds.length} unknown provider(s) ignored`);
+    }
+    console.log(`🦞 clawsub v${CLAWSUB_VERSION} — Guided Onboarding Wizard\n`);
+    console.log(`Probing ${providerList.length} provider(s): ${providerList.join(", ")}`);
+  }
+
+  // Both dry-run and live mode run an authenticated probe; dry-run uses a shorter timeout.
+  const probeResults = providerList.map((id) => {
+    try {
+      const info = inspectProvider(id, { homeDir });
+      if (!info.installed) {
+        return { id, ok: false, error: `not installed — ${PROVIDERS[id]?.installHint ?? "see docs"}`, model: null, _status: "not_installed" };
+      }
+      const timeoutMs = dryRun ? 5000 : 15000;
+      const lp = probeProvider(id, { homeDir, timeoutMs });
+      const ok = lp.status === "success";
+      let model = null;
+      let verifiedModels = null;
+      if (ok) {
+        verifiedModels = verifyModelCandidates(id, { homeDir, timeoutMs });
+        model = verifiedModels?.strong ?? verifiedModels?.fast ?? null;
+      }
+      const prov = PROVIDERS[id];
+      let error = null;
+      if (!ok) {
+        if (lp.status === "auth") error = `auth required — run: ${prov?.loginHint ?? id + " login"}`;
+        else if (lp.status === "timeout") error = `probe timed out`;
+        else error = `not installed — ${prov?.installHint ?? "see docs"}`;
+      }
+      return { id, ok, error, model, verifiedModels, _status: lp.status };
+    } catch {
+      return { id, ok: false, error: `probe failed for ${id}`, model: null, _status: "unavailable" };
+    }
+  });
+
+  if (!json) {
+    for (const r of probeResults) {
+      const badge = r.ok ? "✓" : "✗";
+      console.log(`  ${badge} ${r.id.padEnd(8)} — ${r.ok ? `auth OK${r.model ? ` (${r.model})` : ""}` : r.error}`);
+      if (!r.ok && r._status === "auth" && interactive) {
+        const prov = PROVIDERS[r.id];
+        const envKey = API_KEY_ENV[r.id];
+        if (envKey) {
+          process.stderr.write(`    → Paste your ${envKey} and press Enter (or just Enter to skip): `);
+          try {
+            const res = spawnSync("bash", ["-c", "read -rs t && printf '%s' \"$t\""], { stdio: ["inherit", "pipe", "inherit"], timeout: 60000 });
+            const token = res.stdout?.toString().trim();
+            if (token) {
+              process.env[envKey] = token;
+              const retry = probeProvider(r.id, { homeDir, timeoutMs: 15000 });
+              if (retry.status === "success") {
+                r.ok = true;
+                r.error = null;
+                r.verifiedModels = verifyModelCandidates(r.id, { homeDir, timeoutMs: 15000 });
+                r.model = r.verifiedModels?.strong ?? r.verifiedModels?.fast ?? null;
+                r._status = "success";
+                console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after token entry${r.model ? ` (${r.model})` : ""}`);
+              }
+            }
+          } catch { /* stdin not available */ }
+        } else if (prov?.loginHint) {
+          process.stderr.write(`    → Attempting login: ${prov.loginHint}\n`);
+          try {
+            const loginResult = spawnSync("bash", ["-c", `${prov.loginHint} --no-browser 2>/dev/null || ${prov.loginHint}`], { stdio: "inherit", timeout: 30000 });
+            if (loginResult.status === 0) {
+              const retry = probeProvider(r.id, { homeDir, timeoutMs: 15000 });
+              if (retry.status === "success") {
+                r.ok = true;
+                r.error = null;
+                r.verifiedModels = verifyModelCandidates(r.id, { homeDir, timeoutMs: 15000 });
+                r.model = r.verifiedModels?.strong ?? r.verifiedModels?.fast ?? null;
+                r._status = "success";
+                console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after login${r.model ? ` (${r.model})` : ""}`);
+              }
+            }
+          } catch { /* command unavailable */ }
+          if (!r.ok) {
+            process.stderr.write(`    → Press Enter after completing login to retry... `);
+            try {
+              spawnSync("bash", ["-c", "read -r _"], { stdio: ["inherit", "inherit", "inherit"], timeout: 60000 });
+              const retry = probeProvider(r.id, { homeDir, timeoutMs: 15000 });
+              if (retry.status === "success") {
+                r.ok = true;
+                r.error = null;
+                r.verifiedModels = verifyModelCandidates(r.id, { homeDir, timeoutMs: 15000 });
+                r.model = r.verifiedModels?.strong ?? r.verifiedModels?.fast ?? null;
+                r._status = "success";
+                console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after retry${r.model ? ` (${r.model})` : ""}`);
+              }
+            } catch { /* stdin not available */ }
+          }
+        }
+      }
+    }
+  }
+
+  // Plan first (pure, no FS writes) so preview can be shown before any commit
+  const plan = planWizard({ homeDir, workspaceDir, probeResults });
+
+  if (!plan.ok) {
+    if (json) {
+      if (plan.matrix) {
+        console.log(JSON.stringify({ ok: true, preview: true, dryRun, matrix: plan.matrix, harnessContext: plan.harnessContext }));
+      }
+      console.log(JSON.stringify({ ok: false, error: plan.error }));
+    } else {
+      console.error(`\nError: ${plan.error}`);
+    }
+    process.exit(1);
+  }
+
+  // Emit full sanitized preview BEFORE any backup or config write (both human and JSON mode)
+  if (!json) {
+    console.log("\n" + formatWizardPreview({ matrix: plan.matrix, harnessContext: plan.harnessContext, dryRun }));
+  } else {
+    console.log(JSON.stringify({ ok: true, preview: true, dryRun, matrix: plan.matrix, harnessContext: plan.harnessContext }));
+  }
+
+  if (dryRun) {
+    if (!json) console.log("\n(dry-run) No files written.");
+    return;
+  }
+
+  // Commit phase — pass pre-computed plan so the written config is exactly what was previewed
+  const result = runWizard({ homeDir, workspaceDir, stateDir, dryRun: false, providers: providerList, probeResults, interactive, plan });
+
+  if (!result.ok) {
+    if (json) {
+      console.log(JSON.stringify({ ok: false, error: result.error }));
+    } else {
+      console.error(`\nError: ${result.error}`);
+    }
+    process.exit(1);
+  }
+
+  if (!json) {
+    console.log(`\n✓ Config written to: ${stateDir}/clawsub.json`);
+    if (result.backupPath) console.log(`✓ Backup: ${result.backupPath}`);
+  } else {
+    console.log(JSON.stringify({ ok: true, dryRun: false, matrix: result.matrix, harnessContext: result.harnessContext, backupPath: result.backupPath ?? null }));
+  }
+}
+
 function cmdInit(flags) {
+  if (flags.wizard) {
+    cmdInitWizard(flags);
+    return;
+  }
+  if (flags.role === true) {
+    console.error("--role must be in format name=chain (e.g. --role worker=claude,codex), got no value");
+    process.exit(1);
+  }
+  if (Array.isArray(flags.role)) {
+    for (const r of flags.role) {
+      if (typeof r !== "string") {
+        console.error("--role must be in format name=chain (e.g. --role worker=claude,codex), got no value");
+        process.exit(1);
+      }
+    }
+  }
   const stateDir = getDefaultStateDir();
   let existing;
   try {
@@ -138,6 +400,41 @@ function cmdInit(flags) {
   const workspace = flags.workspace || existing.workspace || process.cwd();
   const openclawVersion = flags["openclaw-version"] || "latest";
 
+  const { chainEntries: _ce, roles: _roles, ...existingClean } = existing;
+  const roleFlags = flags.role
+    ? (Array.isArray(flags.role) ? flags.role : [flags.role])
+    : [];
+  for (const rf of roleFlags) {
+    if (!rf.includes("=")) {
+      console.error(`--role must be in format name=chain (e.g. --role worker=claude,codex), got: ${JSON.stringify(rf)}`);
+      process.exit(1);
+    }
+  }
+  const initRoles = roleFlags.length > 0
+    ? Object.assign(Object.create(null), _roles || {})
+    : (_roles ? Object.assign(Object.create(null), _roles) : null);
+  for (const rf of roleFlags) {
+    const eqIdx = rf.indexOf("=");
+    const roleName = rf.slice(0, eqIdx).trim();
+    const roleChainRaw = rf.slice(eqIdx + 1).trim().split(",").map((s) => s.trim()).filter(Boolean);
+    if (!roleName) {
+      console.error("--role name cannot be empty");
+      process.exit(1);
+    }
+    if (roleChainRaw.length === 0) {
+      console.error(`--role "${roleName}" chain cannot be empty`);
+      process.exit(1);
+    }
+    const knownProviders = Object.keys(PROVIDERS);
+    for (const p of roleChainRaw) {
+      if (!knownProviders.includes(p)) {
+        console.error(`--role "${roleName}" references unknown provider "${p}". Known: ${knownProviders.join(", ")}`);
+        process.exit(1);
+      }
+    }
+    initRoles[roleName] = { chain: roleChainRaw };
+  }
+
   console.log(`🦞 clawsub v${CLAWSUB_VERSION} — OpenClaw on Flat-Rate AI Subscriptions ($0 API Bill)\n`);
 
   let oc = detectBinary("openclaw");
@@ -167,7 +464,7 @@ function cmdInit(flags) {
   const inspected = chainProviderIds.map((id) => inspectProvider(id));
   for (const p of inspected) {
     const binBadge = p.installed ? "✓" : "✗";
-    const authBadge = p.authenticated ? "logged in" : "needs login";
+    const authBadge = p.configured ? "configured" : "needs login";
     console.log(
       `  ${binBadge} ${p.id.padEnd(7)} (${p.name}) — ${
         p.installed ? `${p.version} · ${authBadge}` : `missing (install: ${p.installHint})`
@@ -175,7 +472,7 @@ function cmdInit(flags) {
     );
   }
 
-  const readyCount = inspected.filter((p) => p.installed && p.authenticated).length;
+  const readyCount = inspected.filter((p) => p.installed && p.configured).length;
   if (readyCount === 1 && !chainProviderIds.includes("agy") && !chainProviderIds.includes("ollama")) {
     console.log(
       "\n  💡 Tip: You have 1 paid subscription CLI configured. Add `agy` (Google Gemini/Antigravity free tier) or `ollama` via `--chain claude,agy` for automatic $0 failover when your 5-hour quota window hits."
@@ -183,13 +480,38 @@ function cmdInit(flags) {
   }
 
   console.log("\n[3/5] Writing Subscription-Saver Config, Cooldown Shims & Version Snapshot...");
-  const { chainEntries: _ce, ...existingClean } = existing;
+  let rolesForSave;
+  if (initRoles !== null && Object.entries(initRoles).length > 0) {
+    const safe = Object.create(null);
+    for (const [k, v] of Object.entries(initRoles)) {
+      safe[k] = {
+        chain: v.chainEntries
+          ? v.chainEntries.map(e => {
+              const hasExtras = e.failover !== undefined || e.optional || (e.args && e.args.length > 0);
+              if (hasExtras) {
+                const obj = { provider: e.provider };
+                if (e.model !== undefined) obj.model = e.model;
+                if (e.optional) obj.optional = e.optional;
+                if (e.failover !== undefined) obj.failover = e.failover;
+                if (e.args && e.args.length > 0) obj.args = e.args;
+                return obj;
+              }
+              return e.model ? `${e.provider}:${e.model}` : e.provider;
+            })
+          : (v.chain || []),
+        ...(v.failover !== undefined ? { failover: v.failover } : {}),
+        ...(v.systemPrompt !== undefined ? { systemPrompt: v.systemPrompt } : {}),
+      };
+    }
+    rolesForSave = safe;
+  }
   const saved = saveConfig(
     {
       ...existingClean,
       chain: requestedChain,
       failover: normalized.failover,
       workspace,
+      ...(rolesForSave ? { roles: rolesForSave } : {}),
     },
     stateDir
   );
@@ -403,12 +725,12 @@ function cmdStatus(flags) {
       subscription: info.subscription,
       version: info.version,
       installed: info.installed,
-      authenticated: info.authenticated,
+      configured: info.configured,
       status: pState.status === "auth_expired"
         ? "auth_expired"
         : cd.coolingDown
         ? `cooling_down (resets ${cd.until}, ~${cd.remainingMinutes}m)`
-        : info.installed && info.authenticated
+        : info.installed && info.configured
         ? "ready"
         : "not_ready",
       loginHint: pState.status === "auth_expired" ? (PROVIDERS[id]?.loginHint ?? null) : null,
@@ -451,8 +773,15 @@ function cmdStatus(flags) {
   console.log(`Workspace:           ${config.workspace}`);
   console.log(`Last Active CLI:     ${state.lastActiveProvider || "(none yet)"}`);
   console.log(`Quiet Windows:       ${(config.quietWindows || []).join(", ") || "none"}`);
-  console.log(`Quota Reservation:   ${(config.quotaReservationWindows || []).join(", ") || "none"}\n`);
-  console.log("Providers:");
+  console.log(`Quota Reservation:   ${(config.quotaReservationWindows || []).join(", ") || "none"}`);
+  if (config.roles && Object.keys(config.roles).length > 0) {
+    console.log(`\nConfigured Roles:`);
+    for (const [roleName, roleCfg] of Object.entries(config.roles)) {
+      const roleChain = (roleCfg.chainEntries || roleCfg.chain || []).map((e) => (typeof e === "string" ? e : e.key)).join(" -> ");
+      console.log(`  • ${roleName}: ${roleChain}`);
+    }
+  }
+  console.log("\nProviders:");
   for (const r of rows) {
     const latency = r.lastLatencyMs ? ` (${r.lastLatencyMs}ms)` : "";
     const loginInfo = r.loginHint ? ` — run \`${r.loginHint}\`` : "";
@@ -478,7 +807,7 @@ function cmdDoctor(flags) {
     )
   );
 
-  const report = runDoctor({ stateDir });
+  const report = runDoctor({ stateDir, probe: Boolean(flags.probe) });
 
   // Downgrade only the missing-binary case for optional providers
   const optionalNotInstalled = new Set(
@@ -516,11 +845,22 @@ function cmdDoctor(flags) {
     if (!p.installed && isOptional) {
       console.log(`Provider [${p.id}]${optTag}: ℹ not installed — optional CLI, skipped automatically`);
     } else {
+      const authLabel = p.probe
+        ? p.probe.status === "success"
+          ? "✓ authenticated (verified)"
+          : `✗ probe: ${p.probe.status}`
+        : p.configured
+        ? "configured (unverified)"
+        : "✗ not configured";
       console.log(
-        `Provider [${p.id}]${optTag}: ${p.installed ? `✓ ${p.version}` : "✗ missing"} · ${
-          p.authenticated ? "✓ authenticated" : "✗ not logged in"
-        } · ${p.headlessSafe ? "✓ headless-safe" : "⚠ check headless settings"}`
+        `Provider [${p.id}]${optTag}: ${p.installed ? `✓ ${p.version}` : "✗ missing"} · ${authLabel} · ${p.headlessSafe ? "✓ headless-safe" : "⚠ check headless settings"}`
       );
+      if (!p.configured) {
+        const { headlessLoginHint } = formatAuthRemediation(p.id);
+        if (headlessLoginHint) {
+          console.log(`    💡 Headless auth: ${headlessLoginHint}`);
+        }
+      }
     }
   }
 
@@ -573,8 +913,8 @@ function cmdTest(flags) {
     const id = chain[i];
     const token = i === 0 ? `${id.toUpperCase()}_DIRECT_OK` : `${id.toUpperCase()}_FALLBACK_OK`;
     const info = inspectProvider(id);
-    if (!info.installed || !info.authenticated) {
-      console.log(`  ⚠ [${id}] skipped (${!info.installed ? "not installed" : "not logged in"})`);
+    if (!info.installed || !info.configured) {
+      console.log(`  ⚠ [${id}] skipped (${!info.installed ? "not installed" : "not configured"})`);
       continue;
     }
     const res = routePrompt(`reply with exactly: ${token}`, {
@@ -612,6 +952,129 @@ function cmdUninstall(flags) {
   if (!dryRun) console.log("\nDone. clawsub artifacts removed.");
 }
 
+function cmdBackup(flags) {
+  const stateDir = getDefaultStateDir();
+  const config = (() => { try { return loadConfig(stateDir); } catch { return {}; } })();
+  const workspace = flags.workspace || config.workspace;
+  const dryRun = Boolean(flags["dry-run"]);
+  const schedule = flags.schedule;
+  let keep = 7;
+  if (flags.keep !== undefined) {
+    const str = String(flags.keep).trim();
+    const raw = parseInt(str, 10);
+    if (!Number.isSafeInteger(raw) || raw < 1 || String(raw) !== str) {
+      console.error(`Invalid --keep value: '${flags.keep}'. Must be a positive integer.`);
+      process.exit(1);
+    }
+    keep = raw;
+  }
+
+  if (schedule && schedule !== "daily" && schedule !== "weekly") {
+    console.error(`Invalid --schedule value: '${schedule}'. Use 'daily' or 'weekly'.`);
+    process.exit(1);
+  }
+
+  if (schedule) {
+    console.log(`🦞 clawsub backup --schedule ${schedule}${dryRun ? " (dry-run)" : ""}\n`);
+    const result = scheduleBackup({
+      schedule,
+      keep,
+      nodePath: process.execPath,
+      clawsubPath: __clawsubPath,
+      stateDir: stateDir,
+      dryRun,
+    });
+    if (dryRun) {
+      console.log(`  Cron entry that would be added:`);
+      console.log(`  ${result.cronLine}`);
+    } else {
+      console.log(`✓ Scheduled backup registered in crontab (${schedule}, keep=${keep}):`);
+      console.log(`  ${result.cronLine}`);
+    }
+    return;
+  }
+
+  if (!workspace) {
+    console.error("Cannot determine workspace: use --workspace <path> to specify the backup source.");
+    process.exit(1);
+  }
+
+  const useBackupsDir = flags.keep !== undefined;
+  const backupsDir = `${stateDir}/backups`;
+  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const outputPath = flags.output || (useBackupsDir
+    ? `${backupsDir}/clawsub-backup-${timestamp}.tar.gz`
+    : `${stateDir}/clawsub-backup-${timestamp}.tar.gz`);
+  const includeSecrets = Boolean(flags["include-secrets"]);
+
+  console.log(`🦞 clawsub backup\n`);
+  console.log(`  Workspace:  ${workspace}`);
+  console.log(`  Output:     ${outputPath}`);
+  if (!includeSecrets) console.log("  Secrets:    excluded (use --include-secrets to include)");
+
+  const result = createBackup({ stateDir, workspace, outputPath, includeSecrets });
+  console.log(`\n✓ Backup created: ${result.outputPath} (${result.fileCount} file(s))`);
+
+  if (useBackupsDir) {
+    const pruned = pruneBackups({ backupsDir, keep });
+    if (pruned.removed > 0) {
+      console.log(`✓ Pruned ${pruned.removed} old backup(s) (kept ${pruned.kept})`);
+    }
+    for (const { path: p, error } of pruned.errors) {
+      console.error(`✗ Failed to remove backup: ${p} — ${error}`);
+    }
+    if (pruned.errors.length > 0) process.exitCode = 1;
+  }
+}
+
+function cmdRestore(archivePath, flags) {
+  if (!archivePath) {
+    console.error("Usage: clawsub restore <file.tar.gz> [--dry-run] [--yes] [--workspace <path>]");
+    process.exit(1);
+  }
+  const stateDir = getDefaultStateDir();
+  const config = fs.existsSync(getConfigPath(stateDir))
+    ? (() => { try { return loadConfig(stateDir); } catch { return {}; } })()
+    : {};
+  let workspace = flags.workspace || config.workspace;
+  if (!workspace) {
+    try {
+      workspace = readBackupManifest({ archivePath }).workspace;
+    } catch (e) {
+      console.error(`Cannot read workspace from archive manifest: ${e.message}`);
+    }
+  }
+  if (!workspace) {
+    console.error("Cannot determine workspace: use --workspace <path> to specify the restore destination.");
+    process.exit(1);
+  }
+  const dryRun = Boolean(flags["dry-run"]);
+
+  if (dryRun) {
+    console.log(`🦞 clawsub restore (dry-run)\n`);
+    const result = restoreBackup({ archivePath, stateDir, workspace, dryRun: true });
+    for (const entry of result.plan) {
+      const icon = entry.status === "new" ? "+" : entry.status === "overwrite" ? "~" : "=";
+      console.log(`  [${icon}] ${entry.status.padEnd(9)}  ${entry.absPath}`);
+    }
+    return;
+  }
+
+  if (!flags.yes) {
+    console.error("Add --yes to confirm restore (this will overwrite existing files).");
+    console.error("Use --dry-run to preview the plan first.");
+    process.exit(1);
+  }
+
+  console.log(`🦞 clawsub restore\n`);
+  const result = restoreBackup({ archivePath, stateDir, workspace });
+  console.log(`  ✓ Safety backup:  ${result.safetyBackupPath}`);
+  for (const p of result.restored) {
+    console.log(`  ✓ Restored:       ${p}`);
+  }
+  console.log(`\n✓ Restore complete (${result.restored.length} file(s))`);
+}
+
 function cmdReset(targetProvider) {
   const stateDir = getDefaultStateDir();
   const state = loadState(stateDir);
@@ -643,16 +1106,78 @@ function cmdSavings(flags) {
   }
   console.log(`Total Turns Routed:  ${result.turnsTracked}`);
   console.log(`Days Tracked:        ${result.daysTracked}`);
-  console.log(`Total API Cost Saved: $${result.totalSavedUsd.toFixed(4)}`);
-  console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
-  console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
+  const pricedCount = result.byProvider.filter((p) => p.pricingKnown).length;
+  const unpricedCount = result.byProvider.filter((p) => !p.pricingKnown).length;
+  if (pricedCount === 0) {
+    console.log(`Est. API-Equiv. Cost: unavailable (no pricing data for tracked providers)`);
+  } else if (unpricedCount > 0) {
+    console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (priced providers only; subscription fees & cache overhead excluded)`);
+  } else {
+    console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (subscription fees & cache overhead excluded)`);
+  }
+  if (pricedCount === 0) {
+    console.log(`Daily Average:        unavailable`);
+    console.log(`Monthly Projection:   unavailable\n`);
+  } else {
+    console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
+    console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
+  }
   console.log("By Provider:");
   for (const p of result.byProvider) {
+    const savedStr = p.savedUsd !== null ? `$${p.savedUsd.toFixed(4)} est. API-equiv.` : "pricing unknown";
     console.log(
       `  • ${p.provider.padEnd(8)} (${p.label}): ${p.turnCount} turns, ` +
-        `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens → $${p.savedUsd.toFixed(4)} saved`
+        `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens → ${savedStr}`
     );
   }
+  if (flags["by-role"]) {
+    console.log("\nBy Role:");
+    if (!result.byRole || result.byRole.length === 0) {
+      console.log("  No role-based data recorded yet.");
+    } else {
+      for (const r of result.byRole) {
+        console.log(`  • ${r.role.padEnd(12)}: ${r.turnCount} turns, ${r.promptChars} prompt chars, ${r.responseChars} response chars`);
+      }
+    }
+  }
+}
+
+// Production runner for clawsub eval: invokes each provider binary with the prompt and measures latency
+function makeCliRunner({ timeoutMs = 30_000 } = {}) {
+  return function runModel(model, prompt) {
+    const normalizedProvider = normalizeProvider(model.provider);
+    const providerDef = PROVIDERS[normalizedProvider];
+    if (!providerDef || !providerDef.buildCommand) {
+      return { output: "", error: `no provider definition for ${model.provider}`, exitCode: 127, timedOut: false, spawnErrorCode: null, signal: null, latencyMs: 0 };
+    }
+    const parts = model.id.split("/");
+    const opts = parts.length > 1 ? { model: parts.slice(1).join("/") } : {};
+    const { command, args, input } = providerDef.buildCommand(prompt, opts);
+    const start = Date.now();
+    const res = spawnSync(command, args, {
+      input: input !== undefined ? input : undefined,
+      timeout: timeoutMs,
+      encoding: "utf8",
+      maxBuffer: 1024 * 1024,
+    });
+    const latencyMs = Date.now() - start;
+    const timedOut = res.error?.code === "ETIMEDOUT";
+    // ENOBUFS: buffer overflow — process may have exited 0 but output is truncated; treat as unavailable
+    const isEnobufs = res.error?.code === "ENOBUFS";
+    const isSpawnError = !!(res.error && !timedOut && !isEnobufs && res.status === null);
+    const signalKill = !isSpawnError && !timedOut && !isEnobufs && res.signal != null;
+    const spawnErrMsg = isSpawnError ? `spawn failed: ${res.error.code}` : "";
+    const signalMsg = signalKill ? `signal: ${res.signal}` : "";
+    return {
+      output: isEnobufs ? "" : (res.stdout || ""),
+      error: isEnobufs ? "spawn failed: ENOBUFS" : (spawnErrMsg || signalMsg || res.stderr || (res.error ? res.error.message : "")),
+      exitCode: isEnobufs ? -1 : isSpawnError ? 127 : (res.status ?? -1),
+      timedOut,
+      spawnErrorCode: isEnobufs ? "ENOBUFS" : isSpawnError ? (res.error?.code || null) : null,
+      signal: signalKill ? res.signal : null,
+      latencyMs,
+    };
+  };
 }
 
 function cmdLoopInit(flags) {
@@ -703,6 +1228,31 @@ function cmdBaton(flags) {
     return;
   }
 
+  if (flags.compact) {
+    let maxTurns = 2;
+    if (flags["max-turns"] !== undefined) {
+      const raw = String(flags["max-turns"]);
+      if (!/^\d+$/.test(raw)) {
+        console.error(`Error: --max-turns must be a positive integer, got: '${raw}'`);
+        process.exit(1);
+      }
+      maxTurns = Number(raw);
+      if (maxTurns < 1) {
+        console.error(`Error: --max-turns must be >= 1, got: ${maxTurns}`);
+        process.exit(1);
+      }
+    }
+    const result = compactBatonSession(sessionKey, { maxTurns, stateDir });
+    if (flags.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(
+        `✓ Compacted session '${sessionKey}': ${result.compacted} turns condensed, ${result.kept} turns kept`
+      );
+    }
+    return;
+  }
+
   const session = getSessionBaton(store, sessionKey);
   if (flags.json) {
     console.log(JSON.stringify(session, null, 2));
@@ -739,9 +1289,20 @@ function main() {
     return;
   }
 
-  const subcmd = positional[0] || "help";
+  const subcmd = positional[0];
 
-  if (subcmd === "help" || flags.help) {
+  if (process.argv.slice(2).length === 0) {
+    const stateDir = getDefaultStateDir();
+    if (fs.existsSync(getConfigPath(stateDir))) {
+      cmdStatus(flags);
+      console.log('\n💡 Run `clawsub init` to update settings, `clawsub doctor` to check health, or `clawsub help` for all commands.');
+    } else {
+      cmdInit(flags);
+    }
+    return;
+  }
+
+  if (!subcmd || subcmd === "help" || flags.help) {
     printHelp();
     return;
   }
@@ -797,6 +1358,16 @@ function main() {
     return;
   }
 
+  if (subcmd === "backup") {
+    cmdBackup(flags);
+    return;
+  }
+
+  if (subcmd === "restore") {
+    cmdRestore(positional[1], flags);
+    return;
+  }
+
   if (subcmd === "uninstall") {
     cmdUninstall(flags);
     return;
@@ -814,6 +1385,7 @@ function main() {
 
   if (subcmd === "eval") {
     const evalSubcmd = positional[1];
+
     if (evalSubcmd === "metrics") {
       if (!flags.log) {
         console.error("Usage: clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--by-reviewer] [--json]");
@@ -842,8 +1414,138 @@ function main() {
       evalReplay({ taskId: flags.task, tasksDir: flags["tasks-dir"], json: flags.json });
       return;
     }
+    if (evalSubcmd === "gate") {
+      if (!flags.findings) {
+        console.error("Usage: clawsub eval gate --findings <json> [--behind-main] [--json]");
+        process.exit(1);
+      }
+      let findings;
+      try {
+        findings = JSON.parse(flags.findings);
+        if (!Array.isArray(findings)) throw new Error("findings must be a JSON array");
+      } catch (e) {
+        console.error(`error: --findings must be a valid JSON array: ${e.message}`);
+        process.exit(1);
+      }
+      const behindMain = Boolean(flags["behind-main"]);
+      const verdict = runMandatoryChecks({ findings, behindMain });
+      if (flags.json) {
+        console.log(JSON.stringify(verdict ?? { verdict: null, reason: null }, null, 2));
+      } else {
+        if (verdict) {
+          console.log(`verdict: ${verdict.verdict}  reason: ${verdict.reason}`);
+        } else {
+          console.log("verdict: null (no mandatory check triggered)");
+        }
+      }
+      return;
+    }
+    if (!evalSubcmd) {
+      const forceDryRun = !!flags["dry-run"];
+      const doApply = Boolean(flags.apply) && !forceDryRun;
+      // benchmark runs for: (a) default invocation, (b) --apply, (c) --dry-run --apply
+      const shouldBenchmark = !forceDryRun || Boolean(flags.apply);
+      // plan-only (no runner) only for bare --dry-run with no --apply
+      const dryRunPlanOnly = forceDryRun && !flags.apply;
+
+      const result = runEval({
+        casesFile: flags.cases,
+        models: flags.models ? String(flags.models) : undefined,
+        dryRun: dryRunPlanOnly ? true : forceDryRun,
+        apply: doApply,
+        homeDir: undefined,
+        runner: shouldBenchmark ? makeCliRunner() : undefined,
+      });
+
+      if (result.error) {
+        console.error(`error: ${result.error}`);
+        process.exit(1);
+      }
+
+      if (flags.json) {
+        // Emit only primary/fallback fields to avoid exposing credentials in full config
+        if (result.dryRun && !result.scored) {
+          console.log(JSON.stringify({ dryRun: true, models: result.models, cases: result.cases, note: result.note }, null, 2));
+        } else {
+          const rec = result.recommendation;
+          const prevModel = result.applied?.previous?.agents?.defaults?.model || {};
+          const newModel = result.applied?.updated?.agents?.defaults?.model || {};
+          console.log(JSON.stringify({
+            dryRun: result.applied === null,
+            scored: result.scored.map((m) => ({
+              id: m.id,
+              available: m.available,
+              rubricPassRate: m.rubricPassRate,
+              latencyMs: m.latencyMs,
+              estimatedCostUsd: m.estimatedCostUsd,
+              qualityPerCost: m.qualityPerCost ?? null,
+              score: m.score,
+              hardGateReason: m.hardGateReason,
+            })),
+            recommendation: { primary: rec.primary?.id ?? null, fallbacks: rec.fallbacks.map((f) => f.id) },
+            applied: result.applied
+              ? {
+                  jsonPath: result.applied.jsonPath,
+                  backupPath: result.applied.backupPath,
+                  diff: {
+                    before: { primary: prevModel.primary ?? null, fallbacks: prevModel.fallbacks ?? [] },
+                    after: { primary: newModel.primary ?? null, fallbacks: newModel.fallbacks ?? [] },
+                  },
+                }
+              : null,
+          }, null, 2));
+        }
+      } else {
+        if (result.dryRun && !result.scored) {
+          console.log(`\u{1F9EA} clawsub eval (dry-run)\n`);
+          console.log(`Models:  ${result.models.join(", ")}`);
+          console.log(`Cases:   ${result.cases.join(", ")}`);
+          console.log(`\nNote: ${result.note}`);
+        } else {
+          const label = result.dryRun ? `\u{1F9EA} clawsub eval (dry-run — no writes)\n` : `\u{1F9EA} clawsub eval\n`;
+          console.log(label);
+          for (const m of result.scored) {
+            const gate = m.available ? "" : ` [REJECTED: ${m.hardGateReason}]`;
+            const rate = m.available ? ` rubric=${Math.round(m.rubricPassRate * 100)}%` : "";
+            const lat = m.available && m.latencyMs != null ? ` latency=${m.latencyMs}ms` : "";
+            const cost =
+              m.available && m.estimatedCostUsd != null
+                ? ` est_cost=$${m.estimatedCostUsd.toFixed(6)}`
+                : m.available
+                  ? " est_cost=unknown"
+                  : "";
+            const qpc = m.available
+              ? m.qualityPerCost != null
+                ? ` quality_per_cost=${m.qualityPerCost.toFixed(2)}`
+                : m.estimatedCostUsd === 0
+                  ? ` quality_per_cost=local(est)`
+                  : ` quality_per_cost=unknown`
+              : "";
+            const composite = m.available && m.score > 0 ? ` composite=${m.score.toFixed(2)}` : "";
+            console.log(`  ${m.available ? "✓" : "✗"} ${m.id}${rate}${lat}${cost}${qpc}${composite}${gate}`);
+          }
+          if (result.recommendation.primary) {
+            console.log(`\nRecommendation:`);
+            console.log(`  primary:   ${result.recommendation.primary.id}`);
+            console.log(`  fallbacks: ${result.recommendation.fallbacks.map((f) => f.id).join(", ") || "(none)"}`);
+          }
+          if (result.applied) {
+            const prevModel = result.applied.previous?.agents?.defaults?.model || {};
+            const newModel = result.applied.updated?.agents?.defaults?.model || {};
+            console.log(`\nApplied changes:`);
+            console.log(`  primary:   ${prevModel.primary || "(none)"} → ${newModel.primary}`);
+            const prevFb = (prevModel.fallbacks || []).join(", ") || "(none)";
+            const newFb = (newModel.fallbacks || []).join(", ") || "(none)";
+            console.log(`  fallbacks: ${prevFb} → ${newFb}`);
+            console.log(`\nConfig:  ${result.applied.jsonPath}`);
+            if (result.applied.backupPath) console.log(`Backup:  ${result.applied.backupPath}`);
+          }
+        }
+      }
+      return;
+    }
     console.error(`Unknown eval subcommand: ${evalSubcmd}`);
-    console.error("Available: metrics, replay");
+    console.error("Available: (no subcommand), gate, metrics, replay");
     process.exit(1);
   }
 
@@ -854,19 +1556,31 @@ function main() {
 
   if (subcmd === "run") {
     const VALID_ROLES = ["worker", "reviewer", "pm", "research"];
-    const role = typeof flags.role === "string" ? flags.role : null;
-    if (role && !VALID_ROLES.includes(role)) {
-      console.error(`error: unknown role "${role}"; valid roles: ${VALID_ROLES.join(", ")}`);
-      process.exit(1);
-    }
     const prompt = positional.slice(1).join(" ").trim() || readStdinIfPiped();
     if (!prompt) {
       console.error(`Usage: clawsub run [--role <${VALID_ROLES.join("|")}>] [--session <key>] <prompt>`);
       process.exit(1);
     }
+    if (flags.role === true) {
+      console.error("clawsub run --role requires a value (e.g. --role worker)");
+      process.exit(1);
+    }
+    if (Array.isArray(flags.role)) {
+      console.error("clawsub run --role may only be specified once");
+      process.exit(1);
+    }
+    if (typeof flags.role === "string" && !flags.role.trim()) {
+      console.error("clawsub run --role requires a non-empty, non-whitespace value");
+      process.exit(1);
+    }
+    const role = typeof flags.role === "string" ? flags.role.trim() : undefined;
+    if (role && !VALID_ROLES.includes(role)) {
+      console.error(`error: unknown role "${role}"; valid roles: ${VALID_ROLES.join(", ")}`);
+      process.exit(1);
+    }
     if (role) process.env.CLAWSUB_ROLE = role;
     const sessionKey = typeof flags.session === "string" ? flags.session : (role ?? "main");
-    const res = routePrompt(prompt, { sessionKey });
+    const res = routePrompt(prompt, { sessionKey, role });
     if (res.ok && res.provider) {
       process.env.CLAWSUB_CLI = res.provider;
       if (res.key && res.key.includes(":")) {
@@ -877,6 +1591,13 @@ function main() {
       for (const h of res.authExpiredHints) {
         const nativeCmd = h.loginHint ? ` run \`${h.loginHint}\` then` : "";
         process.stderr.write(`warning: [auth_expired] ${h.provider} —${nativeCmd} run \`${h.remediation}\`\n`);
+      }
+    }
+    if (res.attempts?.length) {
+      for (const a of res.attempts) {
+        if (a.status === "timed_out") {
+          process.stderr.write(`warning: [timed_out] ${a.key} timed out after ${a.latencyMs ?? "?"}ms (limit ${a.timeoutMs ?? "?"}ms)\n`);
+        }
       }
     }
     console.log(res.output);
