@@ -1942,7 +1942,7 @@ test("shared session baton passes context across models on credit exhaustion AND
   assert.ok(codexReceived);
   assert.match(codexReceived.prompt, /CLAWSUB SHARED SESSION BATON — HANDOFF TO CODEX/);
   assert.match(codexReceived.prompt, /We will use browser OAuth with zero API keys/);
-  assert.match(codexReceived.prompt, /Mid-Turn Credit Exhaustion Handoff from claude/);
+  assert.match(codexReceived.prompt, /Mid-Turn Handoff from claude/);
   assert.match(codexReceived.prompt, /Edited src\/state\.mjs/);
 
   // Turn 3 (after 7:00pm when claude's 5h credit window resets):
@@ -5388,7 +5388,7 @@ test("claude:opus -> claude:sonnet intra-provider baton handoff uses entryKey no
   const sonnetPrompt = capturedPrompts[1];
   assert.match(sonnetPrompt, /CLAWSUB SHARED SESSION BATON — HANDOFF TO CLAUDE:SONNET/);
   assert.match(sonnetPrompt, /Here is the plan/);
-  assert.match(sonnetPrompt, /Mid-Turn Credit Exhaustion Handoff from claude:opus/);
+  assert.match(sonnetPrompt, /Mid-Turn Handoff from claude:opus/);
   assert.equal(batonStore.sessions?.main?.pendingMidTurnHandoff, null, "handoff cleared on success");
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
@@ -5450,7 +5450,7 @@ test("exec_error mid-turn handoff: non-quota crash triggers recordMidTurnCreditE
   assert.equal(res.handoffInjected, true);
   assert.ok(codexReceivedPrompt, "codex must have been called");
   assert.match(codexReceivedPrompt, /CLAWSUB SHARED SESSION BATON — HANDOFF TO CODEX/);
-  assert.match(codexReceivedPrompt, /Mid-Turn Credit Exhaustion Handoff from claude/);
+  assert.match(codexReceivedPrompt, /Mid-Turn Handoff from claude/);
   assert.match(codexReceivedPrompt, /Partial: edited src\/foo\.mjs/);
   // Worktree snapshot: untracked file should appear in handoff prompt
   assert.match(codexReceivedPrompt, /new-work\.mjs/, "worktree untracked file must appear in handoff");
@@ -6911,4 +6911,161 @@ test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=0 omits gateway/systemd/linger 
   assert.ok(!out.includes("openclaw gateway install"), `ENABLE_SYSTEMD=0 must not run gateway install; got:\n${out.slice(0, 500)}`);
   assert.ok(!out.includes("clawsub install-systemd"), `ENABLE_SYSTEMD=0 must not run install-systemd; got:\n${out.slice(0, 500)}`);
   assert.ok(!out.includes("loginctl enable-linger"), `ENABLE_SYSTEMD=0 must not run loginctl; got:\n${out.slice(0, 500)}`);
+});
+
+// ── CS-79: failureReason wording, timed_out handoff, atomic baton ────────────
+
+test("recordMidTurnCreditExhaustion stores failureReason; defaults to quota_exhausted", () => {
+  const store = { sessions: {} };
+  recordMidTurnCreditExhaustion(store, { failedProvider: "claude", prompt: "do something" });
+  assert.equal(store.sessions.main.pendingMidTurnHandoff.failureReason, "quota_exhausted");
+
+  const store2 = { sessions: {} };
+  recordMidTurnCreditExhaustion(store2, { failedProvider: "claude", prompt: "do something", failureReason: "timed_out" });
+  assert.equal(store2.sessions.main.pendingMidTurnHandoff.failureReason, "timed_out");
+
+  const store3 = { sessions: {} };
+  recordMidTurnCreditExhaustion(store3, { failedProvider: "claude", prompt: "do something", failureReason: "exec_error" });
+  assert.equal(store3.sessions.main.pendingMidTurnHandoff.failureReason, "exec_error");
+});
+
+test("_buildHandoffResult header wording varies by failureReason", () => {
+  function makeStore(failureReason) {
+    const store = { sessions: {} };
+    recordMidTurnCreditExhaustion(store, { failedProvider: "claude", prompt: "task", failureReason });
+    return store;
+  }
+
+  const quotaHeader = buildSessionHandoffHeader(makeStore("quota_exhausted"), { targetProvider: "codex" });
+  assert.ok(quotaHeader, "quota_exhausted must produce a header");
+  assert.match(quotaHeader, /ran out of subscription credits/);
+  assert.match(quotaHeader, /quota_exhausted/);
+
+  const timedOutHeader = buildSessionHandoffHeader(makeStore("timed_out"), { targetProvider: "codex" });
+  assert.ok(timedOutHeader, "timed_out must produce a header");
+  assert.match(timedOutHeader, /timed out/i);
+  assert.match(timedOutHeader, /timed_out/);
+  assert.ok(!timedOutHeader.includes("ran out of subscription credits"), "timed_out must not say 'ran out of credits'");
+
+  const execErrorHeader = buildSessionHandoffHeader(makeStore("exec_error"), { targetProvider: "codex" });
+  assert.ok(execErrorHeader, "exec_error must produce a header");
+  assert.match(execErrorHeader, /unexpected error/i);
+  assert.match(execErrorHeader, /exec_error/);
+  assert.ok(!execErrorHeader.includes("ran out of subscription credits"), "exec_error must not say 'ran out of credits'");
+});
+
+test("timed_out handoff includes partialOutput and worktree snapshot in header", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs79-"));
+  try {
+    const repoDir = path.join(tmpDir, "repo");
+    fs.mkdirSync(repoDir, { recursive: true });
+    const gitInit = spawnSync("git", ["init"], { cwd: repoDir, encoding: "utf8" });
+    assert.equal(gitInit.status, 0, `git init must succeed: ${gitInit.stderr}`);
+    // Use a name absent from stdout and prompt to prove worktree capture, not stdout matching
+    const untrackedFile = "uncommitted-edits-xq7z.mjs";
+    fs.writeFileSync(path.join(repoDir, untrackedFile), "// wip\n");
+
+    const store = { sessions: {} };
+    recordMidTurnCreditExhaustion(store, {
+      failedProvider: "claude",
+      prompt: "implement feature",
+      partialOutput: "beginning task execution",
+      cwd: repoDir,
+      failureReason: "timed_out",
+    });
+
+    const header = buildSessionHandoffHeader(store, { targetProvider: "codex" });
+    assert.ok(header, "must produce a header");
+    assert.match(header, /timed_out/);
+    assert.match(header, /uncommitted-edits-xq7z\.mjs/, "worktree snapshot must include untracked file via git status capture");
+    assert.match(header, /beginning task execution/, "partialOutput must appear");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("routePrompt timed_out: fallback provider receives timeout reason and partial stdout in prompt", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs79-route-"));
+  spawnSync("git", ["init"], { cwd: tmpDir });
+  fs.writeFileSync(path.join(tmpDir, "wip.mjs"), "// wip\n");
+
+  const now = new Date(2026, 10, 25, 16, 0);
+  const config = {
+    chain: ["claude", "codex"],
+    perAttemptTimeoutMs: 500,
+    workspace: tmpDir,
+    defaultCooldownMinutes: 60,
+    cooldownBufferMinutes: 5,
+    quietWindows: [],
+    quotaReservationWindows: [],
+  };
+  const state = { providers: {} };
+  const batonStore = { sessions: {} };
+  let codexReceivedPrompt = null;
+
+  const mockRunner = ({ command, input, args }) => {
+    if (command === "claude") {
+      return { exitCode: null, stdout: "PARTIAL_TIMEOUT_OUTPUT", stderr: "", timedOut: true, latencyMs: 500 };
+    }
+    codexReceivedPrompt = input || args[args.length - 1];
+    return { exitCode: 0, stdout: "CODEX_OK", stderr: "", timedOut: false, latencyMs: 100 };
+  };
+
+  const res = routePrompt("do work now", { stateDir: tmpDir, config, state, batonStore, runner: mockRunner, now });
+  assert.equal(res.ok, true, "succeeds via codex after claude times out");
+  assert.ok(codexReceivedPrompt, "codex must have been called");
+  assert.match(codexReceivedPrompt, /timed_out/, "fallback prompt must include timed_out reason");
+  assert.match(codexReceivedPrompt, /PARTIAL_TIMEOUT_OUTPUT/, "fallback prompt must include partial stdout from timed-out attempt");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("saveBatonStore writes atomically via temp file + rename (no truncated file on concurrent writes)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs79-atomic-"));
+  try {
+    const store = { sessions: { main: { turnCounter: 1, turns: [] } } };
+    const saved = saveBatonStore(store, tmpDir);
+    assert.ok(saved.updatedAt, "saved store must have updatedAt");
+
+    const finalPath = path.join(tmpDir, "clawsub-baton.json");
+    assert.ok(fs.existsSync(finalPath), "final baton file must exist");
+
+    const tmpFiles = fs.readdirSync(tmpDir).filter((f) => f.endsWith(".tmp"));
+    assert.equal(tmpFiles.length, 0, "no temp files must remain after atomic write");
+
+    const loaded = JSON.parse(fs.readFileSync(finalPath, "utf8"));
+    assert.deepEqual(loaded.sessions, store.sessions);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("saveBatonStore rename failure leaves previous baton intact (atomic guarantee)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs79-atomic2-"));
+  try {
+    const storeA = { sessions: { main: { turnCounter: 1, turns: [] } } };
+    saveBatonStore(storeA, tmpDir);
+
+    const finalPath = path.join(tmpDir, "clawsub-baton.json");
+    const contentsA = fs.readFileSync(finalPath, "utf8");
+
+    const origRenameSync = fs.renameSync;
+    fs.renameSync = (src) => {
+      try { fs.unlinkSync(src); } catch (_) {}
+      throw new Error("injected rename failure");
+    };
+    const storeB = { sessions: { main: { turnCounter: 2, turns: [] } } };
+    let threw = false;
+    try {
+      saveBatonStore(storeB, tmpDir);
+    } catch (_) {
+      threw = true;
+    } finally {
+      fs.renameSync = origRenameSync;
+    }
+
+    assert.ok(threw, "saveBatonStore must throw when rename fails");
+    assert.equal(fs.readFileSync(finalPath, "utf8"), contentsA, "previous baton must be intact after rename failure");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
