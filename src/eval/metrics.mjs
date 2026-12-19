@@ -272,8 +272,8 @@ export function computeMetrics(events, { repo, boardRows = [] } = {}) {
   return result;
 }
 
-// Require sha= before reviewer= so stray reviewer= tokens in FIX reason text are not parsed
-const REVIEWER_TAG_RE = /\bsha=\S+\s+reviewer=(\S+)\s*$/;
+// Require sha= before reviewer= with terminal ;; marker so stray reviewer= tokens in FIX reason text are not parsed
+const REVIEWER_TAG_RE = /\bsha=\S+\s+reviewer=(\S+)(\s+coding=1)?;;\s*$/;
 
 export function extractReviewerFamily(agent) {
   if (!agent) return "unknown";
@@ -316,6 +316,7 @@ export function computeReviewerMetrics(events, { repo } = {}) {
       const ev = reviews[i];
       const tagMatch = REVIEWER_TAG_RE.exec(ev.event);
       const agent = tagMatch ? tagMatch[1] : "unknown";
+      const isCodingEligible = Boolean(tagMatch?.[2]);
       const family = extractReviewerFamily(agent);
       const s = ensureFamily(family);
       s.reviewCount++;
@@ -327,15 +328,14 @@ export function computeReviewerMetrics(events, { repo } = {}) {
         s.firstPassOpportunities++;
         if (isApprove) {
           s.firstPassApprove++;
-          // avoidedFix: first-pass approval with no coding fix events preceding this review
           const firstReviewIdx = taskEvents.indexOf(ev);
           const hasFixBefore = fixes.some((f) => taskEvents.indexOf(f) < firstReviewIdx);
-          if (!hasFixBefore && agent !== "unknown") s.avoidedFix++;
+          if (!hasFixBefore && isCodingEligible) s.avoidedFix++;
         }
       }
       if (isFix) {
         s.fixRequested++;
-        // Qualifying APPROVE must be in the same cycle (no BLOCK between this FIX and the APPROVE)
+        const fixIdx = taskEvents.indexOf(ev);
         const laterApproveIdx = reviews.findIndex(
           (r, j) =>
             j > i &&
@@ -344,16 +344,24 @@ export function computeReviewerMetrics(events, { repo } = {}) {
         );
         if (laterApproveIdx >= 0) {
           const qualifyingApprove = reviews[laterApproveIdx];
-          const nextReview = laterApproveIdx + 1 < reviews.length ? reviews[laterApproveIdx + 1] : null;
-          // Use index ordering (not timestamp) so same-timestamp merges are credited correctly
           const approveIdx = taskEvents.indexOf(qualifyingApprove);
-          const mergedAfterApprove = taskEvents.some(
+          const freshSpawnBetween = taskEvents.some(
             (e, ei) =>
-              (e.event === "merged" || e.event.startsWith("merged ")) &&
-              ei > approveIdx &&
-              (!nextReview || e.ts < nextReview.ts)
+              ei > fixIdx && ei < approveIdx &&
+              (e.event === "spawned" || e.event.startsWith("spawned "))
           );
-          if (mergedAfterApprove) s.fixConverged++;
+          if (!freshSpawnBetween) {
+            const nextReviewTaskIdx = laterApproveIdx + 1 < reviews.length
+              ? taskEvents.indexOf(reviews[laterApproveIdx + 1])
+              : taskEvents.length;
+            const mergedAfterApprove = taskEvents.some(
+              (e, ei) =>
+                (e.event === "merged" || e.event.startsWith("merged ")) &&
+                ei > approveIdx &&
+                ei < nextReviewTaskIdx
+            );
+            if (mergedAfterApprove) s.fixConverged++;
+          }
         }
       }
     }

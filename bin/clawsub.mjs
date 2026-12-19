@@ -1582,10 +1582,10 @@ function main() {
     const sessionKey = typeof flags.session === "string" ? flags.session : (role ?? "main");
     const res = routePrompt(prompt, { sessionKey, role });
     if (res.ok && res.provider) {
-      process.env.CLAWSUB_CLI = res.provider;
-      if (res.key && res.key.includes(":")) {
-        process.env.CLAWSUB_MODEL = res.key.slice(res.provider.length + 1);
-      }
+      const dispatchModel = res.key?.includes(":") ? res.key.slice(res.provider.length + 1) : undefined;
+      process.stderr.write(
+        `clawsub-dispatch: provider=${res.provider}${dispatchModel ? ` model=${dispatchModel}` : ""}${role ? ` role=${role}` : ""}\n`
+      );
     }
     if (res.authExpiredHints?.length) {
       for (const h of res.authExpiredHints) {

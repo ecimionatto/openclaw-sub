@@ -47,7 +47,14 @@ clawsub eval dashboard --log <work-tick.log> [--board <backlog.md>] [--json]
 | `reviewCount` | Total reviews emitted by this family |
 | `firstPassApproveRate` | % of reviews that were APPROVE on the first attempt |
 | `fixConvergenceRate` | % of FIX verdicts that later reached APPROVE + merge |
-| `primaryQuotaSaved` | Count of tasks approved on first review (no fix round needed) |
+| `avoidedFix` | Count of first-pass APPROVE verdicts by coding-eligible reviewers (`coding=1` in dispatch metadata) with no preceding fix events |
+
+### avoidedFix Eligibility Rules
+
+A verdict increments `avoidedFix` only when **all** of the following hold:
+- The verdict is `APPROVE` on the first review of the task (index 0 in the review sequence).
+- No `fix attempt N` event precedes the APPROVE in the task event list.
+- The verdict metadata includes `coding=1` (set by the dispatcher when the reviewing CLI is a coding-capable subscription: claude, codex, agy/gemini, ollama).
 
 ## Loop-Pack Templates
 

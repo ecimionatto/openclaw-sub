@@ -23,9 +23,9 @@ Once the worker's PR is open, launch a **separate** agent session (no shared con
 3. **Standard-review PRs** (code or dep): labels every finding BLOCKER / MINOR / NIT, then gates only on BLOCKER-tier findings.
 
 The reviewer outputs one of:
-- `APPROVE sha=<commit-sha>` — passes merge gate
-- `FIX <reason> sha=<commit-sha>` — sends back for capped fixes (BLOCKER found)
-- `BLOCK <reason> sha=<commit-sha>` — closes PR, returns task to backlog
+- `APPROVE sha=<commit-sha> reviewer=<cli>:<model> coding=1;;` — passes merge gate
+- `FIX <reason> sha=<commit-sha> reviewer=<cli>:<model> coding=1;;` — sends back for capped fixes (BLOCKER found)
+- `BLOCK <reason> sha=<commit-sha> reviewer=<cli>:<model>;;` — closes PR, returns task to backlog
 
 **Severity tiers (standard review only):**
 
@@ -70,7 +70,7 @@ Each stage in the SDLC loop should be launched via `clawsub run --role <role>`. 
 | `pm` | `clawsub run --role pm` | `templates/standup.md` |
 | `research` | `clawsub run --role research` | _(nightly research prompt)_ |
 
-Reviewers must include a `reviewer=<cli>:<model>` tag in their verdict line (e.g. `reviewer=claude:opus`). This enables cross-family comparison via:
+Reviewers must include a `sha=<sha> reviewer=<cli>:<model> coding=1;;` trailer in their verdict line. The `;;` terminal marker enables the eval parser to distinguish authoritative logger metadata from free-form reason text. Omit `coding=1` for non-coding roles (pm, research). This enables cross-family comparison via:
 
 ```bash
 clawsub eval metrics --log <work-tick.log> --by-reviewer
