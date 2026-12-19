@@ -1182,9 +1182,20 @@ function main() {
     return;
   }
 
-  const subcmd = positional[0] || "help";
+  const subcmd = positional[0];
 
-  if (subcmd === "help" || flags.help) {
+  if (process.argv.slice(2).length === 0) {
+    const stateDir = getDefaultStateDir();
+    if (fs.existsSync(getConfigPath(stateDir))) {
+      cmdStatus(flags);
+      console.log('\n💡 Run `clawsub init` to update settings, `clawsub doctor` to check health, or `clawsub help` for all commands.');
+    } else {
+      cmdInit(flags);
+    }
+    return;
+  }
+
+  if (!subcmd || subcmd === "help" || flags.help) {
     printHelp();
     return;
   }
