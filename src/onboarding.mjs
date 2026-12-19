@@ -280,15 +280,38 @@ const PROVIDER_TIER = {
 
 const ROLES = ["worker", "reviewer", "pm", "research", "heartbeat"];
 
+// Score a provider for a given role by verified capability (lower = better).
+// Verification results override static tier: a strong-verified provider outranks a fast-only
+// provider for worker; a fast-verified provider outranks a strong-only for heartbeat.
+function verifiedScore(p, role) {
+  const vm = p.verifiedModels;
+  if (!vm) return 50;
+  if (role === "heartbeat") {
+    if (vm.fast) return 0;
+    if (vm.strong) return 1;
+    return 50;
+  }
+  if (vm.strong) return 0;
+  if (vm.fast) return 1;
+  return 50;
+}
+
+// Select the model from a provider appropriate for the given role.
+function pickModelForRole(p, role) {
+  const vm = p.verifiedModels;
+  if (role === "heartbeat") return vm?.fast ?? vm?.strong ?? p.model ?? undefined;
+  return vm?.strong ?? vm?.fast ?? p.model ?? undefined;
+}
+
 function pickBestForRole(providers, role, exclude = new Set()) {
   const candidates = providers.filter((p) => !exclude.has(p.id));
   // When every candidate is excluded, fall back to the full set rather than blindly returning
   // the first provider — still pick the one with the best tier score for this role.
   const pool = candidates.length > 0 ? candidates : providers;
   return pool.reduce((best, p) => {
-    const bt = (PROVIDER_TIER[best.id] ?? {})[role] ?? 99;
-    const pt = (PROVIDER_TIER[p.id] ?? {})[role] ?? 99;
-    return pt < bt ? p : best;
+    const bs = verifiedScore(best, role) * 100 + ((PROVIDER_TIER[best.id] ?? {})[role] ?? 99);
+    const ps = verifiedScore(p, role) * 100 + ((PROVIDER_TIER[p.id] ?? {})[role] ?? 99);
+    return ps < bs ? p : best;
   });
 }
 
@@ -299,13 +322,13 @@ export function buildRoleMatrix(validProviders) {
 
   const chain = [...validProviders]
     .sort((a, b) => {
-      const at = (PROVIDER_TIER[a.id] ?? {})["worker"] ?? 99;
-      const bt = (PROVIDER_TIER[b.id] ?? {})["worker"] ?? 99;
-      return at - bt;
+      const as = verifiedScore(a, "worker") * 100 + ((PROVIDER_TIER[a.id] ?? {})["worker"] ?? 99);
+      const bs = verifiedScore(b, "worker") * 100 + ((PROVIDER_TIER[b.id] ?? {})["worker"] ?? 99);
+      return as - bs;
     })
     .map((p) => ({
       provider: p.id,
-      model: p.model ?? undefined,
+      model: pickModelForRole(p, "worker"),
       optional: false,
     }));
 
@@ -339,25 +362,25 @@ export function buildRoleMatrix(validProviders) {
   if (validProviders.length === 2) {
     const workerProv = pickBestForRole(validProviders, "worker");
     const reviewerProv = validProviders.find((p) => p.id !== workerProv.id) ?? validProviders[1];
-    roles.worker = { provider: workerProv.id, model: workerProv.model ?? undefined };
-    roles.reviewer = { provider: reviewerProv.id, model: reviewerProv.model ?? undefined };
-    roles.pm = { provider: workerProv.id, model: workerProv.model ?? undefined };
-    roles.research = { provider: reviewerProv.id, model: reviewerProv.model ?? undefined };
+    roles.worker = { provider: workerProv.id, model: pickModelForRole(workerProv, "worker") };
+    roles.reviewer = { provider: reviewerProv.id, model: pickModelForRole(reviewerProv, "reviewer") };
+    roles.pm = { provider: workerProv.id, model: pickModelForRole(workerProv, "pm") };
+    roles.research = { provider: reviewerProv.id, model: pickModelForRole(reviewerProv, "research") };
     const heartbeatProv = pickBestForRole(validProviders, "heartbeat");
-    roles.heartbeat = { provider: heartbeatProv.id, model: heartbeatProv.model ?? undefined };
+    roles.heartbeat = { provider: heartbeatProv.id, model: pickModelForRole(heartbeatProv, "heartbeat") };
     return { chain, roles, warning };
   }
 
   // 3+ providers: each role gets its own independent provider family
   const workerProv = pickBestForRole(validProviders, "worker");
-  roles.worker = { provider: workerProv.id, model: workerProv.model ?? undefined };
+  roles.worker = { provider: workerProv.id, model: pickModelForRole(workerProv, "worker") };
 
   const reviewerProv = pickBestForRole(validProviders, "reviewer", new Set([workerProv.id]));
-  roles.reviewer = { provider: reviewerProv.id, model: reviewerProv.model ?? undefined };
+  roles.reviewer = { provider: reviewerProv.id, model: pickModelForRole(reviewerProv, "reviewer") };
 
   // pm excludes worker AND reviewer for independent fallback ordering
   const pmProv = pickBestForRole(validProviders, "pm", new Set([workerProv.id, reviewerProv.id]));
-  roles.pm = { provider: pmProv.id, model: pmProv.model ?? undefined };
+  roles.pm = { provider: pmProv.id, model: pickModelForRole(pmProv, "pm") };
 
   // research excludes worker, reviewer, AND pm; when all 3 providers are exhausted, picks the
   // best-tier provider from the full set rather than falling back to index 0
@@ -366,10 +389,10 @@ export function buildRoleMatrix(validProviders) {
     "research",
     new Set([workerProv.id, reviewerProv.id, pmProv.id])
   );
-  roles.research = { provider: researchProv.id, model: researchProv.model ?? undefined };
+  roles.research = { provider: researchProv.id, model: pickModelForRole(researchProv, "research") };
 
   const heartbeatProv = pickBestForRole(validProviders, "heartbeat");
-  roles.heartbeat = { provider: heartbeatProv.id, model: heartbeatProv.model ?? undefined };
+  roles.heartbeat = { provider: heartbeatProv.id, model: pickModelForRole(heartbeatProv, "heartbeat") };
 
   return { chain, roles, warning };
 }

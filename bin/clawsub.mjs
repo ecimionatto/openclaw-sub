@@ -222,7 +222,7 @@ function cmdInitWizard(flags) {
       let verifiedModels = null;
       if (ok) {
         verifiedModels = verifyModelCandidates(id, { homeDir, timeoutMs });
-        model = verifiedModels?.strong ?? discoverModel(id, homeDir) ?? DEFAULT_MODELS[id] ?? null;
+        model = verifiedModels?.strong ?? verifiedModels?.fast ?? null;
       }
       const prov = PROVIDERS[id];
       let error = null;
@@ -255,9 +255,8 @@ function cmdInitWizard(flags) {
               if (retry.status === "success") {
                 r.ok = true;
                 r.error = null;
-                r.model = discoverModel(r.id, homeDir) ?? DEFAULT_MODELS[r.id] ?? null;
                 r.verifiedModels = verifyModelCandidates(r.id, { homeDir, timeoutMs: 15000 });
-                if (r.verifiedModels?.strong) r.model = r.verifiedModels.strong;
+                r.model = r.verifiedModels?.strong ?? r.verifiedModels?.fast ?? null;
                 r._status = "success";
                 console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after token entry${r.model ? ` (${r.model})` : ""}`);
               }
@@ -272,9 +271,8 @@ function cmdInitWizard(flags) {
               if (retry.status === "success") {
                 r.ok = true;
                 r.error = null;
-                r.model = discoverModel(r.id, homeDir) ?? DEFAULT_MODELS[r.id] ?? null;
                 r.verifiedModels = verifyModelCandidates(r.id, { homeDir, timeoutMs: 15000 });
-                if (r.verifiedModels?.strong) r.model = r.verifiedModels.strong;
+                r.model = r.verifiedModels?.strong ?? r.verifiedModels?.fast ?? null;
                 r._status = "success";
                 console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after login${r.model ? ` (${r.model})` : ""}`);
               }
@@ -288,9 +286,8 @@ function cmdInitWizard(flags) {
               if (retry.status === "success") {
                 r.ok = true;
                 r.error = null;
-                r.model = discoverModel(r.id, homeDir) ?? DEFAULT_MODELS[r.id] ?? null;
                 r.verifiedModels = verifyModelCandidates(r.id, { homeDir, timeoutMs: 15000 });
-                if (r.verifiedModels?.strong) r.model = r.verifiedModels.strong;
+                r.model = r.verifiedModels?.strong ?? r.verifiedModels?.fast ?? null;
                 r._status = "success";
                 console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after retry${r.model ? ` (${r.model})` : ""}`);
               }

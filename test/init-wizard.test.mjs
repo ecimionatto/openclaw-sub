@@ -111,6 +111,34 @@ test("buildRoleMatrix: 1 provider — only fast model verified — both roles us
   assert.equal(result.roles.heartbeat.model, "gemini-2.0-flash", "heartbeat must use verified fast model");
 });
 
+test("buildRoleMatrix: fast-only Claude + strong-verified Codex — Codex leads chain and wins worker", () => {
+  // Claude has only Haiku (fast) verified; Codex has strong verified.
+  // Codex should outrank fast-only Claude for worker, and heartbeat should use Claude's fast model.
+  const providers = [
+    { id: "claude", model: "claude-haiku-3-5", verifiedModels: { strong: null, fast: "claude-haiku-3-5" } },
+    { id: "codex", model: "gpt-4o", verifiedModels: { strong: "gpt-4o", fast: null } },
+  ];
+  const result = buildRoleMatrix(providers);
+  assert.equal(result.chain[0].provider, "codex", "Codex (strong-verified) must lead chain over fast-only Claude");
+  assert.equal(result.roles.worker.provider, "codex", "Codex must be worker when strong-verified");
+  assert.equal(result.roles.worker.model, "gpt-4o", "worker must use Codex strong model");
+  assert.equal(result.roles.heartbeat.provider, "claude", "Claude (fast-verified) wins heartbeat");
+  assert.equal(result.roles.heartbeat.model, "claude-haiku-3-5", "heartbeat must use Claude fast model");
+});
+
+test("buildRoleMatrix: 2 providers — heartbeat picks verified fast model, not strong", () => {
+  // agy has both models verified; claude has only fast verified.
+  // heartbeat should use agy's fast model (not its strong model).
+  const providers = [
+    { id: "agy", model: "gemini-2.0-pro", verifiedModels: { strong: "gemini-2.0-pro", fast: "gemini-2.0-flash" } },
+    { id: "claude", model: "claude-haiku-3-5", verifiedModels: { strong: null, fast: "claude-haiku-3-5" } },
+  ];
+  const result = buildRoleMatrix(providers);
+  assert.equal(result.roles.heartbeat.model, "gemini-2.0-flash", "heartbeat must prefer verified fast model");
+  assert.equal(result.roles.worker.provider, "agy", "agy wins worker with strong model");
+  assert.equal(result.roles.worker.model, "gemini-2.0-pro", "worker must use strong model");
+});
+
 // ---------------------------------------------------------------------------
 // captureHarnessContext
 // ---------------------------------------------------------------------------
