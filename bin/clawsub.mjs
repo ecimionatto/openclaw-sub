@@ -1600,7 +1600,17 @@ function main() {
         }
       }
     }
-    console.log(res.output);
+    let finalOutput = res.output;
+    if (res.ok && role && res.provider) {
+      const isCodingRole = role === "worker" || role === "reviewer";
+      const dispatchModel = res.key?.includes(":") ? res.key.slice(res.provider.length + 1) : undefined;
+      const dispatchTag = `reviewer=${res.provider}${dispatchModel ? `:${dispatchModel}` : ""}${isCodingRole ? " coding=1" : ""};;`;
+      finalOutput = res.output.replace(
+        /^((APPROVE|FIX|BLOCK)\b[^\n]*?\bsha=\S+)(?:\s+reviewer=\S+)?(?:\s+coding=1)?(?:\s*;;)?([ \t]*)$/m,
+        (_m, prefix, _verb, trail) => `${prefix} ${dispatchTag}${trail}`
+      );
+    }
+    console.log(finalOutput);
     process.exit(res.ok ? 0 : 1);
   }
 

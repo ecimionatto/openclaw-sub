@@ -354,11 +354,17 @@ export function computeReviewerMetrics(events, { repo } = {}) {
             const nextReviewTaskIdx = laterApproveIdx + 1 < reviews.length
               ? taskEvents.indexOf(reviews[laterApproveIdx + 1])
               : taskEvents.length;
+            const nextSpawnAfterApprove = taskEvents.findIndex(
+              (e, ei) => ei > approveIdx && (e.event === "spawned" || e.event.startsWith("spawned "))
+            );
+            const mergeUpperBound = nextSpawnAfterApprove >= 0
+              ? Math.min(nextReviewTaskIdx, nextSpawnAfterApprove)
+              : nextReviewTaskIdx;
             const mergedAfterApprove = taskEvents.some(
               (e, ei) =>
                 (e.event === "merged" || e.event.startsWith("merged ")) &&
                 ei > approveIdx &&
-                ei < nextReviewTaskIdx
+                ei < mergeUpperBound
             );
             if (mergedAfterApprove) s.fixConverged++;
           }

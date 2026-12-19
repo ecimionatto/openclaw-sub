@@ -839,8 +839,8 @@ test("clawsub run --role: HOME-isolated dispatch with stub CLIs routes all four 
   const stubScript = (name) => `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "stub-${name} 0.0.1"; exit 0; fi
 echo "\${CLAWSUB_ROLE}" > "${captureBase}-role-\${CLAWSUB_ROLE}"
-printf '%s' "$(cat 2>/dev/null || echo '')" > "${captureBase}-prompt-\${CLAWSUB_ROLE}"
-echo "APPROVE sha=stubsha reviewer=${name}:stub coding=1;;"
+cat > "${captureBase}-prompt-\${CLAWSUB_ROLE}" 2>/dev/null || true
+echo "APPROVE sha=stubsha"
 exit 0`;
 
   for (const bin of ["claude", "codex", "agy"]) {
@@ -867,6 +867,13 @@ exit 0`;
         ? fs.readFileSync(`${captureBase}-role-${role}`, "utf8").trim()
         : null;
       assert.equal(capturedRole, role, `CLAWSUB_ROLE for "${role}" dispatch was "${capturedRole}"`);
+      const capturedPrompt = fs.existsSync(`${captureBase}-prompt-${role}`)
+        ? fs.readFileSync(`${captureBase}-prompt-${role}`, "utf8")
+        : null;
+      assert.ok(
+        capturedPrompt !== null && capturedPrompt.includes(testPrompt),
+        `received prompt for "${role}" should contain "${testPrompt}"; got: ${capturedPrompt}`
+      );
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true });
@@ -921,6 +928,21 @@ test("computeReviewerMetrics: convergence not credited when fresh spawn between 
   const rm = computeReviewerMetrics(events);
   assert.ok("claude" in rm);
   assert.equal(rm.claude.fixConvergenceRate, 0, `FIX and APPROVE in different cycles (fresh spawn boundary) must not converge; got ${rm.claude.fixConvergenceRate}`);
+});
+
+test("computeReviewerMetrics: convergence not credited when fresh spawn between APPROVE and merge", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX reason sha=abc reviewer=claude:opus;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=def reviewer=claude:opus;;
+2026-01-01T10:04:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:05:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("claude" in rm);
+  assert.equal(rm.claude.fixConvergenceRate, 0, `FIX → APPROVE → fresh spawn → merged must not count as convergence; got ${rm.claude.fixConvergenceRate}`);
 });
 
 test("computeReviewerMetrics: merge at same-timestamp as next review is credited using event index", () => {

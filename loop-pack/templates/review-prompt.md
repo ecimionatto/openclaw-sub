@@ -26,12 +26,12 @@ Review PR #<<PR_NUMBER>> on branch feat/<<TASK-ID>> in repo <<owner/repo>>.
 5. Output exactly ONE of the following verdicts as the **last line** of your response:
 
 ```
-APPROVE sha=<HEAD commit sha of the reviewed branch> reviewer=<your-cli>:<model>
-FIX <concise reason (one line)> sha=<HEAD commit sha> reviewer=<your-cli>:<model>
-BLOCK <concise reason (one line)> sha=<HEAD commit sha> reviewer=<your-cli>:<model>
+APPROVE sha=<HEAD commit sha of the reviewed branch>
+FIX <concise reason (one line)> sha=<HEAD commit sha>
+BLOCK <concise reason (one line)> sha=<HEAD commit sha>
 ```
 
-When launched via `clawsub run --role reviewer`, the dispatcher sets `CLAWSUB_CLI` and `CLAWSUB_MODEL`. Use these to populate the tag: `reviewer=$CLAWSUB_CLI:$CLAWSUB_MODEL`. When running manually, substitute your CLI and model directly (e.g. `claude:opus`). The `reviewer=` tag is parsed by `clawsub eval metrics --by-reviewer` to compare cross-family review effectiveness.
+When launched via `clawsub run --role reviewer`, the dispatcher automatically appends `reviewer=<cli>:<model> [coding=1];;` to your verdict line. Include only `sha=<sha>` in your verdict; do not add a `reviewer=` tag manually. The `reviewer=` tag is parsed by `clawsub eval metrics --by-reviewer` to compare cross-family review effectiveness.
 
 ## Risk Classification
 
