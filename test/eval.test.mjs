@@ -929,6 +929,7 @@ test("clawsub run --role reviewer: dispatch→log→eval attribution end-to-end"
 
   const stubScript = (name) => `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "stub-${name} 0.0.1"; exit 0; fi
+echo "${name}" > "${captureBase}-provider-\${CLAWSUB_ROLE}"
 echo "\${CLAWSUB_ROLE}" > "${captureBase}-role-\${CLAWSUB_ROLE}"
 /bin/cat > "${captureBase}-prompt-\${CLAWSUB_ROLE}" 2>/dev/null || true
 echo "APPROVE sha=stubsha"
@@ -972,15 +973,24 @@ exit 0`;
     assert.ok(logContent.includes("reviewed ->"), `log should contain 'reviewed ->' event; got: ${logContent}`);
     assert.ok(logContent.includes("reviewer="), `log should carry reviewer= identity; got: ${logContent}`);
 
-    // Capture the selected stub provider/model independently from the log entry
+    // Independently capture which stub provider was selected (not derived from the log)
+    const capturedProviderFile = `${captureBase}-provider-reviewer`;
+    assert.ok(fs.existsSync(capturedProviderFile), "stub must write its provider name to capture file on reviewer dispatch");
+    const selectedProvider = fs.readFileSync(capturedProviderFile, "utf8").trim();
+
+    // Verify the log's reviewer= identity exactly matches the independently-captured provider
     const reviewedLine = logContent.split("\n").find((l) => l.includes("reviewed ->"));
     assert.ok(reviewedLine, `log must have a reviewed -> line`);
     assert.ok(/;;/.test(reviewedLine), `reviewed line must contain ;; terminal marker; got: ${reviewedLine}`);
     const tagMatch = reviewedLine.match(/reviewer=([^\s;]+)/);
     assert.ok(tagMatch, `reviewed line must contain reviewer=<identity> terminal tag; got: ${reviewedLine}`);
     const reviewerIdInLog = tagMatch[1];
-    const selectedFamily = extractReviewerFamily(reviewerIdInLog);
-    assert.ok(selectedFamily !== "unknown", `reviewer family must be identified from log tag; tag: ${reviewerIdInLog}`);
+    assert.ok(
+      reviewerIdInLog === selectedProvider || reviewerIdInLog.startsWith(`${selectedProvider}:`),
+      `logged reviewer= identity "${reviewerIdInLog}" must match independently-captured provider "${selectedProvider}"`
+    );
+    const selectedFamily = extractReviewerFamily(selectedProvider);
+    assert.ok(selectedFamily !== "unknown", `reviewer family must be identified from captured provider "${selectedProvider}"`);
 
     // Eval metrics subprocess must attribute verdict to the exact selected stub provider family
     const evalR = spawnSync(
@@ -994,6 +1004,7 @@ exit 0`;
     assert.ok(selectedFamily in reviewerMetrics, `eval must attribute verdict to family "${selectedFamily}"; got: ${JSON.stringify(reviewerMetrics)}`);
     assert.equal(reviewerMetrics[selectedFamily].reviewCount, 1, `"${selectedFamily}" must have exactly 1 review; got: ${JSON.stringify(reviewerMetrics[selectedFamily])}`);
     assert.equal(reviewerMetrics[selectedFamily].avoidedFix, 1, `"${selectedFamily}" must have avoidedFix=1 for coding-eligible worker; got: ${JSON.stringify(reviewerMetrics[selectedFamily])}`);
+    assert.equal(reviewerMetrics[selectedFamily].firstPassApproveRate, 100, `"${selectedFamily}" must have firstPassApproveRate=100 for single APPROVE; got: ${JSON.stringify(reviewerMetrics[selectedFamily])}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true });
   }
