@@ -6819,3 +6819,29 @@ test("flags-only invocations (e.g. --help) do not trigger smart dispatch or writ
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("CS-77 regression: --probe alone (flags-only, no subcommand) does not trigger smart dispatch or write config", () => {
+  // --probe has an empty positional array but argv.slice(2) is non-empty; before the fix
+  // the smart dispatch checked positional.length === 0, which would have incorrectly
+  // treated --probe as a bare invocation and created clawsub.json.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs77-probe-"));
+  try {
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "--probe"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, `--probe alone must exit 0; stderr: ${result.stderr}`);
+    assert.ok(
+      result.stdout.includes("Usage") || result.stdout.includes("Commands") || result.stdout.includes("clawsub"),
+      `--probe alone must print help text (no subcommand given); got: ${result.stdout.slice(0, 300)}`
+    );
+    assert.ok(
+      !fs.existsSync(path.join(tmpDir, "clawsub.json")),
+      "--probe alone must not create clawsub.json (must not trigger smart dispatch)"
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
