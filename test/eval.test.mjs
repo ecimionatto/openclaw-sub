@@ -6,7 +6,8 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { computeMetrics, parseBoard, parseLog } from "../src/eval/metrics.mjs";
+import { computeMetrics, computeReviewerMetrics, extractReviewerFamily, parseBoard, parseLog } from "../src/eval/metrics.mjs";
+import { renderDashboard } from "../src/eval/dashboard.mjs";
 import { listTasks, loadTask, replayDryRun } from "../src/eval/replay.mjs";
 import {
   applyChain,
@@ -496,6 +497,715 @@ test("computeMetrics: same taskId in two different repos yields separate per-rep
   assert.equal(metrics["org/beta"].taskCount, 1);
   assert.equal(metrics["org/alpha"].firstPassApproveRate, 100);
   assert.equal(metrics["org/beta"].firstPassApproveRate, 0);
+});
+
+test("extractReviewerFamily: extracts family from agent tag", () => {
+  assert.equal(extractReviewerFamily("claude:opus"), "claude");
+  assert.equal(extractReviewerFamily("codex"), "codex");
+  assert.equal(extractReviewerFamily("gemini:flash"), "gemini");
+  assert.equal(extractReviewerFamily(undefined), "unknown");
+  assert.equal(extractReviewerFamily(""), "unknown");
+});
+
+test("computeReviewerMetrics: parses reviewer= tag from review events", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=s1a reviewer=claude:opus;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 merged
+2026-01-01T11:00:00Z repo:org/r task:T-02 spawned
+2026-01-01T11:01:00Z repo:org/r task:T-02 reviewed -> FIX reason sha=s2a reviewer=claude:sonnet;;
+2026-01-01T11:02:00Z repo:org/r task:T-02 fix attempt 1
+2026-01-01T11:03:00Z repo:org/r task:T-02 reviewed -> APPROVE sha=s2b reviewer=claude:sonnet;;
+2026-01-01T11:04:00Z repo:org/r task:T-02 merged
+2026-01-01T12:00:00Z repo:org/r task:T-03 spawned
+2026-01-01T12:01:00Z repo:org/r task:T-03 reviewed -> APPROVE sha=s3a reviewer=codex coding=1;;
+2026-01-01T12:02:00Z repo:org/r task:T-03 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+
+  assert.ok("claude" in rm, "expected claude family");
+  assert.ok("codex" in rm, "expected codex family");
+
+  assert.equal(rm.claude.reviewCount, 3, `claude reviewCount: ${rm.claude.reviewCount}`);
+  assert.equal(rm.codex.reviewCount, 1);
+  assert.equal(rm.codex.firstPassApproveRate, 100);
+  assert.equal(rm.codex.avoidedFix, 1);
+  assert.equal(rm.claude.firstPassApproveRate, 50, `claude 1st-pass: 1 approve in 2 first-reviews = 50%`);
+});
+
+test("computeReviewerMetrics: reviewer tag in free-form reason does not override verdict reviewer", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX reason: fix reviewer=hacked sha=abc reviewer=codex;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=def reviewer=codex;;
+2026-01-01T10:04:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("codex" in rm, "should use codex from verdict, not hacked");
+  assert.ok(!("hacked" in rm), "free-form reviewer= in reason must not create a family");
+});
+
+test("computeReviewerMetrics: fix convergence requires merge after qualifying approval", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 merged
+2026-01-01T10:02:00Z repo:org/r task:T-01 reviewed -> FIX reason sha=f1 reviewer=codex;;
+2026-01-01T10:03:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:04:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=a1 reviewer=codex;;
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.equal(rm.codex.fixConvergenceRate, 0, "merge before approval must not count as convergence");
+});
+
+test("computeReviewerMetrics: filters by repo", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/alpha task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/alpha task:T-01 reviewed -> APPROVE sha=s4a reviewer=claude:opus;;
+2026-01-01T10:02:00Z repo:org/alpha task:T-01 merged
+2026-01-01T11:00:00Z repo:org/beta task:T-02 spawned
+2026-01-01T11:01:00Z repo:org/beta task:T-02 reviewed -> APPROVE sha=s5a reviewer=gemini:flash;;
+2026-01-01T11:02:00Z repo:org/beta task:T-02 merged
+`;
+  const events = parseLog(log);
+  const rmAlpha = computeReviewerMetrics(events, { repo: "org/alpha" });
+  const rmBeta = computeReviewerMetrics(events, { repo: "org/beta" });
+  assert.ok("claude" in rmAlpha, "alpha should have claude");
+  assert.ok(!("gemini" in rmAlpha), "alpha should not have gemini");
+  assert.ok("gemini" in rmBeta, "beta should have gemini");
+  assert.ok(!("claude" in rmBeta), "beta should not have claude");
+});
+
+test("computeReviewerMetrics: __proto__ family name does not pollute result object", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=s6a reviewer=__proto__:opus;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  const keys = Object.keys(rm);
+  assert.ok(keys.includes("__proto__"), "__proto__ family must appear as an own key in result");
+  assert.equal(rm["__proto__"].reviewCount, 1, "proto family data must be accessible");
+});
+
+test("computeReviewerMetrics: fix convergence rate counts only tasks that reached APPROVE after FIX", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX reason sha=g1 reviewer=gemini:flash;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=g2 reviewer=gemini:flash;;
+2026-01-01T10:04:00Z repo:org/r task:T-01 merged
+2026-01-01T11:00:00Z repo:org/r task:T-02 spawned
+2026-01-01T11:01:00Z repo:org/r task:T-02 reviewed -> FIX reason sha=g3 reviewer=gemini:flash;;
+2026-01-01T11:02:00Z repo:org/r task:T-02 fix attempt 1
+2026-01-01T11:03:00Z repo:org/r task:T-02 reviewed -> BLOCK reason sha=g4 reviewer=gemini:flash;;
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("gemini" in rm);
+  assert.equal(rm.gemini.fixConvergenceRate, 50, `expected 50%, got ${rm.gemini.fixConvergenceRate}`);
+});
+
+test("computeReviewerMetrics: FIX reason with embedded reviewer= does not confuse parser", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX bad reviewer= usage sha=abc reviewer=codex:gpt-4o;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=def reviewer=codex:gpt-4o;;
+2026-01-01T10:04:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("codex" in rm, "codex family not found");
+  assert.equal(rm.codex.fixConvergenceRate, 100, `expected 100 got ${rm.codex.fixConvergenceRate}`);
+});
+
+test("computeReviewerMetrics: approval preceded by fix does not count as avoidedFix", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX bad reason sha=abc reviewer=claude:opus;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=def reviewer=claude:opus;;
+2026-01-01T10:04:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("claude" in rm);
+  assert.equal(rm.claude.avoidedFix, 0, `expected 0 avoidedFix got ${rm.claude.avoidedFix}`);
+});
+
+test("computeReviewerMetrics: unknown family is ineligible for avoidedFix", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE
+2026-01-01T10:02:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("unknown" in rm);
+  assert.equal(rm.unknown.avoidedFix, 0, `unknown family should not get avoidedFix credit`);
+});
+
+test("computeReviewerMetrics: convergence not credited when merge is from later cycle", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX reason1 sha=abc reviewer=claude:opus;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=def reviewer=claude:opus;;
+2026-01-01T10:04:00Z repo:org/r task:T-01 reviewed -> FIX reason2 sha=ghi reviewer=claude:opus;;
+2026-01-01T10:05:00Z repo:org/r task:T-01 fix attempt 2
+2026-01-01T10:06:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=jkl reviewer=claude:opus;;
+2026-01-01T10:07:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("claude" in rm);
+  assert.equal(rm.claude.fixConvergenceRate, 50, `only 2nd fix should converge; got ${rm.claude.fixConvergenceRate}`);
+});
+
+test("computeReviewerMetrics: events without reviewer= tag grouped as 'unknown'", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE
+2026-01-01T10:02:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("unknown" in rm, "untagged reviews should appear under 'unknown'");
+  assert.equal(rm.unknown.firstPassApproveRate, 100);
+});
+
+test("renderDashboard: returns non-empty string with header", () => {
+  const metrics = {
+    "org/repo": {
+      taskCount: 2,
+      firstPassApproveRate: 50,
+      fixRunsPerMergedPR: 1,
+      fixConvergenceRate: 100,
+      rescopeRate: 0,
+      medianTimeToMergeMinutes: 60,
+    },
+  };
+  const reviewerMetrics = {
+    claude: { reviewCount: 2, firstPassApproveRate: 50, fixConvergenceRate: 100, avoidedFix: 1 },
+  };
+  const out = renderDashboard(metrics, reviewerMetrics);
+  assert.ok(out.includes("SDLC Metrics Dashboard"), `missing header: ${out}`);
+  assert.ok(out.includes("By Reviewer Family"), `missing reviewer section: ${out}`);
+  assert.ok(out.includes("claude"), `missing claude family: ${out}`);
+  const claudeLine = out.split("\n").find(l => l.includes("claude") && !l.includes("Reviewer"));
+  assert.ok(claudeLine, `missing claude data row: ${out}`);
+  assert.ok(claudeLine.includes("50%"), `claude row missing 50%: ${claudeLine}`);
+  assert.ok(claudeLine.includes("100%"), `claude row missing 100%: ${claudeLine}`);
+});
+
+test("eval metrics --by-reviewer outputs reviewer section via CLI", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-rv-"));
+  const logFile = path.join(tmpDir, "log.txt");
+  fs.writeFileSync(logFile, [
+    "2026-01-01T10:00:00Z repo:org/r task:T-01 spawned",
+    "2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=abc123 reviewer=claude:opus;;",
+    "2026-01-01T10:02:00Z repo:org/r task:T-01 merged",
+  ].join("\n") + "\n");
+  try {
+    const r = spawnSync("node", [BIN, "eval", "metrics", "--log", logFile, "--by-reviewer"], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: tmpDir },
+    });
+    assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+    assert.ok(r.stdout.includes("By Reviewer Family"), `expected reviewer section: ${r.stdout}`);
+    assert.ok(r.stdout.includes("claude"), `expected claude family: ${r.stdout}`);
+    assert.ok(r.stdout.includes("100%"), `expected 100% first-pass rate: ${r.stdout}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("eval dashboard command outputs dashboard table with reviewer breakdown", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-dash-"));
+  const logFile = path.join(tmpDir, "log.txt");
+  fs.writeFileSync(logFile, [
+    "2026-01-01T10:00:00Z repo:org/r task:T-01 spawned",
+    "2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=abc123 reviewer=codex:latest;;",
+    "2026-01-01T10:02:00Z repo:org/r task:T-01 merged",
+  ].join("\n") + "\n");
+  try {
+    const r = spawnSync("node", [BIN, "eval", "dashboard", "--log", logFile], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: tmpDir },
+    });
+    assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+    assert.ok(r.stdout.includes("SDLC Metrics Dashboard"), `expected dashboard: ${r.stdout}`);
+    assert.ok(r.stdout.includes("By Reviewer Family"), `expected reviewer section: ${r.stdout}`);
+    assert.ok(r.stdout.includes("codex"), `expected codex family: ${r.stdout}`);
+    const codexLine = r.stdout.split("\n").find(l => l.startsWith("codex") || (l.includes("codex") && !l.includes("Reviewer")));
+    assert.ok(codexLine, `missing codex data row: ${r.stdout}`);
+    assert.ok(codexLine.includes("1"), `codex row missing review count 1: ${codexLine}`);
+    assert.ok(codexLine.includes("100%"), `codex row missing 100% first-pass rate: ${codexLine}`);
+    assert.ok(codexLine.includes("n/a"), `codex row missing n/a fix-conv (no FIX events): ${codexLine}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("computeReviewerMetrics: reviewer= in FIX reason body is not parsed without authoritative sha= metadata", () => {
+  // "reviewer=bad:bot" appears in the reason text; authoritative tag is after sha=
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX fix reviewer=bad:bot because of X sha=abc reviewer=claude:opus;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=def reviewer=claude:opus;;
+2026-01-01T10:04:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("claude" in rm, `expected claude family; got: ${JSON.stringify(Object.keys(rm))}`);
+  assert.ok(!("bad" in rm), `bad:bot from reason body must not create a reviewer family`);
+  assert.equal(rm.claude.fixConvergenceRate, 100, `expected 100% convergence; got ${rm.claude.fixConvergenceRate}`);
+});
+
+test("computeReviewerMetrics: FIX reason with no authoritative sha= metadata falls into unknown", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX reviewer=spurious:tag missing metadata
+2026-01-01T10:02:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("unknown" in rm, `untagged verdict must appear as unknown; got: ${JSON.stringify(Object.keys(rm))}`);
+  assert.ok(!("spurious" in rm), `spurious token from reason body must not create a reviewer family`);
+});
+
+test("computeReviewerMetrics: convergence not credited when BLOCK intervenes between FIX and APPROVE", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX reason sha=abc reviewer=claude:opus;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 reviewed -> BLOCK blocker sha=bbb reviewer=claude:opus;;
+2026-01-01T10:03:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:04:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=def reviewer=claude:opus;;
+2026-01-01T10:05:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("claude" in rm);
+  assert.equal(rm.claude.fixConvergenceRate, 0, `FIX blocked by BLOCK should not converge; got ${rm.claude.fixConvergenceRate}`);
+});
+
+test("computeReviewerMetrics: merge at same timestamp as approval is credited as convergence", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX reason sha=abc reviewer=claude:opus;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=def reviewer=claude:opus;;
+2026-01-01T10:03:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("claude" in rm);
+  assert.equal(rm.claude.fixConvergenceRate, 100, `same-timestamp merge after APPROVE must be credited; got ${rm.claude.fixConvergenceRate}`);
+});
+
+test("computeReviewerMetrics: fix event before first approval does not count as avoidedFix", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:02:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=abc reviewer=claude:opus;;
+2026-01-01T10:03:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("claude" in rm);
+  assert.equal(rm.claude.avoidedFix, 0, `fix event before first review must not count as avoidedFix; got ${rm.claude.avoidedFix}`);
+});
+
+test("clawsub run --role validates and rejects unknown roles", () => {
+  const r = spawnSync("node", [BIN, "run", "--role", "unknown-role", "hello"], {
+    encoding: "utf8",
+  });
+  assert.notEqual(r.status, 0, "should exit non-zero for unknown role");
+  assert.ok(r.stderr.includes("unknown role") || r.stderr.includes("valid roles"), `stderr: ${r.stderr}`);
+});
+
+test("clawsub run --role: HOME-isolated dispatch with stub CLIs routes all four roles and receives prompt", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-role-dispatch-"));
+  const stubDir = path.join(tmpDir, "stubs");
+  const captureBase = path.join(tmpDir, "captured");
+  fs.mkdirSync(stubDir, { recursive: true });
+
+  const stubScript = (name) => `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "stub-${name} 0.0.1"; exit 0; fi
+echo "\${CLAWSUB_ROLE}" > "${captureBase}-role-\${CLAWSUB_ROLE}"
+printf '%s' "$*" > "${captureBase}-args-\${CLAWSUB_ROLE}"
+/bin/cat > "${captureBase}-prompt-\${CLAWSUB_ROLE}" 2>/dev/null || true
+echo "APPROVE sha=stubsha"
+exit 0`;
+
+  for (const bin of ["claude", "codex", "agy"]) {
+    fs.writeFileSync(path.join(stubDir, bin), stubScript(bin), { mode: 0o755 });
+  }
+
+  const TEMPLATES_DIR = path.join(__dirname, "..", "loop-pack", "templates");
+  const renderTemplate = (file, replacements) => {
+    let content = fs.readFileSync(path.join(TEMPLATES_DIR, file), "utf8");
+    for (const [from, to] of Object.entries(replacements)) {
+      content = content.replaceAll(from, to);
+    }
+    return content;
+  };
+  const ROLE_PROMPTS = {
+    worker: renderTemplate("worker-prompt.md", {
+      "<<TASK-ID>>": "T-01",
+      "<<task description>>": "test task",
+      "<<absolute path to worktree>>": "/tmp/worktree",
+      "<<owner/repo>>": "org/repo",
+      "<<repo constraints>>": "none",
+    }),
+    reviewer: renderTemplate("review-prompt.md", {
+      "<<TASK-ID>>": "T-01",
+      "<<PR_NUMBER>>": "1",
+      "<<owner/repo>>": "org/repo",
+      "<<paste acceptance criteria from the original task description>>": "Test criteria",
+      "<<repo constraints>>": "none",
+    }),
+    pm: fs.readFileSync(path.join(TEMPLATES_DIR, "standup.md"), "utf8"),
+    research: renderTemplate("research-prompt.md", {
+      "<<owner/repo>>": "org/repo",
+      "<<comma-separated TASK-IDs currently in flight>>": "T-01",
+    }),
+  };
+
+  const VALID_ROLES = ["worker", "reviewer", "pm", "research"];
+  try {
+    for (const role of VALID_ROLES) {
+      const testPrompt = ROLE_PROMPTS[role];
+      const sessionKey = `${role}-session`;
+      const r = spawnSync(process.execPath, [BIN, "run", "--role", role, "--session", sessionKey, testPrompt], {
+        encoding: "utf8",
+        env: {
+          PATH: stubDir,
+          HOME: tmpDir,
+          ANTHROPIC_API_KEY: "",
+          OPENAI_API_KEY: "",
+          GEMINI_API_KEY: "",
+        },
+      });
+      assert.equal(r.status, 0, `role "${role}" dispatch should exit 0; stdout: ${r.stdout}; stderr: ${r.stderr}`);
+      const capturedRole = fs.existsSync(`${captureBase}-role-${role}`)
+        ? fs.readFileSync(`${captureBase}-role-${role}`, "utf8").trim()
+        : null;
+      assert.equal(capturedRole, role, `CLAWSUB_ROLE for "${role}" dispatch was "${capturedRole}"`);
+      const capturedPrompt = fs.existsSync(`${captureBase}-prompt-${role}`)
+        ? fs.readFileSync(`${captureBase}-prompt-${role}`, "utf8")
+        : null;
+      assert.strictEqual(
+        capturedPrompt?.trim(),
+        testPrompt.trim(),
+        `received prompt for "${role}" should exactly match rendered template; got: ${capturedPrompt?.slice(0, 200)}`
+      );
+      // Verify the session key was used: baton must exist and contain sessionKey
+      const batonPath = path.join(tmpDir, ".openclaw", "clawsub-baton.json");
+      assert.ok(fs.existsSync(batonPath), `baton file must be created after dispatch of role "${role}"`);
+      const baton = JSON.parse(fs.readFileSync(batonPath, "utf8"));
+      assert.ok(
+        baton.sessions && sessionKey in baton.sessions,
+        `session "${sessionKey}" should be recorded in baton after dispatch; found keys: ${JSON.stringify(Object.keys(baton.sessions || {}))}`
+      );
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("clawsub run --role reviewer: dispatch→log→eval attribution end-to-end", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-dispatch-log-"));
+  const stubDir = path.join(tmpDir, "stubs");
+  const captureBase = path.join(tmpDir, "captured");
+  const logPath = path.join(tmpDir, "work-tick.log");
+  fs.mkdirSync(stubDir, { recursive: true });
+
+  const stubScript = (name) => `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "stub-${name} 0.0.1"; exit 0; fi
+echo "${name}" > "${captureBase}-provider-\${CLAWSUB_ROLE}"
+echo "\${CLAWSUB_ROLE}" > "${captureBase}-role-\${CLAWSUB_ROLE}"
+_model=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--model" ] && [ -n "$2" ]; then _model="$2"; fi
+  shift
+done
+echo "\${_model}" > "${captureBase}-model-\${CLAWSUB_ROLE}"
+/bin/cat > "${captureBase}-prompt-\${CLAWSUB_ROLE}" 2>/dev/null || true
+echo "APPROVE sha=stubsha"
+exit 0`;
+
+  for (const bin of ["claude", "codex", "agy"]) {
+    fs.writeFileSync(path.join(stubDir, bin), stubScript(bin), { mode: 0o755 });
+  }
+
+  const baseEnv = {
+    PATH: stubDir,
+    HOME: tmpDir,
+    ANTHROPIC_API_KEY: "",
+    OPENAI_API_KEY: "",
+    GEMINI_API_KEY: "",
+  };
+
+  try {
+    // First: worker dispatch makes the session coding-eligible
+    const workerR = spawnSync(process.execPath, [BIN, "run", "--role", "worker", "--session", "T-01", "worker-prompt"], {
+      encoding: "utf8",
+      env: baseEnv,
+    });
+    assert.equal(workerR.status, 0, `worker dispatch should exit 0; stderr: ${workerR.stderr}`);
+
+    // Then: reviewer dispatch with --log writes attribution to the log file
+    const reviewerR = spawnSync(
+      process.execPath,
+      [BIN, "run", "--role", "reviewer", "--session", "T-01", "--log", logPath, "--repo", "org/repo", "reviewer-prompt"],
+      { encoding: "utf8", env: baseEnv }
+    );
+    assert.equal(reviewerR.status, 0, `reviewer dispatch should exit 0; stderr: ${reviewerR.stderr}`);
+
+    // Stdout should carry reviewer identity tagged by dispatcher
+    assert.ok(reviewerR.stdout.includes("reviewer="), `stdout should contain reviewer= tag; got: ${reviewerR.stdout}`);
+    assert.ok(reviewerR.stdout.includes("coding=1"), `reviewer after worker should carry coding=1; got: ${reviewerR.stdout}`);
+
+    // Log file should have the event
+    assert.ok(fs.existsSync(logPath), "log file should be created by --log flag");
+    const logContent = fs.readFileSync(logPath, "utf8");
+    assert.ok(logContent.includes("reviewed ->"), `log should contain 'reviewed ->' event; got: ${logContent}`);
+    assert.ok(logContent.includes("reviewer="), `log should carry reviewer= identity; got: ${logContent}`);
+
+    // Independently capture which stub provider and model were selected (not derived from the log)
+    const capturedProviderFile = `${captureBase}-provider-reviewer`;
+    assert.ok(fs.existsSync(capturedProviderFile), "stub must write its provider name to capture file on reviewer dispatch");
+    const selectedProvider = fs.readFileSync(capturedProviderFile, "utf8").trim();
+    const capturedModelFile = `${captureBase}-model-reviewer`;
+    const selectedModel = fs.existsSync(capturedModelFile) ? fs.readFileSync(capturedModelFile, "utf8").trim() : "";
+    const expectedIdentity = selectedModel ? `${selectedProvider}:${selectedModel}` : selectedProvider;
+
+    // Verify the log's reviewer= identity exactly matches the independently-captured provider+model
+    const reviewedLine = logContent.split("\n").find((l) => l.includes("reviewed ->"));
+    assert.ok(reviewedLine, `log must have a reviewed -> line`);
+    assert.ok(/;;/.test(reviewedLine), `reviewed line must contain ;; terminal marker; got: ${reviewedLine}`);
+    const tagMatch = reviewedLine.match(/reviewer=([^\s;]+)/);
+    assert.ok(tagMatch, `reviewed line must contain reviewer=<identity> terminal tag; got: ${reviewedLine}`);
+    const reviewerIdInLog = tagMatch[1];
+    assert.strictEqual(reviewerIdInLog, expectedIdentity,
+      `logged reviewer= identity "${reviewerIdInLog}" must exactly match independently-captured identity "${expectedIdentity}"`
+    );
+    const selectedFamily = extractReviewerFamily(selectedProvider);
+    assert.ok(selectedFamily !== "unknown", `reviewer family must be identified from captured provider "${selectedProvider}"`);
+
+    // Eval metrics subprocess must attribute verdict to the exact selected stub provider family
+    const evalR = spawnSync(
+      process.execPath,
+      [BIN, "eval", "metrics", "--by-reviewer", "--json", "--log", logPath],
+      { encoding: "utf8", env: baseEnv }
+    );
+    assert.equal(evalR.status, 0, `eval metrics should exit 0; stderr: ${evalR.stderr}`);
+    const evalOut = JSON.parse(evalR.stdout);
+    const reviewerMetrics = evalOut.reviewerMetrics ?? {};
+    assert.ok(selectedFamily in reviewerMetrics, `eval must attribute verdict to family "${selectedFamily}"; got: ${JSON.stringify(reviewerMetrics)}`);
+    assert.equal(reviewerMetrics[selectedFamily].reviewCount, 1, `"${selectedFamily}" must have exactly 1 review; got: ${JSON.stringify(reviewerMetrics[selectedFamily])}`);
+    assert.equal(reviewerMetrics[selectedFamily].avoidedFix, 1, `"${selectedFamily}" must have avoidedFix=1 for coding-eligible worker; got: ${JSON.stringify(reviewerMetrics[selectedFamily])}`);
+    assert.equal(reviewerMetrics[selectedFamily].firstPassApproveRate, 100, `"${selectedFamily}" must have firstPassApproveRate=100 for single APPROVE; got: ${JSON.stringify(reviewerMetrics[selectedFamily])}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("clawsub run --role reviewer without prior worker: no coding=1 → avoidedFix not credited", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ineligible-coding-"));
+  const stubDir = path.join(tmpDir, "stubs");
+  const captureBase = path.join(tmpDir, "captured");
+  const logPath = path.join(tmpDir, "work-tick.log");
+  fs.mkdirSync(stubDir, { recursive: true });
+
+  const stubScript = (name) => `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "stub-${name} 0.0.1"; exit 0; fi
+echo "\${CLAWSUB_ROLE}" > "${captureBase}-role-\${CLAWSUB_ROLE}"
+/bin/cat > "${captureBase}-prompt-\${CLAWSUB_ROLE}" 2>/dev/null || true
+echo "APPROVE sha=stubsha"
+exit 0`;
+
+  for (const bin of ["claude", "codex", "agy"]) {
+    fs.writeFileSync(path.join(stubDir, bin), stubScript(bin), { mode: 0o755 });
+  }
+
+  try {
+    // No prior worker dispatch — coding eligibility is absent
+    const reviewerR = spawnSync(
+      process.execPath,
+      [BIN, "run", "--role", "reviewer", "--session", "T-no-worker", "--log", logPath, "--repo", "org/repo", "reviewer-prompt"],
+      {
+        encoding: "utf8",
+        env: { PATH: stubDir, HOME: tmpDir, ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "", GEMINI_API_KEY: "" },
+      }
+    );
+    assert.equal(reviewerR.status, 0, `reviewer dispatch should exit 0; stderr: ${reviewerR.stderr}`);
+    assert.ok(
+      /APPROVE|FIX|BLOCK/.test(reviewerR.stdout),
+      `reviewer without prior worker must still emit a verdict; got: ${reviewerR.stdout}`
+    );
+    assert.ok(!reviewerR.stdout.includes("coding=1"), `reviewer without prior worker must NOT carry coding=1; got: ${reviewerR.stdout}`);
+
+    // Log must be written and avoidedFix must be 0
+    assert.ok(fs.existsSync(logPath), "log file must be created by --log flag even without coding eligibility");
+    const logContent = fs.readFileSync(logPath, "utf8");
+    assert.ok(logContent.includes("reviewed ->"), `log must contain 'reviewed ->' event; got: ${logContent}`);
+    const events = parseLog(logContent);
+    const rm = computeReviewerMetrics(events);
+    for (const [family, stats] of Object.entries(rm)) {
+      assert.equal(stats.avoidedFix, 0, `ineligible coding dispatch: avoidedFix must be 0 for family "${family}"; got ${stats.avoidedFix}`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("clawsub run --role: worker on non-coding provider (agy-only) does not confer coding eligibility to reviewer", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-noncoding-worker-"));
+  const stubDir = path.join(tmpDir, "stubs");
+  const logPath = path.join(tmpDir, "work-tick.log");
+  fs.mkdirSync(stubDir, { recursive: true });
+
+  const stubScript = `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "stub-agy 0.0.1"; exit 0; fi
+echo "APPROVE sha=stubsha"
+exit 0`;
+  // Only provide agy stub — claude and codex are absent, forcing the router to use agy (non-coding family)
+  fs.writeFileSync(path.join(stubDir, "agy"), stubScript, { mode: 0o755 });
+
+  const baseEnv = {
+    PATH: stubDir,
+    HOME: tmpDir,
+    ANTHROPIC_API_KEY: "",
+    OPENAI_API_KEY: "",
+    GEMINI_API_KEY: "",
+  };
+
+  try {
+    // Worker dispatch on agy — not a coding family, so no coding eligibility conferred
+    const workerR = spawnSync(process.execPath, [BIN, "run", "--role", "worker", "--session", "T-noncoding", "worker-prompt"], {
+      encoding: "utf8",
+      env: baseEnv,
+    });
+    assert.equal(workerR.status, 0, `worker on agy should exit 0; stderr: ${workerR.stderr}`);
+
+    // Reviewer dispatch — should NOT carry coding=1 since worker used non-coding provider
+    const reviewerR = spawnSync(
+      process.execPath,
+      [BIN, "run", "--role", "reviewer", "--session", "T-noncoding", "--log", logPath, "--repo", "org/repo", "reviewer-prompt"],
+      { encoding: "utf8", env: baseEnv }
+    );
+    assert.equal(reviewerR.status, 0, `reviewer after agy worker should exit 0; stderr: ${reviewerR.stderr}`);
+    assert.ok(
+      /APPROVE|FIX|BLOCK/.test(reviewerR.stdout),
+      `reviewer must still emit a verdict; got: ${reviewerR.stdout}`
+    );
+    assert.ok(
+      !reviewerR.stdout.includes("coding=1"),
+      `reviewer after non-coding-family worker must NOT carry coding=1; got: ${reviewerR.stdout}`
+    );
+
+    // Eval must not credit avoidedFix
+    assert.ok(fs.existsSync(logPath), "log file must be created");
+    const logContent = fs.readFileSync(logPath, "utf8");
+    const events = parseLog(logContent);
+    const rm = computeReviewerMetrics(events);
+    for (const [family, stats] of Object.entries(rm)) {
+      assert.equal(stats.avoidedFix, 0, `non-coding worker: avoidedFix must be 0 for family "${family}"; got ${stats.avoidedFix}`);
+    }
+    assert.ok("agy" in rm, `agy reviewer family must exist in metrics; got: ${JSON.stringify(Object.keys(rm))}`);
+    assert.equal(rm.agy.reviewCount, 1, `agy reviewer must have exactly 1 review; got ${rm.agy.reviewCount}`);
+    assert.equal(rm.agy.avoidedFix, 0, `agy reviewer must have 0 avoidedFix; got ${rm.agy.avoidedFix}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("computeReviewerMetrics: FIX reason ending in sha= reviewer= without terminal ;; marker falls into unknown", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX sha=abc reviewer=spurious
+2026-01-01T10:02:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("unknown" in rm, `untagged verdict without ;; must appear as unknown; got: ${JSON.stringify(Object.keys(rm))}`);
+  assert.ok(!("spurious" in rm), `spurious token from reason body must not create a reviewer family`);
+});
+
+test("computeReviewerMetrics: reviewer without coding=1 flag is not credited for avoidedFix", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=abc reviewer=pm:bot;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("pm" in rm, `pm family should be recognized; got: ${JSON.stringify(Object.keys(rm))}`);
+  assert.equal(rm.pm.avoidedFix, 0, `reviewer without coding=1 must not get avoidedFix credit; got ${rm.pm.avoidedFix}`);
+});
+
+test("computeReviewerMetrics: reviewer with coding=1 flag is credited for avoidedFix on first-pass approval", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=abc reviewer=claude:opus coding=1;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("claude" in rm, `claude family should be recognized`);
+  assert.equal(rm.claude.avoidedFix, 1, `reviewer with coding=1 and no preceding fix must get avoidedFix credit; got ${rm.claude.avoidedFix}`);
+});
+
+test("computeReviewerMetrics: convergence not credited when fresh spawn between FIX and APPROVE", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX reason sha=abc reviewer=claude:opus;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=def reviewer=claude:opus;;
+2026-01-01T10:04:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("claude" in rm);
+  assert.equal(rm.claude.fixConvergenceRate, 0, `FIX and APPROVE in different cycles (fresh spawn boundary) must not converge; got ${rm.claude.fixConvergenceRate}`);
+});
+
+test("computeReviewerMetrics: convergence not credited when fresh spawn between APPROVE and merge", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX reason sha=abc reviewer=claude:opus;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=def reviewer=claude:opus;;
+2026-01-01T10:04:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:05:00Z repo:org/r task:T-01 merged
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("claude" in rm);
+  assert.equal(rm.claude.fixConvergenceRate, 0, `FIX → APPROVE → fresh spawn → merged must not count as convergence; got ${rm.claude.fixConvergenceRate}`);
+});
+
+test("computeReviewerMetrics: merge at same-timestamp as next review is credited using event index", () => {
+  const log = `\
+2026-01-01T10:00:00Z repo:org/r task:T-01 spawned
+2026-01-01T10:01:00Z repo:org/r task:T-01 reviewed -> FIX reason sha=abc reviewer=claude:opus;;
+2026-01-01T10:02:00Z repo:org/r task:T-01 fix attempt 1
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> APPROVE sha=def reviewer=claude:opus;;
+2026-01-01T10:03:00Z repo:org/r task:T-01 merged
+2026-01-01T10:03:00Z repo:org/r task:T-01 reviewed -> FIX reason2 sha=xyz reviewer=claude:opus;;
+`;
+  const events = parseLog(log);
+  const rm = computeReviewerMetrics(events);
+  assert.ok("claude" in rm);
+  assert.equal(rm.claude.fixConvergenceRate, 50, `merge at same-timestamp as next review must be credited by index; got ${rm.claude.fixConvergenceRate}`);
 });
 
 // ── src/eval.mjs: combo model eval ──────────────────────────────────────────

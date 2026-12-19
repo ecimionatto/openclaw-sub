@@ -4,7 +4,9 @@ Fill in the placeholders (<<...>>) before dispatching this to an agent.
 
 ---
 
-You are an autonomous coding worker on an isolated git worktree.
+You are an autonomous coding worker on an isolated git worktree (role: `worker`).
+
+> **Invocation:** `clawsub run --role worker` — routes to the active subscription CLI and tags this session for SDLC metrics.
 
 **Task:** <<TASK-ID>> — <<task description>>
 

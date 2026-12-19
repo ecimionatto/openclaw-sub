@@ -34,6 +34,7 @@ import {
 } from "../src/versions.mjs";
 import { installSystemdService } from "../src/ubuntu-systemd.mjs";
 import { evalMetrics } from "../src/eval/metrics.mjs";
+import { evalDashboard } from "../src/eval/dashboard.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
 import { runEval, normalizeProvider } from "../src/eval.mjs";
 import { runMandatoryChecks } from "../src/loop-pack.mjs";
@@ -1387,10 +1388,18 @@ function main() {
 
     if (evalSubcmd === "metrics") {
       if (!flags.log) {
-        console.error("Usage: clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]");
+        console.error("Usage: clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--by-reviewer] [--json]");
         process.exit(1);
       }
-      evalMetrics({ logPath: flags.log, boardPath: flags.board, repo: flags.repo, json: flags.json });
+      evalMetrics({ logPath: flags.log, boardPath: flags.board, repo: flags.repo, json: flags.json, byReviewer: flags["by-reviewer"] });
+      return;
+    }
+    if (evalSubcmd === "dashboard") {
+      if (!flags.log) {
+        console.error("Usage: clawsub eval dashboard --log <file> [--board <file>] [--repo <repo>] [--json]");
+        process.exit(1);
+      }
+      evalDashboard({ logPath: flags.log, boardPath: flags.board, repo: flags.repo, json: flags.json });
       return;
     }
     if (evalSubcmd === "replay") {
@@ -1546,9 +1555,10 @@ function main() {
   }
 
   if (subcmd === "run") {
+    const VALID_ROLES = ["worker", "reviewer", "pm", "research"];
     const prompt = positional.slice(1).join(" ").trim() || readStdinIfPiped();
     if (!prompt) {
-      console.error("Usage: clawsub run [--role <name>] [--session <key>] <prompt>");
+      console.error(`Usage: clawsub run [--role <${VALID_ROLES.join("|")}>] [--session <key>] <prompt>`);
       process.exit(1);
     }
     if (flags.role === true) {
@@ -1563,9 +1573,22 @@ function main() {
       console.error("clawsub run --role requires a non-empty, non-whitespace value");
       process.exit(1);
     }
-    const sessionKey = typeof flags.session === "string" ? flags.session : "main";
     const role = typeof flags.role === "string" ? flags.role.trim() : undefined;
+    if (role && !VALID_ROLES.includes(role)) {
+      console.error(`error: unknown role "${role}"; valid roles: ${VALID_ROLES.join(", ")}`);
+      process.exit(1);
+    }
+    if (role) process.env.CLAWSUB_ROLE = role;
+    const sessionKey = typeof flags.session === "string" ? flags.session : (role ?? "main");
+    const logPath = typeof flags.log === "string" ? flags.log : null;
+    const repoLabel = typeof flags.repo === "string" ? flags.repo : "stub";
     const res = routePrompt(prompt, { sessionKey, role });
+    if (res.ok && res.provider) {
+      const dispatchModel = res.key?.includes(":") ? res.key.slice(res.provider.length + 1) : undefined;
+      process.stderr.write(
+        `clawsub-dispatch: provider=${res.provider}${dispatchModel ? ` model=${dispatchModel}` : ""}${role ? ` role=${role}` : ""}\n`
+      );
+    }
     if (res.authExpiredHints?.length) {
       for (const h of res.authExpiredHints) {
         const nativeCmd = h.loginHint ? ` run \`${h.loginHint}\` then` : "";
@@ -1579,7 +1602,23 @@ function main() {
         }
       }
     }
-    console.log(res.output);
+    let finalOutput = res.output;
+    if (res.ok && role === "reviewer" && res.provider) {
+      const dispatchModel = res.key?.includes(":") ? res.key.slice(res.provider.length + 1) : undefined;
+      const dispatchTag = `reviewer=${res.provider}${dispatchModel ? `:${dispatchModel}` : ""}${res.codingEligible ? " coding=1" : ""};;`;
+      finalOutput = res.output.replace(
+        /^((APPROVE|FIX|BLOCK)\b[^\n]*?\bsha=\S+)(?:\s+reviewer=\S+)?(?:\s+coding=1)?(?:\s*;;)?([ \t]*)$/m,
+        (_m, prefix, _verb, trail) => `${prefix} ${dispatchTag}${trail}`
+      );
+    }
+    if (logPath && res.ok && role === "reviewer") {
+      const verdictMatch = /^(APPROVE|FIX|BLOCK)\b[^\n]*/m.exec(finalOutput);
+      if (verdictMatch) {
+        const ts = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+        fs.appendFileSync(logPath, `${ts} repo:${repoLabel} task:${sessionKey} reviewed -> ${verdictMatch[0]}\n`);
+      }
+    }
+    console.log(finalOutput);
     process.exit(res.ok ? 0 : 1);
   }
 

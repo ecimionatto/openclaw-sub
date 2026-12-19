@@ -1,4 +1,5 @@
 import {
+  getSessionBaton,
   injectSessionBaton,
   loadBatonStore,
   recordCompletedTurn,
@@ -17,6 +18,8 @@ import {
   recordTurnSavings,
   saveState,
 } from "./state.mjs";
+
+const CODING_FAMILIES = new Set(["claude", "codex"]);
 
 function resolveChainEntries(rawConfig) {
   if (rawConfig.chainEntries) return rawConfig.chainEntries;
@@ -355,6 +358,12 @@ export function routePrompt(prompt, opts = {}) {
       batonDirty = true;
     }
 
+    if (role === "worker" && CODING_FAMILIES.has(providerId)) {
+      const session = getSessionBaton(batonStore, sessionKey);
+      session.codingEligible = true;
+      batonDirty = true;
+    }
+
     recordTurnSavings(state, providerId, {
       promptChars: promptWithCtx.length,
       responseChars: (result.stdout || "").length,
@@ -378,6 +387,9 @@ export function routePrompt(prompt, opts = {}) {
         loginHint: PROVIDERS[a.provider]?.loginHint,
       }));
 
+    const codingEligible = (role === "worker" && CODING_FAMILIES.has(providerId)) ||
+      (role === "reviewer" && Boolean(getSessionBaton(batonStore, sessionKey).codingEligible));
+
     successResult = {
       ok: true,
       provider: providerId,
@@ -387,6 +399,7 @@ export function routePrompt(prompt, opts = {}) {
       handoffInjected: baton.handoffInjected,
       authExpiredHints: authExpiredHints.length ? authExpiredHints : undefined,
       harnessContext: harnessContext ?? undefined,
+      codingEligible,
       attempts,
     };
     break;

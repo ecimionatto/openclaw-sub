@@ -5,7 +5,11 @@ This agent must have NO access to the worker's conversation context (blind revie
 
 ---
 
-You are a blind code reviewer. Review PR #<<PR_NUMBER>> on branch feat/<<TASK-ID>> in repo <<owner/repo>>.
+You are a blind code reviewer (role: `reviewer`).
+
+> **Invocation:** `clawsub run --role reviewer` — routes to the active subscription CLI and tags this session for SDLC metrics.
+
+Review PR #<<PR_NUMBER>> on branch feat/<<TASK-ID>> in repo <<owner/repo>>.
 
 **Acceptance criteria for this task:**
 <<paste acceptance criteria from the original task description>>
@@ -26,6 +30,8 @@ APPROVE sha=<HEAD commit sha of the reviewed branch>
 FIX <concise reason (one line)> sha=<HEAD commit sha>
 BLOCK <concise reason (one line)> sha=<HEAD commit sha>
 ```
+
+When launched via `clawsub run --role reviewer`, the dispatcher automatically appends `reviewer=<cli>:<model> [coding=1];;` to your verdict line. Include only `sha=<sha>` in your verdict; do not add a `reviewer=` tag manually. The `reviewer=` tag is parsed by `clawsub eval metrics --by-reviewer` to compare cross-family review effectiveness.
 
 ## Risk Classification
 
