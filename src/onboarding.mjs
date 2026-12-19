@@ -29,7 +29,6 @@ function isValidCronString(s) {
 const CREDENTIAL_RE = /[A-Za-z0-9+/=_-]{40,}/;
 
 const SAFE_TARGET_CHANNELS = new Set(["telegram", "discord", "whatsapp", "slack", "local", "cli", "email", "msteams", "teams", "webhook"]);
-const SAFE_TARGET_KEYS = new Set(["type", "channel", "id", "name", "chatId"]);
 
 const SAFE_DURATION_RE = /^\d+(\.\d+)?(ms|s|m|h|d)?$/;
 
@@ -81,19 +80,10 @@ function sanitizeTask(task) {
       } else if (typeof v === "object" && !Array.isArray(v)) {
         const obj = {};
         for (const [tk, tv] of Object.entries(v)) {
-          if (!SAFE_TARGET_KEYS.has(tk)) continue;
-          if (typeof tv === "string") {
-            if (tk === "channel") {
-              const ch = tv.toLowerCase().trim();
-              if (SAFE_TARGET_CHANNELS.has(ch)) obj[tk] = ch;
-            } else {
-              const s = tv.slice(0, 100);
-              if (/[:/\?@=]/.test(s) || CREDENTIAL_RE.test(s)) continue;
-              obj[tk] = s;
-            }
-          } else if (typeof tv === "number") {
-            obj[tk] = tv;
-          }
+          if (tk !== "channel" && tk !== "type") continue;
+          if (typeof tv !== "string") continue;
+          const ch = tv.toLowerCase().trim();
+          if (SAFE_TARGET_CHANNELS.has(ch)) obj[tk] = ch;
         }
         if (Object.keys(obj).length > 0) safe[k] = obj;
       }
@@ -326,9 +316,17 @@ export function buildRoleMatrix(validProviders) {
     warning = `Only 1 provider configured (${validProviders[0].id}). Add a second provider for cross-provider failover redundancy.`;
     const p = validProviders[0];
     const tiered = TIERED_PROVIDER_MODELS[p.id];
-    // Use verified tiers when available; only select a model tier if it was confirmed by a live probe.
-    const strongModel = p.verifiedModels?.strong ?? (tiered && p.model === tiered.fast ? tiered.strong : null) ?? p.model ?? tiered?.strong ?? null;
-    const fastModel = p.verifiedModels?.fast ?? tiered?.fast ?? p.model ?? null;
+    const hasVerification = p.verifiedModels != null;
+    const verifiedStrong = p.verifiedModels?.strong ?? null;
+    const verifiedFast = p.verifiedModels?.fast ?? null;
+    // When verification was performed: never substitute an unverified tier — use fast for all roles if strong failed.
+    // When no verification info: fall back to tiered defaults.
+    const strongModel = hasVerification
+      ? (verifiedStrong ?? verifiedFast ?? p.model ?? null)
+      : (p.model ?? tiered?.strong ?? null);
+    const fastModel = hasVerification
+      ? (verifiedFast ?? verifiedStrong ?? p.model ?? null)
+      : (tiered?.fast ?? p.model ?? null);
     for (const role of ROLES) {
       roles[role] = {
         provider: p.id,
@@ -380,7 +378,7 @@ export function buildRoleMatrix(validProviders) {
 export function planWizard({ homeDir, workspaceDir, probeResults }) {
   const validProviders = (probeResults ?? [])
     .filter((r) => r.ok)
-    .map((r) => ({ id: r.id, model: r.model ?? undefined }));
+    .map((r) => ({ id: r.id, model: r.model ?? undefined, verifiedModels: r.verifiedModels ?? null }));
 
   if (validProviders.length === 0) {
     // Use only safe IDs in the diagnostic, never raw probe error strings

@@ -105,10 +105,10 @@ test("buildRoleMatrix: 1 provider with verifiedModels — uses verified strong/f
   assert.equal(result.roles.heartbeat.model, "gemini-2.0-flash", "heartbeat must use verified fast model");
 });
 
-test("buildRoleMatrix: 1 provider — only fast model verified — both roles fallback gracefully", () => {
+test("buildRoleMatrix: 1 provider — only fast model verified — both roles use verified fast model", () => {
   const result = buildRoleMatrix([{ id: "agy", model: "gemini-2.0-flash", verifiedModels: { strong: null, fast: "gemini-2.0-flash" } }]);
-  assert.ok(result.roles.worker.model, "worker must have a model");
-  assert.equal(result.roles.heartbeat.model, "gemini-2.0-flash", "heartbeat must use fast model");
+  assert.equal(result.roles.worker.model, "gemini-2.0-flash", "worker must use verified fast model when strong is unavailable");
+  assert.equal(result.roles.heartbeat.model, "gemini-2.0-flash", "heartbeat must use verified fast model");
 });
 
 // ---------------------------------------------------------------------------
@@ -601,7 +601,7 @@ test("captureHarnessContext: discovers jobs from dedicated crons.json store", ()
   assert.equal(ctx.cronJobs[0].id, "nightly");
 });
 
-test("captureHarnessContext: object target with invalid channel value is dropped", () => {
+test("captureHarnessContext: object target with invalid channel value is dropped; arbitrary keys never leak", () => {
   const homeDir = makeTmpHome("sanitize-target-channel");
   const openclawDir = path.join(homeDir, ".openclaw");
   fs.mkdirSync(openclawDir, { recursive: true });
@@ -611,10 +611,14 @@ test("captureHarnessContext: object target with invalid channel value is dropped
   ];
   fs.writeFileSync(path.join(openclawDir, "automations.json"), JSON.stringify(tasks), "utf8");
   const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
-  const t1 = ctx.asyncTasks.find((t) => t.id === "t1");
+  const serialized = JSON.stringify(ctx.asyncTasks);
+  // t1 has invalid channel value — entire target must be dropped
+  assert.ok(!serialized.includes("token=abc123"), "invalid channel value must not appear in output");
+  assert.ok(!serialized.includes("secret123"), "id key value must not appear in output");
   const t2 = ctx.asyncTasks.find((t) => t.id === "t2");
-  assert.ok(!t1?.target?.channel || !t1.target.channel.includes("token"), "invalid channel value must not appear");
-  assert.ok(t2?.target?.channel === "slack", "valid channel must be preserved");
+  assert.equal(t2?.target?.channel, "slack", "valid channel must be preserved");
+  // id key is not in the strict allowlist — must be dropped even for valid channels
+  assert.equal(t2?.target?.id, undefined, "id key must be dropped by strict allowlist");
 });
 
 test("captureHarnessContext: string target with URL-like token is dropped", () => {
@@ -811,9 +815,9 @@ test("sanitizeTask: target object with unknown keys is stripped", () => {
   const ctx = captureHarnessContext({ homeDir, workspaceDir: null });
   const task = ctx.asyncTasks[0];
   assert.ok(task, "should capture automation");
-  assert.ok(task.target, "target with safe keys should be preserved");
+  assert.ok(task.target, "target with safe channel type should be preserved");
   assert.equal(task.target.type, "telegram", "safe 'type' key preserved");
-  assert.equal(task.target.chatId, "12345", "safe 'chatId' key preserved");
+  assert.equal(task.target.chatId, undefined, "'chatId' key must be dropped by strict allowlist");
   assert.equal(task.target.url, undefined, "unknown 'url' key must be dropped");
   fs.rmSync(homeDir, { recursive: true, force: true });
 });
