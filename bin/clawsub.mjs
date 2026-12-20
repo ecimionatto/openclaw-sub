@@ -190,7 +190,7 @@ function cmdInitWizard(flags) {
   const VALID_PROVIDER_KEYS = new Set(Object.keys(PROVIDERS));
   const rawIds = flags.providers
     ? String(flags.providers).split(",").map((s) => s.trim()).filter((s) => s.length > 0)
-    : ["claude", "codex", "agy"];
+    : Object.keys(PROVIDERS);
   const unknownIds = rawIds.filter((id) => !VALID_PROVIDER_KEYS.has(id));
   const providerList = [...new Set(rawIds.filter((id) => VALID_PROVIDER_KEYS.has(id)))];
 

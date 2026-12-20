@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -987,4 +988,51 @@ test("sanitizeTask: target URL with credential query param has query string stri
     assert.ok(!task.target.url.includes("token=abc123secret"), "credential query param must be stripped from URL");
   }
   fs.rmSync(homeDir, { recursive: true, force: true });
+});
+
+// ── CS-81: wizard default provider scan includes all PROVIDERS ───────────────
+
+test("CS-81: wizard default scan includes all PROVIDERS keys (not just claude/codex/agy)", async () => {
+  // Import PROVIDERS to get the authoritative list
+  const { PROVIDERS } = await import("../src/providers.mjs");
+  const allProviderKeys = Object.keys(PROVIDERS);
+
+  // Simulate what bin/clawsub.mjs does when --providers is NOT passed:
+  // It now uses Object.keys(PROVIDERS) instead of a hardcoded ["claude","codex","agy"].
+  // We verify that every key in PROVIDERS is included, e.g. "ollama" is not missing.
+  assert.ok(allProviderKeys.includes("ollama"), "PROVIDERS must include ollama");
+  assert.ok(allProviderKeys.includes("claude"), "PROVIDERS must include claude");
+  assert.ok(allProviderKeys.includes("codex"), "PROVIDERS must include codex");
+  assert.ok(allProviderKeys.includes("agy"), "PROVIDERS must include agy");
+
+  // planWizard with probeResults for all providers (mocked as not-installed) should
+  // succeed as a skeleton matrix listing all of them.
+  const probeResults = allProviderKeys.map((id) => ({ id, ok: false, error: "not installed", model: null, _status: "not_installed" }));
+
+  // With 0 ok providers, planWizard returns ok: false with a skeleton matrix
+  const result = planWizard({ homeDir: makeTmpHome("cs81-default-scan"), workspaceDir: null, probeResults });
+  // The skeleton chain should reference all providers, not just the old 3-provider hardcoded list
+  assert.ok(Array.isArray(result.matrix?.chain) || !result.ok, "planWizard must return matrix or error");
+  if (result.matrix?.chain) {
+    const chainIds = result.matrix.chain.map((e) => e.provider);
+    for (const id of allProviderKeys) {
+      assert.ok(chainIds.includes(id), `skeleton chain must include provider: ${id}`);
+    }
+  }
+});
+
+test("CS-81: bin/clawsub.mjs wizard default uses Object.keys(PROVIDERS) not hardcoded list", () => {
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const src = fs.readFileSync(binPath, "utf8");
+  // The fix: default must use Object.keys(PROVIDERS)
+  assert.ok(
+    src.includes("Object.keys(PROVIDERS)"),
+    'bin/clawsub.mjs wizard must default to Object.keys(PROVIDERS), not a hardcoded array'
+  );
+  // The specific wizard fallback line must use Object.keys — check the ternary pattern
+  const wizardFallbackRe = /flags\.providers\s*\?[^:]+:\s*Object\.keys\(PROVIDERS\)/;
+  assert.ok(
+    wizardFallbackRe.test(src),
+    'bin/clawsub.mjs wizard fallback must be : Object.keys(PROVIDERS)'
+  );
 });

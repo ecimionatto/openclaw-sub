@@ -7126,3 +7126,33 @@ test("CS-80: docs/SOCIALIZATION.md section 7 contains Code Factory Mode launch k
     "Section 7 must include a Discord or Reddit post"
   );
 });
+
+// ── CS-81: QA gate script existence and syntax ───────────────────────────────
+
+test("CS-81: scripts/release-qa-gate.mjs exists", () => {
+  const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
+  assert.ok(fs.existsSync(gatePath), "scripts/release-qa-gate.mjs must exist");
+});
+
+test("CS-81: scripts/release-qa-gate.mjs passes node --check syntax validation", () => {
+  const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, ["--check", gatePath], { encoding: "utf8" });
+  assert.equal(result.status, 0, `node --check failed:\n${result.stderr}`);
+});
+
+test("CS-81: .github/workflows/cd.yml release job requires release-qa-gate", () => {
+  const cdPath = fileURLToPath(new URL("../.github/workflows/cd.yml", import.meta.url));
+  const content = fs.readFileSync(cdPath, "utf8");
+  assert.ok(content.includes("release-qa-gate"), "cd.yml must reference release-qa-gate job");
+  // Confirm it appears in the needs: list of the release job
+  const releaseJobIdx = content.indexOf("\n  release:");
+  assert.ok(releaseJobIdx !== -1, "cd.yml must have a release job");
+  const releaseSection = content.slice(releaseJobIdx, releaseJobIdx + 400);
+  assert.ok(releaseSection.includes("release-qa-gate"), "release job must list release-qa-gate in needs:");
+});
+
+test("CS-81: scripts/install-ubuntu.sh documents CLAWSUB_CHAIN single-provider usage", () => {
+  const shPath = fileURLToPath(new URL("../scripts/install-ubuntu.sh", import.meta.url));
+  const content = fs.readFileSync(shPath, "utf8");
+  assert.ok(content.includes("CLAWSUB_CHAIN=claude"), "install-ubuntu.sh must document single-provider CLAWSUB_CHAIN usage");
+});
