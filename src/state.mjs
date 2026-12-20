@@ -316,9 +316,9 @@ export function findActiveTimeWindow(windows = [], now = new Date(), timezone = 
   if (timezone) {
     try {
       const parts = new Intl.DateTimeFormat("en-US", {
-        hour: "numeric", minute: "numeric", hour12: false, timeZone: timezone,
+        hour: "numeric", minute: "numeric", hourCycle: "h23", timeZone: timezone,
       }).formatToParts(now);
-      const h = Number.parseInt(parts.find(p => p.type === "hour")?.value ?? "0", 10);
+      const h = Number.parseInt(parts.find(p => p.type === "hour")?.value ?? "0", 10) % 24;
       const m = Number.parseInt(parts.find(p => p.type === "minute")?.value ?? "0", 10);
       curMinutes = h * 60 + m;
     } catch {

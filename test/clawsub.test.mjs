@@ -754,19 +754,29 @@ test("findActiveTimeWindow handles daytime and overnight windows", () => {
 });
 
 test("findActiveTimeWindow: IANA timezone shifts window evaluation off UTC", () => {
-  // 2026-11-25T04:30:00Z — UTC hour=4, America/New_York (UTC-5) hour=23 → inside 23:00-08:00
-  const utc0430 = new Date("2026-11-25T04:30:00Z");
+  // 2026-11-25T09:30:00Z — UTC 09:30 is NOT in 23:00-08:00; NY (UTC-5) 04:30 IS in 23:00-08:00
+  const inst = new Date("2026-11-25T09:30:00Z");
   assert.equal(
-    findActiveTimeWindow(["23:00-08:00"], utc0430, "America/New_York"),
+    findActiveTimeWindow(["23:00-08:00"], inst, "America/New_York"),
     "23:00-08:00",
-    "UTC 04:30 is 23:30 in New York — should match overnight window"
+    "UTC 09:30 is 04:30 in New York — should match overnight window"
   );
-  // UTC 14:00 is 09:00 in New York — outside 23:00-08:00
-  const utc1400 = new Date("2026-11-25T14:00:00Z");
   assert.equal(
-    findActiveTimeWindow(["23:00-08:00"], utc1400, "America/New_York"),
+    findActiveTimeWindow(["23:00-08:00"], inst, "UTC"),
     null,
-    "UTC 14:00 is 09:00 in New York — should not match"
+    "UTC 09:30 is not in 23:00-08:00 evaluated as UTC"
+  );
+  // Midnight: 2026-11-25T05:00:00Z → NY 00:00 IS in 00:00-01:00; UTC 05:00 is NOT
+  const midnight = new Date("2026-11-25T05:00:00Z");
+  assert.equal(
+    findActiveTimeWindow(["00:00-01:00"], midnight, "America/New_York"),
+    "00:00-01:00",
+    "NY midnight (00:00) is inside 00:00-01:00 window"
+  );
+  assert.equal(
+    findActiveTimeWindow(["00:00-01:00"], midnight, "UTC"),
+    null,
+    "UTC 05:00 is outside 00:00-01:00 window"
   );
 });
 
@@ -780,13 +790,21 @@ test("findActiveTimeWindow: UTC timezone treats times as UTC", () => {
 });
 
 test("findActiveTimeWindow: invalid timezone falls back to local time without throwing", () => {
-  const now = new Date(2026, 10, 25, 14, 0); // local 14:00 — outside 23:00-08:00
-  assert.doesNotThrow(() => {
-    findActiveTimeWindow(["23:00-08:00"], now, "Not/AReal_Zone");
-  });
-  // Falls back to host local time — just verify it returns null or a string (no crash)
-  const result = findActiveTimeWindow(["23:00-08:00"], now, "Not/AReal_Zone");
-  assert.ok(result === null || typeof result === "string");
+  // new Date(year, month, day, h, m) uses local time; getHours() also returns local → curMinutes = 840
+  const now = new Date(2026, 10, 25, 14, 0);
+  assert.doesNotThrow(() => findActiveTimeWindow(["23:00-08:00"], now, "Not/AReal_Zone"));
+  // Local 14:00 (840 min) is inside 10:00-15:00 (600-900)
+  assert.equal(
+    findActiveTimeWindow(["10:00-15:00"], now, "Not/AReal_Zone"),
+    "10:00-15:00",
+    "local 14:00 falls inside 10:00-15:00"
+  );
+  // Local 14:00 (840 min) is outside 16:00-20:00 (960-1200)
+  assert.equal(
+    findActiveTimeWindow(["16:00-20:00"], now, "Not/AReal_Zone"),
+    null,
+    "local 14:00 falls outside 16:00-20:00"
+  );
 });
 
 test("routePrompt: --background flag defers on warning quota health level", () => {
@@ -844,6 +862,57 @@ test("routePrompt: --background respects quiet window via IANA timezone in confi
   });
   assert.equal(res.output, "NO_REPLY");
   assert.ok(res.skippedReason?.startsWith("quiet_window"));
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("CLI: run --background defers without calling any provider binary", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cli-bg-"));
+  const stateDir = path.join(tmpDir, ".openclaw");
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"] })
+  );
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub-state.json"),
+    JSON.stringify({ quotaHealth: { level: "warning", lastTransitionAt: null, notices: [] } })
+  );
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const result = spawnSync(
+    process.execPath,
+    [binPath, "run", "do some background work", "--background"],
+    { env: { ...process.env, CLAWSUB_HOME: stateDir }, encoding: "utf8" }
+  );
+  assert.equal(result.status, 0, "should exit 0 on deferred NO_REPLY");
+  assert.ok(result.stdout.includes("NO_REPLY"), "output must contain NO_REPLY");
+  assert.ok(!result.stderr.includes("clawsub-dispatch:"), "must not dispatch to any provider");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("CLI: run interactive reaches a stub provider binary and preserves the prompt", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cli-inter-"));
+  const stateDir = path.join(tmpDir, ".openclaw");
+  const stubBinDir = path.join(tmpDir, "stub-bin");
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(stubBinDir);
+  const stubPath = path.join(stubBinDir, "claude");
+  fs.writeFileSync(stubPath, "#!/bin/sh\necho 'stub-response'\n", { mode: 0o755 });
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"] })
+  );
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const result = spawnSync(
+    process.execPath,
+    [binPath, "run", "hello world"],
+    {
+      env: { ...process.env, CLAWSUB_HOME: stateDir, PATH: `${stubBinDir}:${process.env.PATH}` },
+      encoding: "utf8",
+    }
+  );
+  assert.equal(result.status, 0, "should exit 0 when stub provider succeeds");
+  assert.ok(result.stdout.includes("stub-response"), "output must include stub provider response");
+  assert.ok(result.stderr.includes("clawsub-dispatch: provider=claude"), "must report dispatch to claude");
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
