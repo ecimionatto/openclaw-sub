@@ -753,6 +753,100 @@ test("findActiveTimeWindow handles daytime and overnight windows", () => {
   );
 });
 
+test("findActiveTimeWindow: IANA timezone shifts window evaluation off UTC", () => {
+  // 2026-11-25T04:30:00Z — UTC hour=4, America/New_York (UTC-5) hour=23 → inside 23:00-08:00
+  const utc0430 = new Date("2026-11-25T04:30:00Z");
+  assert.equal(
+    findActiveTimeWindow(["23:00-08:00"], utc0430, "America/New_York"),
+    "23:00-08:00",
+    "UTC 04:30 is 23:30 in New York — should match overnight window"
+  );
+  // UTC 14:00 is 09:00 in New York — outside 23:00-08:00
+  const utc1400 = new Date("2026-11-25T14:00:00Z");
+  assert.equal(
+    findActiveTimeWindow(["23:00-08:00"], utc1400, "America/New_York"),
+    null,
+    "UTC 14:00 is 09:00 in New York — should not match"
+  );
+});
+
+test("findActiveTimeWindow: UTC timezone treats times as UTC", () => {
+  // UTC 02:00 is inside 23:00-08:00 evaluated in UTC
+  const utc0200 = new Date("2026-11-25T02:00:00Z");
+  assert.equal(
+    findActiveTimeWindow(["23:00-08:00"], utc0200, "UTC"),
+    "23:00-08:00"
+  );
+});
+
+test("findActiveTimeWindow: invalid timezone falls back to local time without throwing", () => {
+  const now = new Date(2026, 10, 25, 14, 0); // local 14:00 — outside 23:00-08:00
+  assert.doesNotThrow(() => {
+    findActiveTimeWindow(["23:00-08:00"], now, "Not/AReal_Zone");
+  });
+  // Falls back to host local time — just verify it returns null or a string (no crash)
+  const result = findActiveTimeWindow(["23:00-08:00"], now, "Not/AReal_Zone");
+  assert.ok(result === null || typeof result === "string");
+});
+
+test("routePrompt: --background flag defers on warning quota health level", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-bg-"));
+  const res = routePrompt("do some background work", {
+    stateDir: tmpDir,
+    background: true,
+    state: { quotaHealth: { level: "warning", lastTransitionAt: null, notices: [] } },
+    config: { chain: ["claude"] },
+  });
+  assert.equal(res.output, "NO_REPLY");
+  assert.equal(res.skippedReason, "quota_health_deferral");
+  assert.equal(res.ok, true);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("routePrompt: --background flag defers on critical quota health level", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-bgc-"));
+  const res = routePrompt("do some background work", {
+    stateDir: tmpDir,
+    background: true,
+    state: { quotaHealth: { level: "critical", lastTransitionAt: null, notices: [] } },
+    config: { chain: ["claude"] },
+  });
+  assert.equal(res.output, "NO_REPLY");
+  assert.equal(res.skippedReason, "quota_health_deferral");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("routePrompt: interactive (no --background) is NOT blocked by warning quota health", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inter-"));
+  const res = routePrompt("hello", {
+    stateDir: tmpDir,
+    background: false,
+    state: { providers: {}, quotaHealth: { level: "warning", lastTransitionAt: null, notices: [] } },
+    config: { chain: ["claude"] },
+    runner: () => ({ exitCode: 0, stdout: "hi", stderr: "", latencyMs: 5 }),
+    detectBinary: () => true,
+  });
+  assert.notEqual(res.skippedReason, "quota_health_deferral");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("routePrompt: --background respects quiet window via IANA timezone in config", () => {
+  // Pick a fixed UTC time and an IANA timezone such that the local time falls in the quiet window
+  // UTC 04:30 → America/New_York 23:30 (UTC-5) → inside "23:00-08:00"
+  const fixedNow = new Date("2026-11-25T04:30:00Z");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-bgtz-"));
+  const res = routePrompt("background job", {
+    stateDir: tmpDir,
+    background: true,
+    now: fixedNow,
+    state: {},
+    config: { chain: ["claude"], quietWindows: ["23:00-08:00"], timezone: "America/New_York" },
+  });
+  assert.equal(res.output, "NO_REPLY");
+  assert.ok(res.skippedReason?.startsWith("quiet_window"));
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
 test("generateOpenClawIntegration writes executable router and provider shims", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-gen-"));
   const out = generateOpenClawIntegration({

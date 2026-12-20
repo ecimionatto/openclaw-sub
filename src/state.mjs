@@ -301,15 +301,32 @@ export function formatShortStatus(state, config, { now = new Date() } = {}) {
 }
 
 /**
- * Checks whether `now` falls inside any "HH:MM-HH:MM" local time window.
+ * Checks whether `now` falls inside any "HH:MM-HH:MM" time window.
  * Supports overnight spans like "23:00-08:00".
+ * When `timezone` is a valid IANA name, times are evaluated in that zone;
+ * otherwise falls back to the host's local time.
  *
  * @param {string[]} windows
  * @param {Date} [now]
+ * @param {string} [timezone]  IANA timezone name e.g. "America/New_York"
  * @returns {string | null} Matching window string, or null
  */
-export function findActiveTimeWindow(windows = [], now = new Date()) {
-  const curMinutes = now.getHours() * 60 + now.getMinutes();
+export function findActiveTimeWindow(windows = [], now = new Date(), timezone = undefined) {
+  let curMinutes;
+  if (timezone) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        hour: "numeric", minute: "numeric", hour12: false, timeZone: timezone,
+      }).formatToParts(now);
+      const h = Number.parseInt(parts.find(p => p.type === "hour")?.value ?? "0", 10);
+      const m = Number.parseInt(parts.find(p => p.type === "minute")?.value ?? "0", 10);
+      curMinutes = h * 60 + m;
+    } catch {
+      curMinutes = now.getHours() * 60 + now.getMinutes();
+    }
+  } else {
+    curMinutes = now.getHours() * 60 + now.getMinutes();
+  }
   for (const win of windows) {
     const m = /^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/.exec(String(win).trim());
     if (!m) continue;

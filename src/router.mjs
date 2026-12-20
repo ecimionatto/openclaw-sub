@@ -68,6 +68,7 @@ export function routePrompt(prompt, opts = {}) {
   const runner = opts.runner || defaultCommandRunner;
   const checkBinary = opts.detectBinary || detectBinary;
   const role = opts.role || null;
+  const background = opts.background === true;
   const heartbeat = isHeartbeatPrompt(prompt);
   const rawPerAttempt = opts.perAttemptTimeoutMs ?? config.perAttemptTimeoutMs;
   if (rawPerAttempt != null && !(Number.isInteger(rawPerAttempt) && rawPerAttempt > 0)) {
@@ -80,9 +81,10 @@ export function routePrompt(prompt, opts = {}) {
   }
   const chainDeadlineMs = rawChainDeadline;
 
-  // 1. Check quiet windows & quota-reservation windows for background heartbeats
-  if (heartbeat) {
-    const activeQuiet = findActiveTimeWindow(config.quietWindows || [], now);
+  // 1. Check quiet windows & quota-reservation windows for background/heartbeat runs
+  if (heartbeat || background) {
+    const tz = config.timezone || undefined;
+    const activeQuiet = findActiveTimeWindow(config.quietWindows || [], now, tz);
     if (activeQuiet) {
       return {
         ok: true,
@@ -92,13 +94,23 @@ export function routePrompt(prompt, opts = {}) {
         attempts: [],
       };
     }
-    const activeReserve = findActiveTimeWindow(config.quotaReservationWindows || [], now);
+    const activeReserve = findActiveTimeWindow(config.quotaReservationWindows || [], now, tz);
     if (activeReserve) {
       return {
         ok: true,
         provider: null,
         output: "NO_REPLY",
         skippedReason: `quota_reservation_window (${activeReserve})`,
+        attempts: [],
+      };
+    }
+    const quotaLevel = state.quotaHealth?.level;
+    if (quotaLevel === "warning" || quotaLevel === "critical") {
+      return {
+        ok: true,
+        provider: null,
+        output: "NO_REPLY",
+        skippedReason: "quota_health_deferral",
         attempts: [],
       };
     }

@@ -1558,7 +1558,7 @@ function main() {
     const VALID_ROLES = ["worker", "reviewer", "pm", "research"];
     const prompt = positional.slice(1).join(" ").trim() || readStdinIfPiped();
     if (!prompt) {
-      console.error(`Usage: clawsub run [--role <${VALID_ROLES.join("|")}>] [--session <key>] <prompt>`);
+      console.error(`Usage: clawsub run [--role <${VALID_ROLES.join("|")}>] [--session <key>] [--background] <prompt>`);
       process.exit(1);
     }
     if (flags.role === true) {
@@ -1582,7 +1582,8 @@ function main() {
     const sessionKey = typeof flags.session === "string" ? flags.session : (role ?? "main");
     const logPath = typeof flags.log === "string" ? flags.log : null;
     const repoLabel = typeof flags.repo === "string" ? flags.repo : "stub";
-    const res = routePrompt(prompt, { sessionKey, role });
+    const background = flags.background === true;
+    const res = routePrompt(prompt, { sessionKey, role, background });
     if (res.ok && res.provider) {
       const dispatchModel = res.key?.includes(":") ? res.key.slice(res.provider.length + 1) : undefined;
       process.stderr.write(
