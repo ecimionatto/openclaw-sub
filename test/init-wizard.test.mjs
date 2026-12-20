@@ -998,25 +998,27 @@ test("CS-81: non-interactive wizard probes all providers by default, PATH-isolat
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-probe-"));
   const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-fakebin-"));
   try {
+    // Install a fake claude binary so at least one provider passes the probe → plan succeeds → exit 0
+    const fakeClaude = path.join(fakeBinDir, "claude");
+    fs.writeFileSync(fakeClaude, "#!/bin/sh\necho 'claude-fake 1.0.0'\nexit 0\n");
+    fs.chmodSync(fakeClaude, 0o755);
     const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
     const result = spawnSync(
       process.execPath,
       [binPath, "init", "--wizard", "--non-interactive", "--dry-run"],
       {
         encoding: "utf8",
-        timeout: 25000,
+        timeout: 30000,
         env: { ...process.env, HOME: tmpHome, CLAWSUB_HOME: tmpHome, PATH: fakeBinDir },
       }
     );
-    // Process must complete (not hang/timeout); exit code non-null proves spawnSync returned
-    assert.ok(result.status !== null, "wizard must complete without hanging");
+    assert.equal(result.status, 0, `wizard must exit 0 in dry-run with installed fake provider\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
     const out = result.stdout + result.stderr;
     const probingLine = out.split("\n").find((l) => l.includes("Probing")) ?? "";
     assert.ok(probingLine.includes("claude"), "probing line must list claude");
     assert.ok(probingLine.includes("codex"), "probing line must list codex (scan must not stop after claude)");
     assert.ok(probingLine.includes("ollama"), "probing line must include ollama (all PROVIDERS keys)");
-    // Verify ALL providers were actually probed (not just announced): with isolated PATH each
-    // provider appears in the auth-failure report, confirming scan ran beyond the announcement
+    // codex and ollama appear as "not installed" in probe results — confirming scan ran through all providers
     assert.ok(out.includes("codex"), "codex must appear in probe results, not just the announcement");
     assert.ok(out.includes("ollama"), "ollama must appear in probe results, not just the announcement");
   } finally {
@@ -1029,25 +1031,25 @@ test("CS-81: wizard --providers filters scan to only the specified provider, PAT
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-filter-"));
   const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-fakebin2-"));
   try {
+    const fakeClaude = path.join(fakeBinDir, "claude");
+    fs.writeFileSync(fakeClaude, "#!/bin/sh\necho 'claude-fake 1.0.0'\nexit 0\n");
+    fs.chmodSync(fakeClaude, 0o755);
     const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
     const result = spawnSync(
       process.execPath,
       [binPath, "init", "--wizard", "--non-interactive", "--dry-run", "--providers", "claude"],
       {
         encoding: "utf8",
-        timeout: 25000,
+        timeout: 30000,
         env: { ...process.env, HOME: tmpHome, CLAWSUB_HOME: tmpHome, PATH: fakeBinDir },
       }
     );
-    // Process must complete (not hang/timeout)
-    assert.ok(result.status !== null, "wizard must complete without hanging");
+    assert.equal(result.status, 0, `wizard must exit 0 when only claude specified and installed\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
     const out = result.stdout + result.stderr;
     const probingLine = out.split("\n").find((l) => l.includes("Probing")) ?? "";
     assert.ok(probingLine.includes("claude"), "probing line must include claude when --providers claude");
     assert.ok(!probingLine.includes("codex"), "probing line must NOT include codex when --providers claude");
     assert.ok(probingLine.includes("1 provider"), "probing line must report exactly 1 provider");
-    // Verify invocation ran through the probe phase: claude must appear beyond just the announcement
-    // (the auth-failure or not-installed report confirms the probe executed, not just the scan announced)
     assert.ok(out.indexOf("claude") !== out.lastIndexOf("claude"),
       "claude must appear more than once — both in announcement and in probe result");
   } finally {

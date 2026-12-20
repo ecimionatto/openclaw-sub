@@ -103,7 +103,9 @@ for (const rel of REQUIRED) {
 section("Version check");
 const versionResult = spawnSync("node", [clawsubBin, "--version"], { encoding: "utf8" });
 const reportedVersion = versionResult.stdout.trim();
-if (reportedVersion === VERSION) {
+if (versionResult.status !== 0) {
+  fail(`Version check: CLI exited ${versionResult.status} — expected exit 0`);
+} else if (reportedVersion === VERSION) {
   pass(`clawsub --version = ${reportedVersion}`);
 } else {
   fail(`Version mismatch: got "${reportedVersion}", expected "${VERSION}"`);
@@ -127,8 +129,7 @@ section("Bare clawsub exit 0 (configured)");
 const configuredHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-qa-home-cfg-"));
 const configDir = path.join(configuredHome, ".openclaw");
 fs.mkdirSync(configDir, { recursive: true });
-// Write config via node -e (the CLI's own write path) so the installed bin's read logic is exercised
-const writeConfigResult = spawnSync("node", [clawsubBin, "config", "set",
+const writeConfigResult = spawnSync("node", [clawsubBin, "init",
   "--chain", "claude",
   "--workspace", configuredHome,
 ], {
@@ -136,7 +137,7 @@ const writeConfigResult = spawnSync("node", [clawsubBin, "config", "set",
   env: { ...process.env, HOME: configuredHome, CLAWSUB_HOME: configuredHome },
 });
 if (writeConfigResult.status !== 0) {
-  fail(`clawsub config set failed (exit ${writeConfigResult.status}) — gate requires CLI configuration to succeed\n${writeConfigResult.stderr}`);
+  fail(`clawsub init --chain claude failed (exit ${writeConfigResult.status}) — gate requires CLI configuration to succeed\n${writeConfigResult.stderr}`);
 } else {
   const bareConfigResult = spawnSync("node", [clawsubBin], {
     encoding: "utf8",
@@ -189,7 +190,8 @@ const backupHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-qa-backup-"));
 const backupConfigDir = path.join(backupHome, ".openclaw");
 fs.mkdirSync(backupConfigDir, { recursive: true });
 fs.writeFileSync(path.join(backupConfigDir, "clawsub.json"), JSON.stringify({ chain: [], roles: {} }));
-const backupResult = spawnSync("node", [clawsubBin, "backup"], {
+const backupFile = path.join(backupHome, "qa-gate-backup.tar.gz");
+const backupResult = spawnSync("node", [clawsubBin, "backup", "--output", backupFile], {
   encoding: "utf8",
   env: { ...process.env, HOME: backupHome, CLAWSUB_HOME: backupHome },
 });
@@ -197,7 +199,7 @@ if (backupResult.status !== 0) {
   fail(`clawsub backup exited ${backupResult.status}\n${backupResult.stderr}`);
 } else {
   pass("clawsub backup succeeded");
-  const restoreResult = spawnSync("node", [clawsubBin, "restore", "--dry-run"], {
+  const restoreResult = spawnSync("node", [clawsubBin, "restore", backupFile, "--dry-run"], {
     encoding: "utf8",
     env: { ...process.env, HOME: backupHome, CLAWSUB_HOME: backupHome },
   });
