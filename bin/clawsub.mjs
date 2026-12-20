@@ -83,6 +83,8 @@ Examples:
 `);
 }
 
+const BOOLEAN_FLAGS = new Set(["background"]);
+
 function parseFlags(argv) {
   const positional = [];
   const flags = {};
@@ -99,7 +101,7 @@ function parseFlags(argv) {
     if (arg.startsWith("--")) {
       const key = arg.slice(2);
       const next = argv[i + 1];
-      if (next && !next.startsWith("--")) {
+      if (!BOOLEAN_FLAGS.has(key) && next && !next.startsWith("--")) {
         flags[key] = next;
         i++;
       } else {
