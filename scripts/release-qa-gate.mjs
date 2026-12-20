@@ -16,53 +16,65 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 const VERSION = PKG.version;
 
+const _qaArgs = process.argv.slice(2);
+const pkgRootArg = (() => { const i = _qaArgs.indexOf("--pkg-root"); return i !== -1 ? _qaArgs[i + 1] : null; })();
+const binArg = (() => { const i = _qaArgs.indexOf("--bin"); return i !== -1 ? _qaArgs[i + 1] : null; })();
+let packDir = null, prefix = null, pkgRoot, clawsubBin;
+
 let failed = false;
 function pass(msg) { console.log(`  ✓ ${msg}`); }
 function fail(msg) { console.error(`  ✗ ${msg}`); failed = true; }
 function section(title) { console.log(`\n── ${title}`); }
 
-// ── 1. Pack tarball ───────────────────────────────────────────────────────────
-section("Pack tarball");
-const packDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-qa-pack-"));
-const packResult = spawnSync("npm", ["pack", "--pack-destination", packDir], {
-  cwd: ROOT,
-  encoding: "utf8",
-});
-if (packResult.status !== 0) {
-  fail(`npm pack failed:\n${packResult.stderr}`);
-  process.exit(1);
-}
-const tarballs = fs.readdirSync(packDir).filter((f) => f.endsWith(".tgz"));
-if (tarballs.length !== 1) {
-  fail(`Expected 1 tarball, got: ${tarballs.join(", ")}`);
-  process.exit(1);
-}
-const tgz = path.join(packDir, tarballs[0]);
-pass(`Packed ${tarballs[0]}`);
+if (pkgRootArg) {
+  pkgRoot = pkgRootArg;
+  clawsubBin = binArg ?? path.join(ROOT, "bin", "clawsub.mjs");
+  section("Skip pack/install (--pkg-root mode)");
+  pass(`Using pkg-root: ${pkgRoot}`);
+} else {
+  // ── 1. Pack tarball ───────────────────────────────────────────────────────────
+  section("Pack tarball");
+  packDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-qa-pack-"));
+  const packResult = spawnSync("npm", ["pack", "--pack-destination", packDir], {
+    cwd: ROOT,
+    encoding: "utf8",
+  });
+  if (packResult.status !== 0) {
+    fail(`npm pack failed:\n${packResult.stderr}`);
+    process.exit(1);
+  }
+  const tarballs = fs.readdirSync(packDir).filter((f) => f.endsWith(".tgz"));
+  if (tarballs.length !== 1) {
+    fail(`Expected 1 tarball, got: ${tarballs.join(", ")}`);
+    process.exit(1);
+  }
+  const tgz = path.join(packDir, tarballs[0]);
+  pass(`Packed ${tarballs[0]}`);
 
-// ── 2. Install into isolated prefix ──────────────────────────────────────────
-section("Clean-room install");
-const prefix = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-qa-prefix-"));
-const installResult = spawnSync("npm", ["install", "--global", "--prefix", prefix, tgz], {
-  cwd: ROOT,
-  encoding: "utf8",
-  env: { ...process.env, npm_config_global: "true" },
-});
-if (installResult.status !== 0) {
-  fail(`npm install failed:\n${installResult.stderr}`);
-  process.exit(1);
-}
-pass(`Installed to ${prefix}`);
+  // ── 2. Install into isolated prefix ──────────────────────────────────────────
+  section("Clean-room install");
+  prefix = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-qa-prefix-"));
+  const installResult = spawnSync("npm", ["install", "--global", "--prefix", prefix, tgz], {
+    cwd: ROOT,
+    encoding: "utf8",
+    env: { ...process.env, npm_config_global: "true" },
+  });
+  if (installResult.status !== 0) {
+    fail(`npm install failed:\n${installResult.stderr}`);
+    process.exit(1);
+  }
+  pass(`Installed to ${prefix}`);
 
-// Resolve the package root inside the prefix
-const pkgRoot = path.join(prefix, "lib", "node_modules", "openclaw-sub");
-if (!fs.existsSync(pkgRoot)) {
-  fail(`Package root not found at ${pkgRoot}`);
-  process.exit(1);
-}
+  // Resolve the package root inside the prefix
+  pkgRoot = path.join(prefix, "lib", "node_modules", "openclaw-sub");
+  if (!fs.existsSync(pkgRoot)) {
+    fail(`Package root not found at ${pkgRoot}`);
+    process.exit(1);
+  }
 
-// clawsub binary path
-const clawsubBin = path.join(prefix, "bin", "clawsub");
+  // clawsub binary path
+  clawsubBin = path.join(prefix, "bin", "clawsub");
+}
 
 // ── 3. Required package files ─────────────────────────────────────────────────
 section("Required package files");
@@ -123,27 +135,22 @@ const writeConfigResult = spawnSync("node", [clawsubBin, "config", "set",
   encoding: "utf8",
   env: { ...process.env, HOME: configuredHome, CLAWSUB_HOME: configuredHome },
 });
-// Fall back to direct file write if the CLI config subcommand isn't available yet
 if (writeConfigResult.status !== 0) {
-  fs.writeFileSync(path.join(configDir, "clawsub.json"), JSON.stringify({
-    chain: [{ provider: "claude", optional: false }],
-    roles: { worker: { provider: "claude" } },
-    workspace: configuredHome,
-  }));
-}
-const bareConfigResult = spawnSync("node", [clawsubBin], {
-  encoding: "utf8",
-  env: { ...process.env, HOME: configuredHome, CLAWSUB_HOME: configuredHome },
-});
-if (bareConfigResult.status !== 0) {
-  fail(`bare clawsub (configured) exited ${bareConfigResult.status}\n${bareConfigResult.stderr}`);
+  fail(`clawsub config set failed (exit ${writeConfigResult.status}) — gate requires CLI configuration to succeed\n${writeConfigResult.stderr}`);
 } else {
-  // Verify the configured status path was reached: output must mention the chain provider
-  const combinedOut = bareConfigResult.stdout + bareConfigResult.stderr;
-  if (combinedOut.includes("claude")) {
-    pass("bare clawsub exits 0 and reports configured provider chain (configured status path reached)");
+  const bareConfigResult = spawnSync("node", [clawsubBin], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: configuredHome, CLAWSUB_HOME: configuredHome },
+  });
+  if (bareConfigResult.status !== 0) {
+    fail(`bare clawsub (configured) exited ${bareConfigResult.status}\n${bareConfigResult.stderr}`);
   } else {
-    fail(`bare clawsub exited 0 but did not reach configured status path — output:\n${combinedOut.slice(0, 400)}`);
+    const combinedOut = bareConfigResult.stdout + bareConfigResult.stderr;
+    if (combinedOut.includes("Chain:")) {
+      pass("bare clawsub exits 0 and reaches configured status path (Chain: line present)");
+    } else {
+      fail(`bare clawsub exited 0 but did not reach configured status path — output:\n${combinedOut.slice(0, 400)}`);
+    }
   }
 }
 
@@ -215,7 +222,7 @@ if (installShResult.status === 0) {
 }
 
 // ── Cleanup ───────────────────────────────────────────────────────────────────
-for (const dir of [packDir, prefix, tmpHome, configuredHome, loopWorkspace, backupHome, ubuntuTmpHome]) {
+for (const dir of [packDir, prefix, tmpHome, configuredHome, loopWorkspace, backupHome, ubuntuTmpHome].filter(Boolean)) {
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
 }
 

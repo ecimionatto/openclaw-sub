@@ -7221,3 +7221,52 @@ test("CS-81: QA gate scaffold check — loop init creates all required files; re
     fs.rmSync(loopWorkspace, { recursive: true, force: true });
   }
 });
+
+test("CS-81: QA gate script exits non-zero when a required file is absent (--pkg-root mode)", () => {
+  const pkgRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-gate-miss-"));
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
+  try {
+    for (const rel of ["llms.txt", "llms-full.txt", "openclaw.plugin.json", "README.md",
+      "docs/CODE-FACTORY.md", "docs/SOCIALIZATION.md", "scripts/install-ubuntu.sh",
+      "loop-pack/SKILL.md", ".claude-plugin"]) {
+      const full = path.join(pkgRoot, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, "placeholder");
+    }
+    const result = spawnSync(process.execPath, [gatePath, "--pkg-root", pkgRoot, "--bin", binPath], {
+      encoding: "utf8", timeout: 60000,
+    });
+    assert.notEqual(result.status, 0, `gate must exit non-zero when SKILL.md is absent; got ${result.status}`);
+    assert.ok(
+      (result.stdout + result.stderr).includes("Missing: SKILL.md"),
+      "gate output must report missing SKILL.md"
+    );
+  } finally {
+    fs.rmSync(pkgRoot, { recursive: true, force: true });
+  }
+});
+
+test("CS-81: QA gate script passes required-files and version checks when all files present (--pkg-root mode)", () => {
+  const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const pkg = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"));
+  const pkgRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-gate-ok-"));
+  try {
+    for (const rel of ["SKILL.md", "llms.txt", "llms-full.txt", "openclaw.plugin.json", "README.md",
+      "docs/CODE-FACTORY.md", "docs/SOCIALIZATION.md", "scripts/install-ubuntu.sh",
+      "loop-pack/SKILL.md", ".claude-plugin"]) {
+      const full = path.join(pkgRoot, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, rel === "scripts/install-ubuntu.sh" ? "#!/bin/bash\nexit 0" : "placeholder");
+    }
+    const result = spawnSync(process.execPath, [gatePath, "--pkg-root", pkgRoot, "--bin", binPath], {
+      encoding: "utf8", timeout: 60000,
+    });
+    const out = result.stdout + result.stderr;
+    assert.ok(out.includes("✓ SKILL.md"), `gate must pass SKILL.md check; output:\n${out.slice(0, 600)}`);
+    assert.ok(out.includes(`✓ clawsub --version = ${pkg.version}`), `gate must pass version check; output:\n${out.slice(0, 600)}`);
+  } finally {
+    fs.rmSync(pkgRoot, { recursive: true, force: true });
+  }
+});
