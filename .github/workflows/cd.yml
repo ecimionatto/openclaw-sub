@@ -58,19 +58,28 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - run: npm test
       - run: node scripts/release-qa-gate.mjs
 
   # ── 3c. Linux container QA ───────────────────────────────────────────────
   linux-containers-qa:
-    name: Linux containers QA
+    name: Linux containers QA (${{ matrix.image }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - node:22-jammy
+          - node:22-noble
+          - node:22-bookworm-slim
+          - node:22-alpine
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Test packed tarball in clean-room Docker containers
-        run: bash scripts/linux-containers-qa.sh
+        run: bash scripts/linux-containers-qa.sh "${{ matrix.image }}"
 
   # ── 4. Release: tag + GitHub Release + npm publish --tag next ─────────────
   release:

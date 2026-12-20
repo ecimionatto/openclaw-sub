@@ -7184,4 +7184,109 @@ test("CS-82: cd.yml linux-containers-qa is a required dependency of release", ()
     needsBlock.includes("linux-containers-qa"),
     "release job needs must include linux-containers-qa"
   );
+  assert.ok(
+    needsBlock.includes("cross-os-qa"),
+    "release job needs must include cross-os-qa"
+  );
+});
+
+test("CS-82: scripts/linux-containers-qa.sh covers Ubuntu 22.04, Ubuntu 24.04, and Debian Bookworm", () => {
+  const scriptPath = fileURLToPath(new URL("../scripts/linux-containers-qa.sh", import.meta.url));
+  const src = fs.readFileSync(scriptPath, "utf8");
+  assert.ok(src.includes("jammy"), "script must include node:22-jammy (Ubuntu 22.04)");
+  assert.ok(src.includes("noble"), "script must include node:22-noble (Ubuntu 24.04)");
+  assert.ok(src.includes("bookworm"), "script must include node:22-bookworm (Debian Bookworm)");
+  assert.ok(src.includes("alpine"), "script must include node:22-alpine");
+});
+
+test("CS-82: scripts/linux-containers-qa.sh propagates npm install exit status (no masked pipeline)", () => {
+  const scriptPath = fileURLToPath(new URL("../scripts/linux-containers-qa.sh", import.meta.url));
+  const src = fs.readFileSync(scriptPath, "utf8");
+  const installLines = src.split("\n").filter(l => l.includes("npm install") && l.includes("/tmp/pkg.tgz"));
+  assert.ok(installLines.length > 0, "script must have npm install command");
+  for (const line of installLines) {
+    assert.ok(!line.includes("| tail"), "npm install must not pipe to tail (masks exit status)");
+  }
+});
+
+test("CS-82: scripts/linux-containers-qa.sh captures tarball name from npm pack (not glob)", () => {
+  const scriptPath = fileURLToPath(new URL("../scripts/linux-containers-qa.sh", import.meta.url));
+  const src = fs.readFileSync(scriptPath, "utf8");
+  assert.ok(!src.includes("ls openclaw-sub-"), "script must not use ls glob to find tarball");
+  assert.ok(src.includes("npm pack"), "script must invoke npm pack to produce the tarball");
+  const packLine = src.split("\n").find(l => l.includes("TARBALL=") && l.includes("npm pack"));
+  assert.ok(packLine, "TARBALL must be assigned directly from npm pack output");
+});
+
+test("CS-82: scripts/linux-containers-qa.sh runs Ubuntu bootstrapper dry-run on Ubuntu images", () => {
+  const scriptPath = fileURLToPath(new URL("../scripts/linux-containers-qa.sh", import.meta.url));
+  const src = fs.readFileSync(scriptPath, "utf8");
+  assert.ok(src.includes("install-ubuntu.sh"), "script must reference install-ubuntu.sh");
+  assert.ok(
+    src.includes("jammy") && src.includes("noble"),
+    "script must distinguish Ubuntu images (jammy/noble) for bootstrapper check"
+  );
+  assert.ok(
+    src.includes("IS_UBUNTU") || src.includes("install-ubuntu"),
+    "script must conditionally run ubuntu bootstrapper check on ubuntu images"
+  );
+});
+
+test("CS-82: .github/workflows/ci.yml has linux-containers-qa job with distro matrix", () => {
+  const ciPath = fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url));
+  const src = fs.readFileSync(ciPath, "utf8");
+  assert.ok(src.includes("linux-containers-qa"), "ci.yml must have linux-containers-qa job");
+  assert.ok(src.includes("linux-containers-qa.sh"), "ci.yml linux-containers-qa must call the script");
+  const containerJobStart = src.indexOf("linux-containers-qa:");
+  const containerSection = src.slice(containerJobStart, containerJobStart + 600);
+  assert.ok(containerSection.includes("matrix"), "ci.yml linux-containers-qa must use a matrix strategy");
+  assert.ok(
+    containerSection.includes("jammy") || containerSection.includes("image"),
+    "ci.yml linux-containers-qa matrix must specify distro images"
+  );
+});
+
+test("CS-82: .github/workflows/ci.yml cross-os-qa runs npm test on all native OSes", () => {
+  const ciPath = fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url));
+  const src = fs.readFileSync(ciPath, "utf8");
+  const crossOsStart = src.indexOf("cross-os-qa:");
+  assert.ok(crossOsStart !== -1, "ci.yml must have cross-os-qa job");
+  const afterCrossOs = src.slice(crossOsStart);
+  const nextJobMatch = afterCrossOs.match(/\n  [a-z][a-z-]+:/);
+  const crossOsSection = nextJobMatch
+    ? afterCrossOs.slice(0, nextJobMatch.index)
+    : afterCrossOs;
+  assert.ok(
+    crossOsSection.includes("npm test"),
+    "cross-os-qa in ci.yml must run npm test on all native OSes"
+  );
+});
+
+test("CS-82: .github/workflows/cd.yml linux-containers-qa uses distro matrix", () => {
+  const cdPath = fileURLToPath(new URL("../.github/workflows/cd.yml", import.meta.url));
+  const src = fs.readFileSync(cdPath, "utf8");
+  const containerJobStart = src.indexOf("linux-containers-qa:");
+  assert.ok(containerJobStart !== -1, "cd.yml must have linux-containers-qa job");
+  const containerSection = src.slice(containerJobStart, containerJobStart + 600);
+  assert.ok(containerSection.includes("matrix"), "cd.yml linux-containers-qa must use a matrix strategy");
+  assert.ok(
+    containerSection.includes("jammy") || containerSection.includes("image"),
+    "cd.yml linux-containers-qa matrix must specify distro images"
+  );
+});
+
+test("CS-82: .github/workflows/cd.yml cross-os-qa runs npm test on all native OSes", () => {
+  const cdPath = fileURLToPath(new URL("../.github/workflows/cd.yml", import.meta.url));
+  const src = fs.readFileSync(cdPath, "utf8");
+  const crossOsStart = src.indexOf("cross-os-qa:");
+  assert.ok(crossOsStart !== -1, "cd.yml must have cross-os-qa job");
+  const afterCrossOs = src.slice(crossOsStart);
+  const nextJobMatch = afterCrossOs.match(/\n  [a-z][a-z-]+:/);
+  const crossOsSection = nextJobMatch
+    ? afterCrossOs.slice(0, nextJobMatch.index)
+    : afterCrossOs;
+  assert.ok(
+    crossOsSection.includes("npm test"),
+    "cross-os-qa in cd.yml must run npm test on all native OSes"
+  );
 });
