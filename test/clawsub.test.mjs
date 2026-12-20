@@ -7126,3 +7126,62 @@ test("CS-80: docs/SOCIALIZATION.md section 7 contains Code Factory Mode launch k
     "Section 7 must include a Discord or Reddit post"
   );
 });
+
+// ── CS-82: Cross-OS & clean-room container QA matrix ─────────────────────────
+
+test("CS-82: scripts/release-qa-gate.mjs exists and is ESM", () => {
+  const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
+  assert.ok(fs.existsSync(gatePath), "scripts/release-qa-gate.mjs must exist");
+  const src = fs.readFileSync(gatePath, "utf8");
+  assert.ok(src.includes("process.platform"), "release-qa-gate.mjs must check process.platform");
+  assert.ok(src.includes("import"), "release-qa-gate.mjs must be ESM (uses import)");
+  assert.ok(src.includes("node:path") || src.includes("'path'"), "release-qa-gate.mjs must use path module");
+  assert.ok(src.includes("node:os") || src.includes("'os'"), "release-qa-gate.mjs must use os module");
+  assert.ok(src.includes("isLinux") || src.includes("linux"), "release-qa-gate.mjs must handle linux platform");
+  assert.ok(
+    src.includes("darwin") || src.includes("win32") || src.includes("isLinux"),
+    "release-qa-gate.mjs must skip install-ubuntu.sh on non-Linux (darwin/win32)"
+  );
+});
+
+test("CS-82: scripts/linux-containers-qa.sh exists and references expected images", () => {
+  const scriptPath = fileURLToPath(new URL("../scripts/linux-containers-qa.sh", import.meta.url));
+  assert.ok(fs.existsSync(scriptPath), "scripts/linux-containers-qa.sh must exist");
+  const src = fs.readFileSync(scriptPath, "utf8");
+  assert.ok(src.includes("node:22") || src.includes("bookworm") || src.includes("alpine"), "script must reference a Node 22 Docker image");
+  assert.ok(src.includes("clawsub help"), "script must invoke clawsub help inside containers");
+  assert.ok(src.includes("npm install"), "script must install the tarball inside containers");
+});
+
+test("CS-82: .github/workflows/ci.yml has cross-os-qa job with 3-OS matrix", () => {
+  const ciPath = fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url));
+  const src = fs.readFileSync(ciPath, "utf8");
+  assert.ok(src.includes("cross-os-qa"), "ci.yml must have cross-os-qa job");
+  assert.ok(src.includes("ubuntu-latest"), "cross-os-qa must include ubuntu-latest");
+  assert.ok(src.includes("macos-latest"), "cross-os-qa must include macos-latest");
+  assert.ok(src.includes("windows-latest"), "cross-os-qa must include windows-latest");
+  assert.ok(src.includes("release-qa-gate.mjs"), "cross-os-qa must call release-qa-gate.mjs");
+});
+
+test("CS-82: .github/workflows/cd.yml has cross-os-qa and linux-containers-qa jobs", () => {
+  const cdPath = fileURLToPath(new URL("../.github/workflows/cd.yml", import.meta.url));
+  const src = fs.readFileSync(cdPath, "utf8");
+  assert.ok(src.includes("cross-os-qa"), "cd.yml must have cross-os-qa job");
+  assert.ok(src.includes("linux-containers-qa"), "cd.yml must have linux-containers-qa job");
+  assert.ok(src.includes("release-qa-gate.mjs"), "cd.yml cross-os-qa must call release-qa-gate.mjs");
+  assert.ok(src.includes("linux-containers-qa.sh"), "cd.yml linux-containers-qa must call linux-containers-qa.sh");
+});
+
+test("CS-82: cd.yml linux-containers-qa is a required dependency of release", () => {
+  const cdPath = fileURLToPath(new URL("../.github/workflows/cd.yml", import.meta.url));
+  const src = fs.readFileSync(cdPath, "utf8");
+  const releaseJobIdx = src.indexOf("release:");
+  assert.ok(releaseJobIdx !== -1, "cd.yml must have release job");
+  const needsIdx = src.indexOf("needs:", releaseJobIdx);
+  assert.ok(needsIdx !== -1, "release job must have needs:");
+  const needsBlock = src.slice(needsIdx, needsIdx + 300);
+  assert.ok(
+    needsBlock.includes("linux-containers-qa"),
+    "release job needs must include linux-containers-qa"
+  );
+});
