@@ -43,9 +43,9 @@ export CLAWSUB_HOME="$TEST_HOME"
 export HOME="$TEST_HOME"
 
 # --- 4. Write a minimal ollama-only config ---
-CONFIG_DIR="$TEST_HOME/.clawsub"
-mkdir -p "$CONFIG_DIR"
-cat > "$CONFIG_DIR/config.json" <<EOF
+# CLAWSUB_HOME=$TEST_HOME, so loadConfig reads $TEST_HOME/clawsub.json
+mkdir -p "$TEST_HOME"
+cat > "$TEST_HOME/clawsub.json" <<EOF
 {
   "chain": ["ollama:$MODEL"],
   "workspace": "/tmp",
@@ -66,7 +66,7 @@ log "PASS: clawsub run with ollama."
 
 # --- 6. Cloud-quota -> ollama failover test ---
 log "Testing cloud-quota -> ollama failover..."
-cat > "$CONFIG_DIR/config.json" <<EOF
+cat > "$TEST_HOME/clawsub.json" <<EOF
 {
   "chain": ["claude", "ollama:$MODEL"],
   "workspace": "/tmp",
