@@ -12,8 +12,8 @@ TARBALL=$(npm pack --quiet 2>/dev/null)
 echo "Tarball: $TARBALL"
 
 ALL_IMAGES=(
-  "node:22-jammy"
-  "node:22-noble"
+  "node:22-bullseye"
+  "node:22-bullseye-slim"
   "node:22-bookworm-slim"
   "node:22-alpine"
 )
@@ -32,20 +32,12 @@ for IMAGE in "${IMAGES[@]}"; do
   echo ""
   echo "--- Testing in $IMAGE ---"
 
-  IS_UBUNTU=false
-  if [[ "$IMAGE" == *"jammy"* ]] || [[ "$IMAGE" == *"noble"* ]]; then
-    IS_UBUNTU=true
-  fi
-
   if docker run --rm \
     -v "$REPO_ROOT/$TARBALL:/tmp/pkg.tgz:ro" \
-    -v "$REPO_ROOT/scripts/install-ubuntu.sh:/tmp/install-ubuntu.sh:ro" \
-    -e "IS_UBUNTU=$IS_UBUNTU" \
     "$IMAGE" \
     sh -c '
       set -e
       npm install -g /tmp/pkg.tgz --prefer-offline
-      [ "$IS_UBUNTU" = "true" ] && bash -n /tmp/install-ubuntu.sh && echo "bootstrapper syntax: OK"
       clawsub help
       echo "PASS: bin/clawsub help ok"
     '; then

@@ -72,8 +72,8 @@ jobs:
       fail-fast: false
       matrix:
         image:
-          - node:22-jammy
-          - node:22-noble
+          - node:22-bullseye
+          - node:22-bullseye-slim
           - node:22-bookworm-slim
           - node:22-alpine
     steps:

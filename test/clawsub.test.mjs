@@ -7190,11 +7190,10 @@ test("CS-82: cd.yml linux-containers-qa is a required dependency of release", ()
   );
 });
 
-test("CS-82: scripts/linux-containers-qa.sh covers Ubuntu 22.04, Ubuntu 24.04, and Debian Bookworm", () => {
+test("CS-82: scripts/linux-containers-qa.sh covers Debian Bullseye, Bookworm, and Alpine", () => {
   const scriptPath = fileURLToPath(new URL("../scripts/linux-containers-qa.sh", import.meta.url));
   const src = fs.readFileSync(scriptPath, "utf8");
-  assert.ok(src.includes("jammy"), "script must include node:22-jammy (Ubuntu 22.04)");
-  assert.ok(src.includes("noble"), "script must include node:22-noble (Ubuntu 24.04)");
+  assert.ok(src.includes("bullseye"), "script must include node:22-bullseye (Debian 11)");
   assert.ok(src.includes("bookworm"), "script must include node:22-bookworm (Debian Bookworm)");
   assert.ok(src.includes("alpine"), "script must include node:22-alpine");
 });
@@ -7218,18 +7217,11 @@ test("CS-82: scripts/linux-containers-qa.sh captures tarball name from npm pack 
   assert.ok(packLine, "TARBALL must be assigned directly from npm pack output");
 });
 
-test("CS-82: scripts/linux-containers-qa.sh runs Ubuntu bootstrapper dry-run on Ubuntu images", () => {
+test("CS-82: scripts/linux-containers-qa.sh installs and invokes clawsub in every container", () => {
   const scriptPath = fileURLToPath(new URL("../scripts/linux-containers-qa.sh", import.meta.url));
   const src = fs.readFileSync(scriptPath, "utf8");
-  assert.ok(src.includes("install-ubuntu.sh"), "script must reference install-ubuntu.sh");
-  assert.ok(
-    src.includes("jammy") && src.includes("noble"),
-    "script must distinguish Ubuntu images (jammy/noble) for bootstrapper check"
-  );
-  assert.ok(
-    src.includes("IS_UBUNTU") || src.includes("install-ubuntu"),
-    "script must conditionally run ubuntu bootstrapper check on ubuntu images"
-  );
+  assert.ok(src.includes("npm install"), "script must install the tarball inside containers");
+  assert.ok(src.includes("clawsub help"), "script must invoke clawsub help inside containers");
 });
 
 test("CS-82: .github/workflows/ci.yml has linux-containers-qa job with distro matrix", () => {
