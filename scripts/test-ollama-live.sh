@@ -91,6 +91,16 @@ rm -rf "$FAKE_BIN_DIR"
 log "PASS: cloud-quota failover to ollama."
 
 # --- 7. doctor --probe for ollama ---
+# Reset to ollama-only config so doctor doesn't report issues for uninstalled cloud providers
+cat > "$TEST_HOME/clawsub.json" <<EOF
+{
+  "chain": ["ollama:$MODEL"],
+  "workspace": "/tmp",
+  "quietWindows": [],
+  "quotaReservationWindows": [],
+  "enableSessionBaton": false
+}
+EOF
 log "Running doctor --probe for ollama..."
 DOCTOR_OUTPUT=$(timeout 30 node "$CLAWSUB" doctor --probe 2>&1) || fail "doctor --probe exited non-zero"
 echo "$DOCTOR_OUTPUT" | grep -iq "ollama" || fail "Expected 'ollama' in doctor --probe output"
