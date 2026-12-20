@@ -102,9 +102,19 @@ cat > "$TEST_HOME/clawsub.json" <<EOF
 }
 EOF
 log "Running doctor --probe for ollama..."
-DOCTOR_OUTPUT=$(timeout 30 node "$CLAWSUB" doctor --probe 2>&1) || fail "doctor --probe exited non-zero"
-echo "$DOCTOR_OUTPUT" | grep -iq "ollama" || fail "Expected 'ollama' in doctor --probe output"
+DOCTOR_OUTPUT=$(timeout 30 node "$CLAWSUB" doctor --probe 2>&1)
+DOCTOR_EXIT=$?
 log "doctor --probe output: $DOCTOR_OUTPUT"
+echo "$DOCTOR_OUTPUT" | grep -iq "ollama" || fail "Expected 'ollama' in doctor --probe output"
+# Verify the ollama probe itself was verified (not just that ollama was mentioned)
+echo "$DOCTOR_OUTPUT" | grep -i "ollama" | grep -iq "authenticated\|verified" || fail "Expected ollama probe to show authenticated/verified in doctor output"
+if [ $DOCTOR_EXIT -ne 0 ]; then
+  # In CI, 'openclaw' is not installed; that is the only expected non-zero cause.
+  # Fail if any ✗ line is NOT about openclaw/OpenClaw.
+  UNEXPECTED=$(echo "$DOCTOR_OUTPUT" | grep "✗" | grep -iv "openclaw" || true)
+  [ -z "$UNEXPECTED" ] || fail "doctor --probe had unexpected failures: $UNEXPECTED"
+  log "INFO: doctor exited non-zero — openclaw binary not installed in CI (expected)"
+fi
 log "PASS: doctor --probe for ollama."
 
 log "All live ollama tests passed."
