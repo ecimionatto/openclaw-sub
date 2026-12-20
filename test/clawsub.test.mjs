@@ -753,6 +753,237 @@ test("findActiveTimeWindow handles daytime and overnight windows", () => {
   );
 });
 
+test("findActiveTimeWindow: IANA timezone shifts window evaluation off UTC", () => {
+  // 2026-11-25T09:30:00Z — UTC 09:30 is NOT in 23:00-08:00; NY (UTC-5) 04:30 IS in 23:00-08:00
+  const inst = new Date("2026-11-25T09:30:00Z");
+  assert.equal(
+    findActiveTimeWindow(["23:00-08:00"], inst, "America/New_York"),
+    "23:00-08:00",
+    "UTC 09:30 is 04:30 in New York — should match overnight window"
+  );
+  assert.equal(
+    findActiveTimeWindow(["23:00-08:00"], inst, "UTC"),
+    null,
+    "UTC 09:30 is not in 23:00-08:00 evaluated as UTC"
+  );
+  // Midnight: 2026-11-25T05:00:00Z → NY 00:00 IS in 00:00-01:00; UTC 05:00 is NOT
+  const midnight = new Date("2026-11-25T05:00:00Z");
+  assert.equal(
+    findActiveTimeWindow(["00:00-01:00"], midnight, "America/New_York"),
+    "00:00-01:00",
+    "NY midnight (00:00) is inside 00:00-01:00 window"
+  );
+  assert.equal(
+    findActiveTimeWindow(["00:00-01:00"], midnight, "UTC"),
+    null,
+    "UTC 05:00 is outside 00:00-01:00 window"
+  );
+});
+
+test("findActiveTimeWindow: UTC timezone treats times as UTC", () => {
+  // UTC 02:00 is inside 23:00-08:00 evaluated in UTC
+  const utc0200 = new Date("2026-11-25T02:00:00Z");
+  assert.equal(
+    findActiveTimeWindow(["23:00-08:00"], utc0200, "UTC"),
+    "23:00-08:00"
+  );
+});
+
+test("findActiveTimeWindow: invalid timezone falls back to local time without throwing", () => {
+  // new Date(year, month, day, h, m) uses local time; getHours() also returns local → curMinutes = 840
+  const now = new Date(2026, 10, 25, 14, 0);
+  assert.doesNotThrow(() => findActiveTimeWindow(["23:00-08:00"], now, "Not/AReal_Zone"));
+  // Local 14:00 (840 min) is inside 10:00-15:00 (600-900)
+  assert.equal(
+    findActiveTimeWindow(["10:00-15:00"], now, "Not/AReal_Zone"),
+    "10:00-15:00",
+    "local 14:00 falls inside 10:00-15:00"
+  );
+  // Local 14:00 (840 min) is outside 16:00-20:00 (960-1200)
+  assert.equal(
+    findActiveTimeWindow(["16:00-20:00"], now, "Not/AReal_Zone"),
+    null,
+    "local 14:00 falls outside 16:00-20:00"
+  );
+});
+
+test("routePrompt: --background flag defers on warning quota health level", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-bg-"));
+  const res = routePrompt("do some background work", {
+    stateDir: tmpDir,
+    background: true,
+    state: { quotaHealth: { level: "warning", lastTransitionAt: null, notices: [] } },
+    config: { chain: ["claude"] },
+  });
+  assert.equal(res.output, "NO_REPLY");
+  assert.equal(res.skippedReason, "quota_health_deferral");
+  assert.equal(res.ok, true);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("routePrompt: --background flag defers on critical quota health level", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-bgc-"));
+  const res = routePrompt("do some background work", {
+    stateDir: tmpDir,
+    background: true,
+    state: { quotaHealth: { level: "critical", lastTransitionAt: null, notices: [] } },
+    config: { chain: ["claude"] },
+  });
+  assert.equal(res.output, "NO_REPLY");
+  assert.equal(res.skippedReason, "quota_health_deferral");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("routePrompt: interactive (no --background) is NOT blocked by warning quota health", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inter-"));
+  const res = routePrompt("hello", {
+    stateDir: tmpDir,
+    background: false,
+    state: { providers: {}, quotaHealth: { level: "warning", lastTransitionAt: null, notices: [] } },
+    config: { chain: ["claude"] },
+    runner: () => ({ exitCode: 0, stdout: "hi", stderr: "", latencyMs: 5 }),
+    detectBinary: () => true,
+  });
+  assert.ok(res.ok, "interactive prompt should succeed despite warning quota health");
+  assert.notEqual(res.skippedReason, "quota_health_deferral");
+  assert.equal(res.output, "hi");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("routePrompt: --background respects quiet window via IANA timezone in config", () => {
+  // 09:30 UTC on 2026-11-25 (winter, so NY=EST UTC-5, London=GMT UTC+0):
+  //   - America/New_York: 09:30 UTC = 04:30 NY → inside "23:00-08:00" → blocked
+  //   - Europe/London: 09:30 UTC = 09:30 London → outside "23:00-08:00" → not blocked
+  // Both cases use an explicit IANA TZ so the result is independent of the machine's local clock.
+  const fixedNow = new Date("2026-11-25T09:30:00Z");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-bgtz-"));
+
+  const resNY = routePrompt("background job", {
+    stateDir: tmpDir,
+    background: true,
+    now: fixedNow,
+    state: {},
+    config: { chain: ["claude"], quietWindows: ["23:00-08:00"], timezone: "America/New_York" },
+  });
+  assert.equal(resNY.output, "NO_REPLY", "09:30 UTC = 04:30 NY → inside quiet window → blocked");
+  assert.ok(resNY.skippedReason?.startsWith("quiet_window"), "skippedReason must be quiet_window");
+
+  const resLondon = routePrompt("background job", {
+    stateDir: tmpDir,
+    background: true,
+    now: fixedNow,
+    state: { providers: {} },
+    config: { chain: ["claude"], quietWindows: ["23:00-08:00"], timezone: "Europe/London" },
+    runner: () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 5 }),
+    detectBinary: () => true,
+  });
+  assert.notEqual(resLondon.output, "NO_REPLY", "09:30 UTC = 09:30 London (GMT) → outside quiet window → not blocked");
+  assert.ok(!resLondon.skippedReason?.startsWith("quiet_window"), "must not skip for quiet_window in London TZ");
+
+  // Reservation window: same logic — blocked in NY, not blocked in London
+  const resNYReserve = routePrompt("background job", {
+    stateDir: tmpDir,
+    background: true,
+    now: fixedNow,
+    state: {},
+    config: { chain: ["claude"], quotaReservationWindows: ["23:00-08:00"], timezone: "America/New_York" },
+  });
+  assert.equal(resNYReserve.output, "NO_REPLY", "reservation: 04:30 NY → inside window → blocked");
+  assert.ok(resNYReserve.skippedReason?.startsWith("quota_reservation_window"), "skippedReason must be quota_reservation_window");
+
+  const resLondonReserve = routePrompt("background job", {
+    stateDir: tmpDir,
+    background: true,
+    now: fixedNow,
+    state: { providers: {} },
+    config: { chain: ["claude"], quotaReservationWindows: ["23:00-08:00"], timezone: "Europe/London" },
+    runner: () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 5 }),
+    detectBinary: () => true,
+  });
+  assert.notEqual(resLondonReserve.output, "NO_REPLY", "reservation: 09:30 London (GMT) → outside window → not blocked");
+  assert.ok(!resLondonReserve.skippedReason?.startsWith("quota_reservation_window"), "must not skip for reservation in London TZ");
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("CLI: run --background defers without calling any provider binary", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cli-bg-"));
+  const stateDir = path.join(tmpDir, ".openclaw");
+  const stubBinDir = path.join(tmpDir, "stub-bin");
+  const recordFile = path.join(tmpDir, "stub-calls.txt");
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(stubBinDir);
+  // Recording stub: copies stdin to recordFile so we can verify it was not called
+  fs.writeFileSync(
+    path.join(stubBinDir, "claude"),
+    `#!/bin/sh\ncat >> ${recordFile}\necho 'stub-response'\n`,
+    { mode: 0o755 }
+  );
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"] })
+  );
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub-state.json"),
+    JSON.stringify({ quotaHealth: { level: "warning", lastTransitionAt: null, notices: [] } })
+  );
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const result = spawnSync(
+    process.execPath,
+    [binPath, "run", "--background", "do some background work"],
+    {
+      env: { ...process.env, HOME: tmpDir, CLAWSUB_HOME: stateDir, PATH: `${stubBinDir}:${process.env.PATH}` },
+      encoding: "utf8",
+    }
+  );
+  assert.equal(result.status, 0, "should exit 0 on deferred NO_REPLY");
+  assert.ok(result.stdout.includes("NO_REPLY"), "output must contain NO_REPLY");
+  assert.ok(!result.stderr.includes("clawsub-dispatch:"), "must not dispatch to any provider");
+  assert.ok(!fs.existsSync(recordFile), "recording stub must not have been called");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("CLI: run interactive reaches a stub provider binary and preserves the prompt", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cli-inter-"));
+  const stateDir = path.join(tmpDir, ".openclaw");
+  const stubBinDir = path.join(tmpDir, "stub-bin");
+  const recordFile = path.join(tmpDir, "stub-calls.txt");
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(stubBinDir);
+  // Recording stub: copies stdin to recordFile so we can verify the prompt was forwarded
+  fs.writeFileSync(
+    path.join(stubBinDir, "claude"),
+    `#!/bin/sh\ncat >> ${recordFile}\necho 'stub-response'\n`,
+    { mode: 0o755 }
+  );
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"] })
+  );
+  // Seed warning quota health — interactive run must still proceed despite it
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub-state.json"),
+    JSON.stringify({ quotaHealth: { level: "warning", lastTransitionAt: null, notices: [] } })
+  );
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const result = spawnSync(
+    process.execPath,
+    [binPath, "run", "hello world"],
+    {
+      env: { ...process.env, HOME: tmpDir, CLAWSUB_HOME: stateDir, PATH: `${stubBinDir}:${process.env.PATH}` },
+      encoding: "utf8",
+    }
+  );
+  assert.equal(result.status, 0, "should exit 0 when stub provider succeeds");
+  assert.ok(result.stdout.includes("stub-response"), "output must include stub provider response");
+  assert.ok(result.stderr.includes("clawsub-dispatch: provider=claude"), "must report dispatch to claude");
+  // Verify the prompt was forwarded to the provider binary
+  assert.ok(fs.existsSync(recordFile), "recording stub must have been called");
+  const recorded = fs.readFileSync(recordFile, "utf8");
+  assert.ok(recorded.includes("hello world"), "stub must have received the prompt");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
 test("generateOpenClawIntegration writes executable router and provider shims", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-gen-"));
   const out = generateOpenClawIntegration({
