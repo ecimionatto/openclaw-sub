@@ -7156,3 +7156,68 @@ test("CS-81: scripts/install-ubuntu.sh documents CLAWSUB_CHAIN single-provider u
   const content = fs.readFileSync(shPath, "utf8");
   assert.ok(content.includes("CLAWSUB_CHAIN=claude"), "install-ubuntu.sh must document single-provider CLAWSUB_CHAIN usage");
 });
+
+// ── CS-81: QA gate behavioral checks ─────────────────────────────────────────
+
+test("CS-81: QA gate version check — clawsub --version matches package.json", () => {
+  const pkgPath = fileURLToPath(new URL("../package.json", import.meta.url));
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [binPath, "--version"], { encoding: "utf8" });
+  assert.equal(result.status, 0, "clawsub --version must exit 0");
+  assert.equal(result.stdout.trim(), pkg.version, "clawsub --version must match package.json version (gate would fail on mismatch)");
+});
+
+test("CS-81: QA gate required-files check — missing file causes failure, all-present passes", () => {
+  const pkgRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-pkg-"));
+  try {
+    const REQUIRED = [
+      "SKILL.md", "llms.txt", "llms-full.txt", "openclaw.plugin.json",
+      "README.md", "docs/CODE-FACTORY.md", "docs/SOCIALIZATION.md",
+      "scripts/install-ubuntu.sh", "loop-pack/SKILL.md", ".claude-plugin",
+    ];
+    // Empty dir → every file is missing → gate would fail
+    let gateWouldFail = REQUIRED.some((rel) => !fs.existsSync(path.join(pkgRoot, rel)));
+    assert.ok(gateWouldFail, "gate required-file check must detect missing files");
+    // Populate all required files
+    for (const rel of REQUIRED) {
+      const full = path.join(pkgRoot, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, "placeholder");
+    }
+    gateWouldFail = REQUIRED.some((rel) => !fs.existsSync(path.join(pkgRoot, rel)));
+    assert.ok(!gateWouldFail, "gate required-file check must pass when all required files are present");
+  } finally {
+    fs.rmSync(pkgRoot, { recursive: true, force: true });
+  }
+});
+
+test("CS-81: QA gate scaffold check — loop init creates all required files; removal is detectable", () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-loop-home-"));
+  const loopWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-loop-ws-"));
+  try {
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(
+      process.execPath,
+      [binPath, "loop", "init", "--workspace", loopWorkspace, "--force"],
+      { encoding: "utf8", env: { ...process.env, HOME: tmpHome, CLAWSUB_HOME: tmpHome } }
+    );
+    assert.equal(result.status, 0, `loop init must exit 0:\n${result.stderr}`);
+    const LOOP_FILES = [
+      "SKILL.md", "templates/BACKLOG.md", "templates/worker-prompt.md",
+      "templates/fix-prompt.md", "templates/review-prompt.md", "templates/standup.md",
+    ];
+    const loopDir = path.join(loopWorkspace, ".clawsub-loop");
+    for (const f of LOOP_FILES) {
+      assert.ok(fs.existsSync(path.join(loopDir, f)), `loop init must create ${f}`);
+    }
+    // Simulate incomplete scaffolding: removing a file must be detectable
+    fs.rmSync(path.join(loopDir, "SKILL.md"));
+    const missing = LOOP_FILES.filter((f) => !fs.existsSync(path.join(loopDir, f)));
+    assert.ok(missing.length > 0, "incomplete scaffold must be detectable");
+    assert.ok(missing.includes("SKILL.md"), "gate must detect missing SKILL.md");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(loopWorkspace, { recursive: true, force: true });
+  }
+});

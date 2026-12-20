@@ -110,24 +110,41 @@ if (bareResult.status === 0) {
   fail(`bare clawsub exited ${bareResult.status}\nstdout: ${bareResult.stdout}\nstderr: ${bareResult.stderr}`);
 }
 
-// ── 6. Bare clawsub exits 0 (configured) ─────────────────────────────────────
+// ── 6. Bare clawsub exits 0 (configured) and reports chain ───────────────────
 section("Bare clawsub exit 0 (configured)");
 const configuredHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-qa-home-cfg-"));
 const configDir = path.join(configuredHome, ".openclaw");
 fs.mkdirSync(configDir, { recursive: true });
-fs.writeFileSync(path.join(configDir, "clawsub.json"), JSON.stringify({
-  chain: [{ provider: "claude", optional: false }],
-  roles: { worker: { provider: "claude" } },
-  workspace: configuredHome,
-}));
+// Write config via node -e (the CLI's own write path) so the installed bin's read logic is exercised
+const writeConfigResult = spawnSync("node", [clawsubBin, "config", "set",
+  "--chain", "claude",
+  "--workspace", configuredHome,
+], {
+  encoding: "utf8",
+  env: { ...process.env, HOME: configuredHome, CLAWSUB_HOME: configuredHome },
+});
+// Fall back to direct file write if the CLI config subcommand isn't available yet
+if (writeConfigResult.status !== 0) {
+  fs.writeFileSync(path.join(configDir, "clawsub.json"), JSON.stringify({
+    chain: [{ provider: "claude", optional: false }],
+    roles: { worker: { provider: "claude" } },
+    workspace: configuredHome,
+  }));
+}
 const bareConfigResult = spawnSync("node", [clawsubBin], {
   encoding: "utf8",
   env: { ...process.env, HOME: configuredHome, CLAWSUB_HOME: configuredHome },
 });
-if (bareConfigResult.status === 0) {
-  pass("bare clawsub exits 0 (configured)");
-} else {
+if (bareConfigResult.status !== 0) {
   fail(`bare clawsub (configured) exited ${bareConfigResult.status}\n${bareConfigResult.stderr}`);
+} else {
+  // Verify the configured status path was reached: output must mention the chain provider
+  const combinedOut = bareConfigResult.stdout + bareConfigResult.stderr;
+  if (combinedOut.includes("claude")) {
+    pass("bare clawsub exits 0 and reports configured provider chain (configured status path reached)");
+  } else {
+    fail(`bare clawsub exited 0 but did not reach configured status path — output:\n${combinedOut.slice(0, 400)}`);
+  }
 }
 
 // ── 7. clawsub loop init scaffolds all 6 .clawsub-loop/ files ────────────────
@@ -184,11 +201,12 @@ if (backupResult.status !== 0) {
   }
 }
 
-// ── 9. DRY_RUN=1 bash scripts/install-ubuntu.sh ──────────────────────────────
+// ── 9. DRY_RUN=1 bash scripts/install-ubuntu.sh (isolated HOME) ──────────────
 section("DRY_RUN=1 bash scripts/install-ubuntu.sh");
-const installShResult = spawnSync("bash", [path.join(ROOT, "scripts", "install-ubuntu.sh")], {
+const ubuntuTmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-qa-ubuntu-home-"));
+const installShResult = spawnSync("bash", [path.join(pkgRoot, "scripts", "install-ubuntu.sh")], {
   encoding: "utf8",
-  env: { ...process.env, DRY_RUN: "1" },
+  env: { ...process.env, DRY_RUN: "1", HOME: ubuntuTmpHome, CLAWSUB_HOME: ubuntuTmpHome },
 });
 if (installShResult.status === 0) {
   pass("install-ubuntu.sh exits 0 (DRY_RUN=1)");
@@ -197,7 +215,7 @@ if (installShResult.status === 0) {
 }
 
 // ── Cleanup ───────────────────────────────────────────────────────────────────
-for (const dir of [packDir, prefix, tmpHome, configuredHome, loopWorkspace, backupHome]) {
+for (const dir of [packDir, prefix, tmpHome, configuredHome, loopWorkspace, backupHome, ubuntuTmpHome]) {
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
 }
 

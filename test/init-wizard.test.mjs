@@ -990,49 +990,55 @@ test("sanitizeTask: target URL with credential query param has query string stri
   fs.rmSync(homeDir, { recursive: true, force: true });
 });
 
-// ── CS-81: wizard default provider scan includes all PROVIDERS ───────────────
+// ── CS-81: wizard non-interactive subprocess probes all PROVIDERS by default ──
+// Uses `clawsub init --wizard` which routes to cmdInitWizard and outputs
+// "Probing N provider(s): claude, codex, ..." before running each probe.
 
-test("CS-81: wizard default scan includes all PROVIDERS keys (not just claude/codex/agy)", async () => {
-  // Import PROVIDERS to get the authoritative list
-  const { PROVIDERS } = await import("../src/providers.mjs");
-  const allProviderKeys = Object.keys(PROVIDERS);
-
-  // Simulate what bin/clawsub.mjs does when --providers is NOT passed:
-  // It now uses Object.keys(PROVIDERS) instead of a hardcoded ["claude","codex","agy"].
-  // We verify that every key in PROVIDERS is included, e.g. "ollama" is not missing.
-  assert.ok(allProviderKeys.includes("ollama"), "PROVIDERS must include ollama");
-  assert.ok(allProviderKeys.includes("claude"), "PROVIDERS must include claude");
-  assert.ok(allProviderKeys.includes("codex"), "PROVIDERS must include codex");
-  assert.ok(allProviderKeys.includes("agy"), "PROVIDERS must include agy");
-
-  // planWizard with probeResults for all providers (mocked as not-installed) should
-  // succeed as a skeleton matrix listing all of them.
-  const probeResults = allProviderKeys.map((id) => ({ id, ok: false, error: "not installed", model: null, _status: "not_installed" }));
-
-  // With 0 ok providers, planWizard returns ok: false with a skeleton matrix
-  const result = planWizard({ homeDir: makeTmpHome("cs81-default-scan"), workspaceDir: null, probeResults });
-  // The skeleton chain should reference all providers, not just the old 3-provider hardcoded list
-  assert.ok(Array.isArray(result.matrix?.chain) || !result.ok, "planWizard must return matrix or error");
-  if (result.matrix?.chain) {
-    const chainIds = result.matrix.chain.map((e) => e.provider);
-    for (const id of allProviderKeys) {
-      assert.ok(chainIds.includes(id), `skeleton chain must include provider: ${id}`);
-    }
+test("CS-81: non-interactive wizard probes claude and codex by default (no --providers)", () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-probe-"));
+  try {
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(
+      process.execPath,
+      [binPath, "init", "--wizard", "--non-interactive", "--dry-run"],
+      {
+        encoding: "utf8",
+        timeout: 25000,
+        env: { ...process.env, HOME: tmpHome, CLAWSUB_HOME: tmpHome },
+      }
+    );
+    // cmdInitWizard outputs "Probing N provider(s): claude, codex, agy, ollama" before scanning
+    const out = result.stdout + result.stderr;
+    const probingLine = out.split("\n").find((l) => l.includes("Probing")) ?? "";
+    assert.ok(probingLine.includes("claude"), "probing line must list claude");
+    assert.ok(probingLine.includes("codex"), "probing line must list codex (scan must not stop after claude)");
+    // All 4 known providers must appear — not the old hardcoded 3-provider list
+    assert.ok(probingLine.includes("ollama"), "probing line must include ollama (all PROVIDERS keys)");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
 
-test("CS-81: bin/clawsub.mjs wizard default uses Object.keys(PROVIDERS) not hardcoded list", () => {
-  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
-  const src = fs.readFileSync(binPath, "utf8");
-  // The fix: default must use Object.keys(PROVIDERS)
-  assert.ok(
-    src.includes("Object.keys(PROVIDERS)"),
-    'bin/clawsub.mjs wizard must default to Object.keys(PROVIDERS), not a hardcoded array'
-  );
-  // The specific wizard fallback line must use Object.keys — check the ternary pattern
-  const wizardFallbackRe = /flags\.providers\s*\?[^:]+:\s*Object\.keys\(PROVIDERS\)/;
-  assert.ok(
-    wizardFallbackRe.test(src),
-    'bin/clawsub.mjs wizard fallback must be : Object.keys(PROVIDERS)'
-  );
+test("CS-81: wizard --providers filters scan to only the specified provider", () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-filter-"));
+  try {
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(
+      process.execPath,
+      [binPath, "init", "--wizard", "--non-interactive", "--dry-run", "--providers", "claude"],
+      {
+        encoding: "utf8",
+        timeout: 25000,
+        env: { ...process.env, HOME: tmpHome, CLAWSUB_HOME: tmpHome },
+      }
+    );
+    const out = result.stdout + result.stderr;
+    const probingLine = out.split("\n").find((l) => l.includes("Probing")) ?? "";
+    assert.ok(probingLine.includes("claude"), "probing line must include claude when --providers claude");
+    assert.ok(!probingLine.includes("codex"), "probing line must NOT include codex when --providers claude");
+    // "1 provider" confirms the filter is applied, not the full list
+    assert.ok(probingLine.includes("1 provider"), "probing line must report exactly 1 provider");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
 });

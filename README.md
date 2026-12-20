@@ -31,12 +31,6 @@ You end up paying $100–$500+/mo in metered API bills just to keep agents relia
 
 > **Adding a 2nd subscription unlocks cross-provider failover and cross-family review** (e.g. Claude worker + Codex reviewer). But 1 is enough to start.
 
-> **What the context baton provides:** a bounded text recap of the most recent turns across providers,
-> injected as a system prompt. It does **not** restore native tool state (open files, shell
-> history, IDE context); that depends on the receiving provider's own session mechanism. Use
-> `clawsub` worktree snapshots and mid-turn handoffs (`--capture-worktree`) to preserve
-> file-level state across switches.
-
 ---
 
 ## Quickstart
@@ -122,6 +116,16 @@ flowchart TD
     CS -->|4. Optional offline fallback| P4["ollama CLI (Local Hardware)"]
     CS -->|All in cooldown| PAUSE["Auto-Pause Heartbeats (NO_REPLY) + Exact Reset Notice"]
 ```
+
+---
+
+## Context Baton
+
+**What the context baton provides:** a bounded text recap of the most recent turns across providers,
+injected as a system prompt on every failover. It does **not** restore native tool state (open files,
+shell history, IDE context); that depends on the receiving provider's own session mechanism. Use
+`clawsub` worktree snapshots and mid-turn handoffs (`--capture-worktree`) to preserve
+file-level state across switches.
 
 ---
 
