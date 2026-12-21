@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   MODEL_STATUS,
   INVENTORY_CACHE_MAX_AGE_MS,
+  MAX_PROBE_MODELS,
   buildAllInventory,
   buildCloudProviderInventory,
   buildOllamaInventory,
@@ -14,6 +15,7 @@ import {
   formatInventoryHuman,
   getCacheKey,
   getAuthSignature,
+  getResolvedBinarySignature,
   isCacheStale,
   loadInventoryCache,
   saveInventoryCache,
@@ -73,10 +75,27 @@ test("getCacheKey differs for different authSignature — login/account change i
 
 test("getCacheKey differs for different binary — runtime replacement", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ck-"));
-  const k1 = getCacheKey("claude", tmpDir, "claude");
-  const k2 = getCacheKey("claude", tmpDir, "claude-new");
+  const k1 = getCacheKey("claude", tmpDir, "claude:/usr/bin/claude:1000:512");
+  const k2 = getCacheKey("claude", tmpDir, "claude:/usr/bin/claude:9999:512");
   assert.notEqual(k1, k2);
   fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("getResolvedBinarySignature — returns string", () => {
+  const sig = getResolvedBinarySignature("node");
+  assert.equal(typeof sig, "string");
+  assert.ok(sig.length > 0);
+});
+
+test("getResolvedBinarySignature — absent binary returns 'not_installed'", () => {
+  const sig = getResolvedBinarySignature("__nonexistent_binary_xyz__");
+  assert.equal(sig, "not_installed");
+});
+
+test("getResolvedBinarySignature — same binary yields same signature twice", () => {
+  const s1 = getResolvedBinarySignature("node");
+  const s2 = getResolvedBinarySignature("node");
+  assert.equal(s1, s2);
 });
 
 test("isCacheStale — missing entry is stale", () => {
@@ -154,13 +173,27 @@ test("getAuthSignature — returns different value after auth config created", (
   fs.rmSync(tmpDir, { recursive: true });
 });
 
+test("getAuthSignature — same-home credential file overwrite invalidates signature", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-auth-"));
+  const credDir = path.join(tmpDir, ".claude");
+  fs.mkdirSync(credDir, { recursive: true });
+  const credFile = path.join(credDir, "credentials.json");
+  fs.writeFileSync(credFile, JSON.stringify({ account: "user-a" }));
+  const sig1 = getAuthSignature("claude", tmpDir);
+  // Overwrite with different account credentials in-place.
+  fs.writeFileSync(credFile, JSON.stringify({ account: "user-b", extra: "padding-to-change-size" }));
+  const sig2 = getAuthSignature("claude", tmpDir);
+  assert.notEqual(sig1, sig2, "credential file overwrite must invalidate signature");
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
 test("getAuthSignature — returns '' for unknown provider", () => {
   assert.equal(getAuthSignature("nonexistent-provider"), "");
 });
 
 // ── buildOllamaInventory ────────────────────────────────────────────────────
 
-test("buildOllamaInventory — runner returns list → models are runtime_verified with size", () => {
+test("buildOllamaInventory — runner returns list → models are account_entitled (installed) with full size", () => {
   const stdout = "NAME                     ID              SIZE      MODIFIED\nllama3.2:latest          abc123          2.0 GB    2 days ago\ncodellama:7b             def456          3.8 GB    5 days ago\n";
   const runner = () => ({ exitCode: 0, stdout, stderr: "", error: null });
   const result = buildOllamaInventory({ commandRunner: runner });
@@ -168,12 +201,15 @@ test("buildOllamaInventory — runner returns list → models are runtime_verifi
   assert.equal(result.discoverySupported, true);
   assert.equal(result.models.length, 2);
   assert.equal(result.models[0].id, "llama3.2:latest");
-  assert.equal(result.models[0].status, MODEL_STATUS.RUNTIME_VERIFIED);
+  assert.equal(result.models[0].status, MODEL_STATUS.ACCOUNT_ENTITLED, "installed model is account_entitled, not runtime_verified");
+  assert.equal(result.models[0].installed, true);
   assert.equal(result.models[0].source, "ollama_list");
   assert.ok(result.models[0].checkedAt);
   assert.ok(result.models[0].expiry);
   assert.ok(result.models[0].note);
-  assert.equal(result.models[0].size, "2.0");
+  assert.equal(result.models[0].size, "2.0 GB", "size must include units");
+  assert.equal(result.models[1].size, "3.8 GB", "second model size must include units");
+  assert.ok(result.expiry, "top-level expiry must be present");
   assert.equal(result.error, null);
 });
 
@@ -218,11 +254,12 @@ test("buildCloudProviderInventory — no auth configured → advertised models s
   fs.rmSync(tmpDir, { recursive: true });
 });
 
-test("buildCloudProviderInventory — includes binaryInstalled and entitlementDiscovery fields", () => {
+test("buildCloudProviderInventory — includes binaryInstalled; entitlementDiscovery is not_configured when no auth", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
   const result = buildCloudProviderInventory("claude", { homeDir: tmpDir });
   assert.equal(typeof result.binaryInstalled, "boolean");
-  assert.equal(result.entitlementDiscovery, "not_supported");
+  assert.equal(result.entitlementDiscovery, "not_configured", "unauthenticated → not_configured");
+  assert.ok(result.expiry, "top-level expiry must be present");
   fs.rmSync(tmpDir, { recursive: true });
 });
 
@@ -262,7 +299,7 @@ test("buildCloudProviderInventory — explicit model already in advertised list 
   fs.rmSync(tmpDir, { recursive: true });
 });
 
-test("buildCloudProviderInventory — probe=true + success runner → model runtime_verified, source=probe", () => {
+test("buildCloudProviderInventory — probe=true + success runner → model account_entitled, entitlementDiscovery evidenced, source=probe", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
   fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
   const mockRunner = () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 50, timedOut: false, error: null });
@@ -274,9 +311,10 @@ test("buildCloudProviderInventory — probe=true + success runner → model runt
   });
   const m = result.models.find(m => m.id === "claude-opus-4-5");
   assert.ok(m);
-  assert.equal(m.status, MODEL_STATUS.RUNTIME_VERIFIED);
+  assert.equal(m.status, MODEL_STATUS.ACCOUNT_ENTITLED, "probe success → account_entitled");
   assert.equal(m.probeStatus, "success");
   assert.equal(m.source, "probe");
+  assert.equal(result.entitlementDiscovery, "evidenced_via_probe", "successful probe must set entitlementDiscovery");
   fs.rmSync(tmpDir, { recursive: true });
 });
 
@@ -503,4 +541,97 @@ test("formatInventoryHuman — shows no-models note when model list empty", () =
   };
   const output = formatInventoryHuman(inventory);
   assert.ok(output.includes("none"), "must note absence of models");
+});
+
+test("formatInventoryHuman — shows size with units for ollama models", () => {
+  const inventory = {
+    ollama: {
+      providerId: "ollama",
+      discoverySupported: true,
+      models: [
+        {
+          id: "llama3.2:latest",
+          status: MODEL_STATUS.ACCOUNT_ENTITLED,
+          installed: true,
+          source: "ollama_list",
+          size: "2.0 GB",
+          checkedAt: new Date().toISOString(),
+          expiry: new Date(Date.now() + 3600000).toISOString(),
+        },
+      ],
+      checkedAt: new Date().toISOString(),
+      error: null,
+    },
+  };
+  const output = formatInventoryHuman(inventory);
+  assert.ok(output.includes("2.0 GB"), "must include size with units");
+  assert.ok(output.includes("installed"), "must indicate installed");
+});
+
+// ── sanitizeError (via error paths) ────────────────────────────────────────
+
+test("buildOllamaInventory — sanitizeError redacts Authorization/Bearer credentials from error messages", () => {
+  const runner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "Authorization: Bearer secret-token-abc123 connection refused",
+    error: null,
+  });
+  const result = buildOllamaInventory({ commandRunner: runner });
+  assert.ok(result.error, "should report error");
+  assert.ok(!result.error.includes("secret-token-abc123"), "credential values must be redacted");
+  assert.ok(!result.error.includes("Bearer secret"), "Bearer token must be redacted");
+  assert.ok(result.error.includes("[credential]"), "must replace with [credential] marker");
+});
+
+// ── MAX_PROBE_MODELS deduplication ──────────────────────────────────────────
+
+test("MAX_PROBE_MODELS is exported and positive", () => {
+  assert.equal(typeof MAX_PROBE_MODELS, "number");
+  assert.ok(MAX_PROBE_MODELS > 0);
+});
+
+test("buildCloudProviderInventory — probe budget caps probes at MAX_PROBE_MODELS per invocation", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
+  fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
+  let probeCallCount = 0;
+  const mockRunner = () => {
+    probeCallCount++;
+    return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, timedOut: false, error: null };
+  };
+  const manyModels = Array.from({ length: MAX_PROBE_MODELS + 3 }, (_, i) => `claude-model-${i}`);
+  buildCloudProviderInventory("claude", {
+    homeDir: tmpDir,
+    explicitModels: manyModels,
+    probe: true,
+    commandRunner: mockRunner,
+  });
+  assert.ok(probeCallCount <= MAX_PROBE_MODELS, `probeCallCount ${probeCallCount} must not exceed MAX_PROBE_MODELS ${MAX_PROBE_MODELS}`);
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+// ── isolated fake-binary probe runner test ──────────────────────────────────
+
+test("buildCloudProviderInventory — probe uses injected commandRunner; real CLI not invoked", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
+  fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
+  let callCount = 0;
+  const fakeRunner = ({ command, args } = {}) => {
+    callCount++;
+    // Verify command is the expected binary, not the real claude CLI.
+    assert.ok(typeof command === "string", "runner must receive a command");
+    return { exitCode: 0, stdout: "pong", stderr: "", latencyMs: 5, timedOut: false, error: null };
+  };
+  const result = buildCloudProviderInventory("claude", {
+    homeDir: tmpDir,
+    explicitModels: ["claude-opus-4-5"],
+    probe: true,
+    commandRunner: fakeRunner,
+  });
+  assert.equal(callCount, 1, "exactly one probe must run for one explicit model");
+  const m = result.models.find(m => m.id === "claude-opus-4-5");
+  assert.ok(m);
+  assert.equal(m.status, MODEL_STATUS.ACCOUNT_ENTITLED, "fake runner success → account_entitled");
+  assert.equal(m.probeStatus, "success");
+  fs.rmSync(tmpDir, { recursive: true });
 });

@@ -12,7 +12,7 @@ import {
 import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
 import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard, TIERED_PROVIDER_MODELS } from "../src/onboarding.mjs";
 import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation } from "../src/providers.mjs";
-import { buildAllInventory, buildProviderInventory, formatInventoryHuman, loadInventoryCache, saveInventoryCache, getCacheKey, getAuthSignature, isCacheStale } from "../src/inventory.mjs";
+import { buildAllInventory, buildProviderInventory, formatInventoryHuman, loadInventoryCache, saveInventoryCache, getCacheKey, getAuthSignature, getResolvedBinarySignature, isCacheStale } from "../src/inventory.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import {
@@ -1647,23 +1647,34 @@ function main() {
   if (subcmd === "models") {
     const stateDir = getDefaultStateDir();
     const config = loadConfig(stateDir);
-    const requestedIds = positional.slice(1).length > 0 ? positional.slice(1) : Object.keys(PROVIDERS);
+    const rawIds = positional.slice(1).length > 0 ? positional.slice(1) : Object.keys(PROVIDERS);
+    const requestedIds = [...new Set(rawIds)];
     const explicitModel = typeof flags.model === "string" ? flags.model : undefined;
 
     const cache = loadInventoryCache(stateDir);
-    const now = Date.now();
     const inventory = {};
 
     for (const id of requestedIds) {
       const binary = PROVIDERS[id]?.binary ?? id;
       const homeDir = os.homedir();
       const authSig = getAuthSignature(id, homeDir);
-      const cacheKey = getCacheKey(id, homeDir, binary, authSig);
+      const binSig = getResolvedBinarySignature(binary);
+      const cacheKey = getCacheKey(id, homeDir, `${binary}:${binSig}`, authSig);
       const cached = cache[cacheKey];
       // Skip cache when probing (probe results must always be fresh) or when cache is stale.
       const useCached = cached && !isCacheStale(cached) && !flags.probe;
       if (useCached) {
-        inventory[id] = cached;
+        // Apply request-specific model selection to cached results.
+        if (explicitModel) {
+          inventory[id] = {
+            ...cached,
+            models: cached.models.map(m =>
+              m.id === explicitModel ? { ...m, explicitly_configured: true } : m
+            ),
+          };
+        } else {
+          inventory[id] = cached;
+        }
       } else {
         const opts = {
           homeDir,

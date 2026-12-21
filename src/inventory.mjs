@@ -14,6 +14,7 @@ export const MODEL_STATUS = {
 };
 
 export const INVENTORY_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const CATALOG_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 
 // Static catalog last reviewed: 2026-12.
 // Status: advertised — does NOT imply account entitlement.
@@ -23,8 +24,14 @@ const ADVERTISED_MODELS = {
   codex: ["codex-mini-latest", "o3", "o4-mini"],
   agy: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"],
 };
+// Models confirmed retired/removed by provider.
+const RETIRED_MODELS = {
+  claude: [],
+  codex: [],
+  agy: [],
+};
 
-const MAX_PROBE_MODELS = 5;
+export const MAX_PROBE_MODELS = 5;
 
 export function getCacheKey(providerId, homeDir, binary, authSignature = "") {
   return `${providerId}:${homeDir}:${binary}:${authSignature}`;
@@ -34,11 +41,26 @@ export function isCacheStale(entry, maxAgeMs = INVENTORY_CACHE_MAX_AGE_MS) {
   if (!entry || !entry.checkedAt) return true;
   const checkedTime = new Date(entry.checkedAt).getTime();
   if (Number.isNaN(checkedTime)) return true;
-  if (entry.expiry) {
+  // Reject entries with malformed expiry.
+  if (entry.expiry !== undefined) {
     const expiryTime = new Date(entry.expiry).getTime();
-    if (!Number.isNaN(expiryTime) && Date.now() > expiryTime) return true;
+    if (Number.isNaN(expiryTime)) return true;
+    if (Date.now() > expiryTime) return true;
   }
   return Date.now() - checkedTime > maxAgeMs;
+}
+
+// Returns a resolved-binary signature (path + mtime + size) for cache-key use.
+export function getResolvedBinarySignature(binary) {
+  try {
+    const res = spawnSync("which", [binary], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "pipe"] });
+    if (res.status !== 0) return "not_installed";
+    const resolved = (res.stdout || "").trim();
+    const stat = fs.statSync(resolved);
+    return `${resolved}:${Math.floor(stat.mtimeMs)}:${stat.size}`;
+  } catch {
+    return "unknown";
+  }
 }
 
 export function loadInventoryCache(stateDir) {
@@ -55,27 +77,44 @@ export function saveInventoryCache(stateDir, cache) {
 }
 
 // Returns a non-secret string that changes when the user logs in/out or switches accounts.
+// Uses file mtime + size (not directory mtime) so in-place credential overwrites invalidate cache.
 export function getAuthSignature(providerId, homeDir = os.homedir()) {
   const provider = PROVIDERS[providerId];
   if (!provider) return "";
   const auth = provider.checkAuth(homeDir);
   if (!auth.configured) return "unconfigured";
-  const candidates = [
+  const fileCandidates = [
     path.join(homeDir, `.${providerId}.json`),
-    path.join(homeDir, `.${providerId}`),
+    path.join(homeDir, `.${providerId}`, "credentials.json"),
+    path.join(homeDir, `.${providerId}`, "config.json"),
+    path.join(homeDir, `.${providerId}`, ".credentials.json"),
+    path.join(homeDir, `.${providerId}`, "auth.json"),
   ];
-  for (const p of candidates) {
+  for (const p of fileCandidates) {
     try {
       const stat = fs.statSync(p);
-      return `configured:${Math.floor(stat.mtimeMs)}`;
+      if (stat.isFile()) return `configured:${Math.floor(stat.mtimeMs)}:${stat.size}`;
     } catch {}
   }
+  // Fallback: directory listing size as a lightweight proxy.
+  const dirPath = path.join(homeDir, `.${providerId}`);
+  try {
+    const stat = fs.statSync(dirPath);
+    if (stat.isDirectory()) {
+      const count = fs.readdirSync(dirPath).length;
+      return `configured:dir:${Math.floor(stat.mtimeMs)}:${count}`;
+    }
+  } catch {}
   return "configured";
 }
 
 function sanitizeError(msg) {
   if (!msg || typeof msg !== "string") return "unknown error";
-  return msg.replace(/(?:\/[^\s,:'"]+)+/g, "[path]").slice(0, 200);
+  return msg
+    .replace(/\bauthorization[:\s]+(?:bearer\s+)?\S+/gi, "[credential]")
+    .replace(/\b(?:bearer|token|api[_-]?key)[:\s]+\S+/gi, "[credential]")
+    .replace(/(?:\/[^\s,:'"]+)+/g, "[path]")
+    .slice(0, 200);
 }
 
 function isBinaryInstalled(binary) {
@@ -128,7 +167,11 @@ function parseOllamaList(stdout) {
   return lines.slice(1).map(l => {
     const parts = l.trim().split(/\s+/);
     if (!parts[0]) return null;
-    return { id: parts[0], size: parts[2] || null };
+    // Preserve units: "2.0 GB" is two columns.
+    const size = parts[2] && parts[3] && /^[A-Za-z]+$/.test(parts[3])
+      ? `${parts[2]} ${parts[3]}`
+      : (parts[2] || null);
+    return { id: parts[0], size };
   }).filter(Boolean);
 }
 
@@ -147,11 +190,12 @@ export function buildOllamaInventory(opts = {}) {
       models = parseOllamaList(result.stdout).map(({ id, size }) => {
         const entry = {
           id,
-          status: MODEL_STATUS.RUNTIME_VERIFIED,
+          status: MODEL_STATUS.ACCOUNT_ENTITLED,
+          installed: true,
           source: "ollama_list",
           checkedAt,
           expiry,
-          note: "Locally installed; task fitness is not assessed",
+          note: "Locally installed; execution not verified",
         };
         if (size) entry.size = size;
         return entry;
@@ -163,7 +207,7 @@ export function buildOllamaInventory(opts = {}) {
     runnerError = sanitizeError(err.message);
   }
 
-  return { providerId: "ollama", discoverySupported: true, models, checkedAt, error: runnerError };
+  return { providerId: "ollama", discoverySupported: true, models, checkedAt, expiry, error: runnerError };
 }
 
 export function buildCloudProviderInventory(providerId, opts = {}) {
@@ -176,15 +220,21 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
   const binary = provider.binary ?? providerId;
   const binaryInstalled = isBinaryInstalled(binary);
   const auth = provider.checkAuth(homeDir);
-  const advertisedIds = ADVERTISED_MODELS[providerId] || [];
+  const advertisedIds = (ADVERTISED_MODELS[providerId] || []).filter(
+    id => !(RETIRED_MODELS[providerId] || []).includes(id)
+  );
+  const retiredIds = new Set(RETIRED_MODELS[providerId] || []);
   const explicitSet = new Set(explicitModels);
   const runner = commandRunner || defaultProbeRunner;
+  const catalogAge = Date.now() - new Date(CATALOG_DATE).getTime();
+  const catalogStale = catalogAge > CATALOG_MAX_AGE_MS;
 
   // Only probe explicitly selected models (up to bound) to avoid exhaustive inference.
   const probeTargets = probe && auth.configured
     ? new Set(explicitModels.slice(0, MAX_PROBE_MODELS))
     : new Set();
 
+  let probeSucceeded = false;
   const models = [];
 
   for (const modelId of advertisedIds) {
@@ -197,6 +247,7 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
       expiry,
       explicitly_configured: explicitSet.has(modelId) ? true : undefined,
     };
+    if (catalogStale) entry.catalogNote = "Static catalog may be stale; verify with --probe";
     if (entry.explicitly_configured === undefined) delete entry.explicitly_configured;
 
     if (probeTargets.has(modelId)) {
@@ -204,7 +255,8 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
       entry.probeStatus = probeResult.status;
       entry.source = "probe";
       if (probeResult.status === "success") {
-        entry.status = MODEL_STATUS.RUNTIME_VERIFIED;
+        entry.status = MODEL_STATUS.ACCOUNT_ENTITLED;
+        probeSucceeded = true;
       } else if (probeResult.status === "auth" || probeResult.status === "unavailable") {
         entry.status = MODEL_STATUS.UNAVAILABLE;
         if (probeResult.detail) entry.note = probeResult.detail;
@@ -213,8 +265,20 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
     models.push(entry);
   }
 
+  for (const modelId of retiredIds) {
+    models.push({
+      id: modelId,
+      status: MODEL_STATUS.UNAVAILABLE,
+      source: "provider_docs",
+      catalogDate: CATALOG_DATE,
+      checkedAt,
+      expiry,
+      note: "Retired by provider",
+    });
+  }
+
   for (const modelId of explicitSet) {
-    if (!advertisedIds.includes(modelId)) {
+    if (!advertisedIds.includes(modelId) && !retiredIds.has(modelId)) {
       const entry = {
         id: modelId,
         status: MODEL_STATUS.UNKNOWN,
@@ -228,7 +292,8 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
         entry.probeStatus = probeResult.status;
         entry.source = "probe";
         if (probeResult.status === "success") {
-          entry.status = MODEL_STATUS.RUNTIME_VERIFIED;
+          entry.status = MODEL_STATUS.ACCOUNT_ENTITLED;
+          probeSucceeded = true;
         } else if (probeResult.status === "auth" || probeResult.status === "unavailable") {
           entry.status = MODEL_STATUS.UNAVAILABLE;
           entry.note = probeResult.detail || "authentication required";
@@ -238,15 +303,22 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
     }
   }
 
+  const entitlementDiscovery = !auth.configured
+    ? "not_configured"
+    : probeSucceeded
+    ? "evidenced_via_probe"
+    : "unknown";
+
   return {
     providerId,
     discoverySupported: false,
-    entitlementDiscovery: "not_supported",
+    entitlementDiscovery,
     binaryInstalled,
     authConfigured: auth.configured,
     authDetail: auth.detail,
     models,
     checkedAt,
+    expiry,
     note: "Provider exposes no entitlement API via CLI; advertised models may not reflect account entitlement. Use --probe to runtime-verify.",
   };
 }
@@ -288,6 +360,8 @@ export function formatInventoryHuman(inventory) {
         for (const m of entry.models) {
           const flags = [];
           if (m.explicitly_configured) flags.push("explicitly-configured");
+          if (m.installed) flags.push("installed");
+          if (m.size) flags.push(`size=${m.size}`);
           if (m.note) flags.push(m.note);
           const flagStr = flags.length ? `  — ${flags.join("; ")}` : "";
           const timing = m.checkedAt ? ` checkedAt=${m.checkedAt}` : "";
