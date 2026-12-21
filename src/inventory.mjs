@@ -90,12 +90,14 @@ export function getAuthSignature(providerId, homeDir = os.homedir()) {
     path.join(homeDir, `.${providerId}`, ".credentials.json"),
     path.join(homeDir, `.${providerId}`, "auth.json"),
   ];
+  const parts = [];
   for (const p of fileCandidates) {
     try {
       const stat = fs.statSync(p);
-      if (stat.isFile()) return `configured:${Math.floor(stat.mtimeMs)}:${stat.size}`;
+      if (stat.isFile()) parts.push(`${path.basename(p)}:${Math.floor(stat.mtimeMs)}:${stat.size}`);
     } catch {}
   }
+  if (parts.length > 0) return `configured:${parts.join(",")}`;
   // Fallback: directory listing size as a lightweight proxy.
   const dirPath = path.join(homeDir, `.${providerId}`);
   try {
@@ -111,8 +113,11 @@ export function getAuthSignature(providerId, homeDir = os.homedir()) {
 function sanitizeError(msg) {
   if (!msg || typeof msg !== "string") return "unknown error";
   return msg
-    .replace(/\bauthorization[:\s]+(?:bearer\s+)?\S+/gi, "[credential]")
+    .replace(/\bauthorization[:\s]+bearer\s+\S+/gi, "[credential]")
+    .replace(/\bauthorization[:\s]+basic\s+\S+/gi, "[credential]")
+    .replace(/\bauthorization[:\s]+\S+/gi, "[credential]")
     .replace(/\b(?:bearer|token|api[_-]?key)[:\s]+\S+/gi, "[credential]")
+    .replace(/\b(?:api[_-]?key|secret|password|passwd)s?[=:]\S+/gi, "[credential]")
     .replace(/(?:\/[^\s,:'"]+)+/g, "[path]")
     .slice(0, 200);
 }
@@ -145,6 +150,14 @@ function defaultProbeRunner({ command, args, input, timeoutMs = 10_000 } = {}) {
     timedOut: res.signal === "SIGTERM",
     error: res.error?.message ?? null,
   };
+}
+
+function getSystemResources() {
+  try {
+    return { freeMemoryBytes: os.freemem(), totalMemoryBytes: os.totalmem() };
+  } catch {
+    return null;
+  }
 }
 
 function runOllamaList({ timeoutMs = 10_000 } = {}) {
@@ -190,7 +203,7 @@ export function buildOllamaInventory(opts = {}) {
       models = parseOllamaList(result.stdout).map(({ id, size }) => {
         const entry = {
           id,
-          status: MODEL_STATUS.ACCOUNT_ENTITLED,
+          status: MODEL_STATUS.UNKNOWN,
           installed: true,
           source: "ollama_list",
           checkedAt,
@@ -207,7 +220,8 @@ export function buildOllamaInventory(opts = {}) {
     runnerError = sanitizeError(err.message);
   }
 
-  return { providerId: "ollama", discoverySupported: true, models, checkedAt, expiry, error: runnerError };
+  const systemResources = getSystemResources();
+  return { providerId: "ollama", discoverySupported: true, models, checkedAt, expiry, error: runnerError, ...(systemResources ? { systemResources } : {}) };
 }
 
 export function buildCloudProviderInventory(providerId, opts = {}) {
@@ -247,7 +261,10 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
       expiry,
       explicitly_configured: explicitSet.has(modelId) ? true : undefined,
     };
-    if (catalogStale) entry.catalogNote = "Static catalog may be stale; verify with --probe";
+    if (catalogStale) {
+      entry.status = MODEL_STATUS.UNKNOWN;
+      entry.catalogNote = "Static catalog may be stale; verify with --probe";
+    }
     if (entry.explicitly_configured === undefined) delete entry.explicitly_configured;
 
     if (probeTargets.has(modelId)) {
@@ -255,7 +272,7 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
       entry.probeStatus = probeResult.status;
       entry.source = "probe";
       if (probeResult.status === "success") {
-        entry.status = MODEL_STATUS.ACCOUNT_ENTITLED;
+        entry.status = MODEL_STATUS.RUNTIME_VERIFIED;
         probeSucceeded = true;
       } else if (probeResult.status === "auth" || probeResult.status === "unavailable") {
         entry.status = MODEL_STATUS.UNAVAILABLE;
@@ -292,7 +309,7 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
         entry.probeStatus = probeResult.status;
         entry.source = "probe";
         if (probeResult.status === "success") {
-          entry.status = MODEL_STATUS.ACCOUNT_ENTITLED;
+          entry.status = MODEL_STATUS.RUNTIME_VERIFIED;
           probeSucceeded = true;
         } else if (probeResult.status === "auth" || probeResult.status === "unavailable") {
           entry.status = MODEL_STATUS.UNAVAILABLE;
@@ -311,7 +328,7 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
 
   return {
     providerId,
-    discoverySupported: false,
+    discoverySupported: provider.discoverySupported ?? "unknown",
     entitlementDiscovery,
     binaryInstalled,
     authConfigured: auth.configured,
@@ -329,10 +346,19 @@ export function buildProviderInventory(providerId, opts = {}) {
 }
 
 export function buildAllInventory(providerIds = Object.keys(PROVIDERS), opts = {}) {
+  const uniqueIds = [...new Set(providerIds)];
   const results = {};
-  for (const id of providerIds) {
+  let globalProbeCount = 0;
+  for (const id of uniqueIds) {
     try {
-      results[id] = buildProviderInventory(id, opts);
+      const remaining = MAX_PROBE_MODELS - globalProbeCount;
+      const providerOpts = opts.probe && opts.explicitModels && remaining < opts.explicitModels.length
+        ? { ...opts, explicitModels: opts.explicitModels.slice(0, Math.max(0, remaining)) }
+        : opts;
+      results[id] = buildProviderInventory(id, providerOpts);
+      if (opts.probe) {
+        globalProbeCount += (results[id].models || []).filter(m => m.probeStatus !== undefined).length;
+      }
     } catch (err) {
       results[id] = { providerId: id, error: err.message, models: [], checkedAt: new Date().toISOString() };
     }
@@ -352,6 +378,10 @@ export function formatInventoryHuman(inventory) {
       if (entry.binaryInstalled !== undefined) lines.push(`  Binary installed: ${entry.binaryInstalled}`);
       if (entry.authDetail) lines.push(`  Auth: ${entry.authDetail}`);
       if (entry.note) lines.push(`  Note: ${entry.note}`);
+      if (entry.systemResources) {
+        const { freeMemoryBytes, totalMemoryBytes } = entry.systemResources;
+        lines.push(`  System memory: ${Math.round(freeMemoryBytes / 1024 / 1024)} MB free / ${Math.round(totalMemoryBytes / 1024 / 1024)} MB total`);
+      }
       if (entry.checkedAt) lines.push(`  Checked: ${entry.checkedAt}`);
       if (entry.models.length === 0) {
         lines.push(`  Models: (none discovered)`);

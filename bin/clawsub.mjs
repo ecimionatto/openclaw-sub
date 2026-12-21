@@ -1664,17 +1664,29 @@ function main() {
       // Skip cache when probing (probe results must always be fresh) or when cache is stale.
       const useCached = cached && !isCacheStale(cached) && !flags.probe;
       if (useCached) {
-        // Apply request-specific model selection to cached results.
-        if (explicitModel) {
-          inventory[id] = {
-            ...cached,
-            models: cached.models.map(m =>
-              m.id === explicitModel ? { ...m, explicitly_configured: true } : m
-            ),
-          };
-        } else {
-          inventory[id] = cached;
+        // Apply current CLI/config selection to cached results without mutating the cache.
+        const currentExplicitModels = explicitModel
+          ? [explicitModel]
+          : (config.model ? [config.model] : []);
+        const currentExplicitSet = new Set(currentExplicitModels);
+        const baseModels = cached.models.map(({ explicitly_configured: _, ...rest }) => rest);
+        const knownIds = new Set(baseModels.map(m => m.id));
+        const selectedModels = baseModels.map(m =>
+          currentExplicitSet.has(m.id) ? { ...m, explicitly_configured: true } : m
+        );
+        for (const modelId of currentExplicitSet) {
+          if (!knownIds.has(modelId)) {
+            selectedModels.push({
+              id: modelId,
+              status: "unknown",
+              source: "explicit_config",
+              checkedAt: cached.checkedAt,
+              expiry: cached.expiry,
+              explicitly_configured: true,
+            });
+          }
         }
+        inventory[id] = { ...cached, models: selectedModels };
       } else {
         const opts = {
           homeDir,

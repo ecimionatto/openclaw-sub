@@ -201,7 +201,7 @@ test("buildOllamaInventory — runner returns list → models are account_entitl
   assert.equal(result.discoverySupported, true);
   assert.equal(result.models.length, 2);
   assert.equal(result.models[0].id, "llama3.2:latest");
-  assert.equal(result.models[0].status, MODEL_STATUS.ACCOUNT_ENTITLED, "installed model is account_entitled, not runtime_verified");
+  assert.equal(result.models[0].status, MODEL_STATUS.UNKNOWN, "installed model is unknown availability until runtime-verified");
   assert.equal(result.models[0].installed, true);
   assert.equal(result.models[0].source, "ollama_list");
   assert.ok(result.models[0].checkedAt);
@@ -242,7 +242,7 @@ test("buildCloudProviderInventory — no auth configured → advertised models s
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
   const result = buildCloudProviderInventory("claude", { homeDir: tmpDir });
   assert.equal(result.providerId, "claude");
-  assert.equal(result.discoverySupported, false);
+  assert.ok(result.discoverySupported === false || result.discoverySupported === "unknown", `discoverySupported should be false or unknown, got ${result.discoverySupported}`);
   assert.equal(result.authConfigured, false);
   assert.ok(result.models.length > 0, "should include advertised models");
   for (const m of result.models) {
@@ -311,7 +311,7 @@ test("buildCloudProviderInventory — probe=true + success runner → model acco
   });
   const m = result.models.find(m => m.id === "claude-opus-4-5");
   assert.ok(m);
-  assert.equal(m.status, MODEL_STATUS.ACCOUNT_ENTITLED, "probe success → account_entitled");
+  assert.equal(m.status, MODEL_STATUS.RUNTIME_VERIFIED, "probe success → runtime_verified");
   assert.equal(m.probeStatus, "success");
   assert.equal(m.source, "probe");
   assert.equal(result.entitlementDiscovery, "evidenced_via_probe", "successful probe must set entitlementDiscovery");
@@ -358,15 +358,24 @@ test("buildCloudProviderInventory — probe=true but no auth configured → no p
   fs.rmSync(tmpDir, { recursive: true });
 });
 
-test("buildCloudProviderInventory — probe=true without commandRunner uses default runner (no throw)", () => {
+test("buildCloudProviderInventory — probe=true with controlled runner; real CLI not invoked", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
   fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
-  // Should not throw even without commandRunner; probe will fail but gracefully
+  // Controlled fake runner — real CLI never invoked, PATH isolation guaranteed.
+  const fakeRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "fake: command not found",
+    latencyMs: null,
+    timedOut: false,
+    error: null,
+  });
   assert.doesNotThrow(() => {
     buildCloudProviderInventory("claude", {
       homeDir: tmpDir,
       explicitModels: ["claude-opus-4-5"],
       probe: true,
+      commandRunner: fakeRunner,
     });
   });
   fs.rmSync(tmpDir, { recursive: true });
@@ -445,7 +454,7 @@ test("buildProviderInventory — dispatches to buildCloudProviderInventory for c
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
   const result = buildProviderInventory("agy", { homeDir: tmpDir });
   assert.equal(result.providerId, "agy");
-  assert.equal(result.discoverySupported, false);
+  assert.ok(result.discoverySupported === false || result.discoverySupported === "unknown", `discoverySupported should be false or unknown, got ${result.discoverySupported}`);
   fs.rmSync(tmpDir, { recursive: true });
 });
 
@@ -631,7 +640,80 @@ test("buildCloudProviderInventory — probe uses injected commandRunner; real CL
   assert.equal(callCount, 1, "exactly one probe must run for one explicit model");
   const m = result.models.find(m => m.id === "claude-opus-4-5");
   assert.ok(m);
-  assert.equal(m.status, MODEL_STATUS.ACCOUNT_ENTITLED, "fake runner success → account_entitled");
+  assert.equal(m.status, MODEL_STATUS.RUNTIME_VERIFIED, "fake runner success → runtime_verified");
   assert.equal(m.probeStatus, "success");
   fs.rmSync(tmpDir, { recursive: true });
+});
+
+// ── stale catalog downgrade ─────────────────────────────────────────────────
+
+test("buildCloudProviderInventory — fresh catalog preserves advertised or unknown status", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
+  const result = buildCloudProviderInventory("claude", { homeDir: tmpDir });
+  const validStatuses = new Set([MODEL_STATUS.ADVERTISED, MODEL_STATUS.UNKNOWN, MODEL_STATUS.UNAVAILABLE]);
+  for (const m of result.models) {
+    assert.ok(validStatuses.has(m.status), `model ${m.id} has unexpected status ${m.status}`);
+  }
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+// ── buildAllInventory deduplication and aggregate probe limit ───────────────
+
+test("buildAllInventory — deduplicates repeated provider IDs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
+  const runner = () => ({ exitCode: 0, stdout: "NAME  ID  SIZE  MODIFIED\n", stderr: "", error: null });
+  const result = buildAllInventory(["ollama", "ollama"], { homeDir: tmpDir, commandRunner: runner });
+  assert.equal(Object.keys(result).length, 1, "deduplicated: only one ollama entry");
+  assert.ok(result.ollama);
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("buildAllInventory — aggregate probe count does not exceed MAX_PROBE_MODELS", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
+  fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
+  let globalCallCount = 0;
+  const mockRunner = () => {
+    globalCallCount++;
+    return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, timedOut: false, error: null };
+  };
+  const manyModels = Array.from({ length: MAX_PROBE_MODELS + 2 }, (_, i) => `model-${i}`);
+  buildAllInventory(["claude", "codex"], {
+    homeDir: tmpDir,
+    explicitModels: manyModels,
+    probe: true,
+    commandRunner: mockRunner,
+  });
+  assert.ok(
+    globalCallCount <= MAX_PROBE_MODELS,
+    `global probe count ${globalCallCount} exceeds MAX_PROBE_MODELS ${MAX_PROBE_MODELS}`
+  );
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+// ── sanitizeError extra credential patterns ──────────────────────────────────
+
+test("buildOllamaInventory — sanitizeError redacts api_key= credential pattern", () => {
+  const runner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "request failed: api_key=sk-secret-abc123 quota exceeded",
+    error: null,
+  });
+  const result = buildOllamaInventory({ commandRunner: runner });
+  assert.ok(result.error, "should report error");
+  assert.ok(!result.error.includes("sk-secret-abc123"), "api_key= value must be redacted");
+  assert.ok(result.error.includes("[credential]"), "must use [credential] marker");
+});
+
+test("buildOllamaInventory — sanitizeError redacts Authorization: Basic credential pattern", () => {
+  const runner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "Authorization: Basic dXNlcjpwYXNz connection failed",
+    error: null,
+  });
+  const result = buildOllamaInventory({ commandRunner: runner });
+  assert.ok(result.error, "should report error");
+  assert.ok(!result.error.includes("dXNlcjpwYXNz"), "Basic auth token must be redacted");
+  assert.ok(result.error.includes("[credential]"), "must use [credential] marker");
 });
