@@ -15,21 +15,30 @@ export const MODEL_STATUS = {
 
 export const INVENTORY_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
-// Publicly-known models per provider (source: provider docs).
+// Static catalog last reviewed: 2026-12.
 // Status: advertised — does NOT imply account entitlement.
+const CATALOG_DATE = "2026-12-01T00:00:00.000Z";
 const ADVERTISED_MODELS = {
   claude: ["claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5", "claude-sonnet-4", "claude-haiku-3-5"],
   codex: ["codex-mini-latest", "o3", "o4-mini"],
   agy: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"],
 };
 
-export function getCacheKey(providerId, homeDir, binary) {
-  return `${providerId}:${homeDir}:${binary}`;
+const MAX_PROBE_MODELS = 5;
+
+export function getCacheKey(providerId, homeDir, binary, authSignature = "") {
+  return `${providerId}:${homeDir}:${binary}:${authSignature}`;
 }
 
 export function isCacheStale(entry, maxAgeMs = INVENTORY_CACHE_MAX_AGE_MS) {
   if (!entry || !entry.checkedAt) return true;
-  return Date.now() - new Date(entry.checkedAt).getTime() > maxAgeMs;
+  const checkedTime = new Date(entry.checkedAt).getTime();
+  if (Number.isNaN(checkedTime)) return true;
+  if (entry.expiry) {
+    const expiryTime = new Date(entry.expiry).getTime();
+    if (!Number.isNaN(expiryTime) && Date.now() > expiryTime) return true;
+  }
+  return Date.now() - checkedTime > maxAgeMs;
 }
 
 export function loadInventoryCache(stateDir) {
@@ -43,6 +52,60 @@ export function loadInventoryCache(stateDir) {
 export function saveInventoryCache(stateDir, cache) {
   fs.mkdirSync(stateDir, { recursive: true });
   fs.writeFileSync(path.join(stateDir, "inventory-cache.json"), JSON.stringify(cache, null, 2), "utf8");
+}
+
+// Returns a non-secret string that changes when the user logs in/out or switches accounts.
+export function getAuthSignature(providerId, homeDir = os.homedir()) {
+  const provider = PROVIDERS[providerId];
+  if (!provider) return "";
+  const auth = provider.checkAuth(homeDir);
+  if (!auth.configured) return "unconfigured";
+  const candidates = [
+    path.join(homeDir, `.${providerId}.json`),
+    path.join(homeDir, `.${providerId}`),
+  ];
+  for (const p of candidates) {
+    try {
+      const stat = fs.statSync(p);
+      return `configured:${Math.floor(stat.mtimeMs)}`;
+    } catch {}
+  }
+  return "configured";
+}
+
+function sanitizeError(msg) {
+  if (!msg || typeof msg !== "string") return "unknown error";
+  return msg.replace(/(?:\/[^\s,:'"]+)+/g, "[path]").slice(0, 200);
+}
+
+function isBinaryInstalled(binary) {
+  try {
+    const res = spawnSync("which", [binary], {
+      encoding: "utf8",
+      timeout: 3000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return res.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+function defaultProbeRunner({ command, args, input, timeoutMs = 10_000 } = {}) {
+  const res = spawnSync(command, args, {
+    encoding: "utf8",
+    timeout: timeoutMs,
+    input,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  return {
+    exitCode: res.status ?? 1,
+    stdout: (res.stdout || "").trim(),
+    stderr: (res.stderr || "").trim(),
+    latencyMs: null,
+    timedOut: res.signal === "SIGTERM",
+    error: res.error?.message ?? null,
+  };
 }
 
 function runOllamaList({ timeoutMs = 10_000 } = {}) {
@@ -62,7 +125,11 @@ function runOllamaList({ timeoutMs = 10_000 } = {}) {
 function parseOllamaList(stdout) {
   const lines = stdout.trim().split("\n");
   if (lines.length <= 1) return [];
-  return lines.slice(1).map(l => l.trim().split(/\s+/)[0]).filter(Boolean);
+  return lines.slice(1).map(l => {
+    const parts = l.trim().split(/\s+/);
+    if (!parts[0]) return null;
+    return { id: parts[0], size: parts[2] || null };
+  }).filter(Boolean);
 }
 
 export function buildOllamaInventory(opts = {}) {
@@ -77,19 +144,23 @@ export function buildOllamaInventory(opts = {}) {
   try {
     const result = runner({ command: "ollama", args: ["list"], timeoutMs: 10_000 });
     if (result.exitCode === 0 && result.stdout) {
-      models = parseOllamaList(result.stdout).map(id => ({
-        id,
-        status: MODEL_STATUS.RUNTIME_VERIFIED,
-        source: "ollama_list",
-        checkedAt,
-        expiry,
-        note: "Locally installed; task fitness is not assessed",
-      }));
+      models = parseOllamaList(result.stdout).map(({ id, size }) => {
+        const entry = {
+          id,
+          status: MODEL_STATUS.RUNTIME_VERIFIED,
+          source: "ollama_list",
+          checkedAt,
+          expiry,
+          note: "Locally installed; task fitness is not assessed",
+        };
+        if (size) entry.size = size;
+        return entry;
+      });
     } else if (result.exitCode !== 0) {
-      runnerError = result.stderr || result.error || "ollama list returned non-zero exit";
+      runnerError = sanitizeError(result.stderr || result.error || "ollama list returned non-zero exit");
     }
   } catch (err) {
-    runnerError = err.message;
+    runnerError = sanitizeError(err.message);
   }
 
   return { providerId: "ollama", discoverySupported: true, models, checkedAt, error: runnerError };
@@ -102,9 +173,17 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
   const provider = PROVIDERS[providerId];
   if (!provider) throw new Error(`Unknown provider: ${providerId}`);
 
+  const binary = provider.binary ?? providerId;
+  const binaryInstalled = isBinaryInstalled(binary);
   const auth = provider.checkAuth(homeDir);
   const advertisedIds = ADVERTISED_MODELS[providerId] || [];
   const explicitSet = new Set(explicitModels);
+  const runner = commandRunner || defaultProbeRunner;
+
+  // Only probe explicitly selected models (up to bound) to avoid exhaustive inference.
+  const probeTargets = probe && auth.configured
+    ? new Set(explicitModels.slice(0, MAX_PROBE_MODELS))
+    : new Set();
 
   const models = [];
 
@@ -113,15 +192,17 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
       id: modelId,
       status: MODEL_STATUS.ADVERTISED,
       source: "provider_docs",
+      catalogDate: CATALOG_DATE,
       checkedAt,
       expiry,
       explicitly_configured: explicitSet.has(modelId) ? true : undefined,
     };
     if (entry.explicitly_configured === undefined) delete entry.explicitly_configured;
 
-    if (probe && commandRunner && auth.configured) {
-      const probeResult = probeProvider(providerId, { homeDir, model: modelId, commandRunner, timeoutMs: probeTimeoutMs || 10_000 });
+    if (probeTargets.has(modelId)) {
+      const probeResult = probeProvider(providerId, { homeDir, model: modelId, commandRunner: runner, timeoutMs: probeTimeoutMs || 10_000 });
       entry.probeStatus = probeResult.status;
+      entry.source = "probe";
       if (probeResult.status === "success") {
         entry.status = MODEL_STATUS.RUNTIME_VERIFIED;
       } else if (probeResult.status === "auth" || probeResult.status === "unavailable") {
@@ -142,14 +223,15 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
         expiry,
         explicitly_configured: true,
       };
-      if (probe && commandRunner && auth.configured) {
-        const probeResult = probeProvider(providerId, { homeDir, model: modelId, commandRunner, timeoutMs: probeTimeoutMs || 10_000 });
+      if (probeTargets.has(modelId)) {
+        const probeResult = probeProvider(providerId, { homeDir, model: modelId, commandRunner: runner, timeoutMs: probeTimeoutMs || 10_000 });
         entry.probeStatus = probeResult.status;
+        entry.source = "probe";
         if (probeResult.status === "success") {
           entry.status = MODEL_STATUS.RUNTIME_VERIFIED;
-        } else if (probeResult.status === "auth") {
+        } else if (probeResult.status === "auth" || probeResult.status === "unavailable") {
           entry.status = MODEL_STATUS.UNAVAILABLE;
-          entry.note = "authentication required";
+          entry.note = probeResult.detail || "authentication required";
         }
       }
       models.push(entry);
@@ -159,6 +241,8 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
   return {
     providerId,
     discoverySupported: false,
+    entitlementDiscovery: "not_supported",
+    binaryInstalled,
     authConfigured: auth.configured,
     authDetail: auth.detail,
     models,
@@ -192,8 +276,11 @@ export function formatInventoryHuman(inventory) {
       lines.push(`  Error: ${entry.error}`);
     } else {
       lines.push(`  Discovery: ${entry.discoverySupported ? "supported" : "not supported"}`);
+      if (entry.entitlementDiscovery) lines.push(`  Entitlement: ${entry.entitlementDiscovery}`);
+      if (entry.binaryInstalled !== undefined) lines.push(`  Binary installed: ${entry.binaryInstalled}`);
       if (entry.authDetail) lines.push(`  Auth: ${entry.authDetail}`);
       if (entry.note) lines.push(`  Note: ${entry.note}`);
+      if (entry.checkedAt) lines.push(`  Checked: ${entry.checkedAt}`);
       if (entry.models.length === 0) {
         lines.push(`  Models: (none discovered)`);
       } else {
@@ -203,7 +290,9 @@ export function formatInventoryHuman(inventory) {
           if (m.explicitly_configured) flags.push("explicitly-configured");
           if (m.note) flags.push(m.note);
           const flagStr = flags.length ? `  — ${flags.join("; ")}` : "";
-          lines.push(`    ${m.id}  [${m.status}]  source=${m.source}${flagStr}`);
+          const timing = m.checkedAt ? ` checkedAt=${m.checkedAt}` : "";
+          const exp = m.expiry ? ` expiry=${m.expiry}` : "";
+          lines.push(`    ${m.id}  [${m.status}]  source=${m.source}${flagStr}${timing}${exp}`);
         }
       }
     }

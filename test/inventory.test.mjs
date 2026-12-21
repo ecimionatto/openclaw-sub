@@ -13,6 +13,7 @@ import {
   buildProviderInventory,
   formatInventoryHuman,
   getCacheKey,
+  getAuthSignature,
   isCacheStale,
   loadInventoryCache,
   saveInventoryCache,
@@ -35,23 +36,47 @@ test("MODEL_STATUS values are distinct", () => {
 // ── Cache helpers ───────────────────────────────────────────────────────────
 
 test("getCacheKey returns a string containing providerId, homeDir, binary", () => {
-  const key = getCacheKey("claude", "/home/user", "claude");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ck-"));
+  const key = getCacheKey("claude", tmpDir, "claude");
   assert.equal(typeof key, "string");
   assert.ok(key.includes("claude"));
-  assert.ok(key.includes("/home/user"));
+  assert.ok(key.includes(tmpDir));
+  fs.rmSync(tmpDir, { recursive: true });
 });
 
 test("getCacheKey is deterministic", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ck-"));
   assert.equal(
-    getCacheKey("ollama", "/home/x", "ollama"),
-    getCacheKey("ollama", "/home/x", "ollama")
+    getCacheKey("ollama", tmpDir, "ollama"),
+    getCacheKey("ollama", tmpDir, "ollama")
   );
+  fs.rmSync(tmpDir, { recursive: true });
 });
 
 test("getCacheKey differs for different homeDir — account isolation", () => {
-  const k1 = getCacheKey("claude", "/home/alice", "claude");
-  const k2 = getCacheKey("claude", "/home/bob", "claude");
+  const tmpA = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ck-a-"));
+  const tmpB = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ck-b-"));
+  const k1 = getCacheKey("claude", tmpA, "claude");
+  const k2 = getCacheKey("claude", tmpB, "claude");
   assert.notEqual(k1, k2);
+  fs.rmSync(tmpA, { recursive: true });
+  fs.rmSync(tmpB, { recursive: true });
+});
+
+test("getCacheKey differs for different authSignature — login/account change invalidation", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ck-"));
+  const k1 = getCacheKey("claude", tmpDir, "claude", "configured:1000");
+  const k2 = getCacheKey("claude", tmpDir, "claude", "configured:9999");
+  assert.notEqual(k1, k2);
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("getCacheKey differs for different binary — runtime replacement", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ck-"));
+  const k1 = getCacheKey("claude", tmpDir, "claude");
+  const k2 = getCacheKey("claude", tmpDir, "claude-new");
+  assert.notEqual(k1, k2);
+  fs.rmSync(tmpDir, { recursive: true });
 });
 
 test("isCacheStale — missing entry is stale", () => {
@@ -76,6 +101,24 @@ test("isCacheStale — respects custom maxAgeMs", () => {
   assert.equal(isCacheStale({ checkedAt: fiveMinutesAgo }, 10 * 60 * 1000), false);
 });
 
+test("isCacheStale — invalid (NaN) timestamp is treated as stale", () => {
+  assert.equal(isCacheStale({ checkedAt: "not-a-date" }), true);
+  assert.equal(isCacheStale({ checkedAt: "" }), true);
+  assert.equal(isCacheStale({ checkedAt: null }), true);
+});
+
+test("isCacheStale — entry with past expiry is stale even if checkedAt is recent", () => {
+  const pastExpiry = new Date(Date.now() - 1000).toISOString();
+  const entry = { checkedAt: new Date().toISOString(), expiry: pastExpiry };
+  assert.equal(isCacheStale(entry), true);
+});
+
+test("isCacheStale — entry with future expiry and recent checkedAt is not stale", () => {
+  const futureExpiry = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const entry = { checkedAt: new Date().toISOString(), expiry: futureExpiry };
+  assert.equal(isCacheStale(entry), false);
+});
+
 test("loadInventoryCache — returns empty object when file missing", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
   const cache = loadInventoryCache(tmpDir);
@@ -85,16 +128,39 @@ test("loadInventoryCache — returns empty object when file missing", () => {
 
 test("saveInventoryCache / loadInventoryCache — round trips data", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
-  const data = { "claude:/home/u:claude": { checkedAt: "2026-01-01T00:00:00.000Z", models: [] } };
+  const key = getCacheKey("claude", tmpDir, "claude", "configured:1234");
+  const data = { [key]: { checkedAt: "2026-01-01T00:00:00.000Z", models: [] } };
   saveInventoryCache(tmpDir, data);
   const loaded = loadInventoryCache(tmpDir);
   assert.deepEqual(loaded, data);
   fs.rmSync(tmpDir, { recursive: true });
 });
 
+// ── getAuthSignature ────────────────────────────────────────────────────────
+
+test("getAuthSignature — returns 'unconfigured' when no auth files present", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-auth-"));
+  const sig = getAuthSignature("claude", tmpDir);
+  assert.equal(sig, "unconfigured");
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("getAuthSignature — returns different value after auth config created", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-auth-"));
+  const before = getAuthSignature("claude", tmpDir);
+  fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
+  const after = getAuthSignature("claude", tmpDir);
+  assert.notEqual(before, after);
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("getAuthSignature — returns '' for unknown provider", () => {
+  assert.equal(getAuthSignature("nonexistent-provider"), "");
+});
+
 // ── buildOllamaInventory ────────────────────────────────────────────────────
 
-test("buildOllamaInventory — runner returns list → models are runtime_verified", () => {
+test("buildOllamaInventory — runner returns list → models are runtime_verified with size", () => {
   const stdout = "NAME                     ID              SIZE      MODIFIED\nllama3.2:latest          abc123          2.0 GB    2 days ago\ncodellama:7b             def456          3.8 GB    5 days ago\n";
   const runner = () => ({ exitCode: 0, stdout, stderr: "", error: null });
   const result = buildOllamaInventory({ commandRunner: runner });
@@ -107,6 +173,7 @@ test("buildOllamaInventory — runner returns list → models are runtime_verifi
   assert.ok(result.models[0].checkedAt);
   assert.ok(result.models[0].expiry);
   assert.ok(result.models[0].note);
+  assert.equal(result.models[0].size, "2.0");
   assert.equal(result.error, null);
 });
 
@@ -117,18 +184,20 @@ test("buildOllamaInventory — empty stdout → no models", () => {
   assert.equal(result.error, null);
 });
 
-test("buildOllamaInventory — runner fails (not installed) → empty models with error", () => {
-  const runner = () => ({ exitCode: 1, stdout: "", stderr: "ollama: command not found", error: null });
+test("buildOllamaInventory — runner fails (not installed) → empty models with sanitized error", () => {
+  const runner = () => ({ exitCode: 1, stdout: "", stderr: "/usr/local/bin/ollama: command not found", error: null });
   const result = buildOllamaInventory({ commandRunner: runner });
   assert.equal(result.models.length, 0);
   assert.ok(result.error, "should report error");
+  assert.ok(!result.error.includes("/usr/local/bin/ollama"), "filesystem paths should be sanitized");
 });
 
-test("buildOllamaInventory — runner throws → empty models with error", () => {
-  const runner = () => { throw new Error("ENOENT"); };
+test("buildOllamaInventory — runner throws → empty models with sanitized error", () => {
+  const runner = () => { throw new Error("ENOENT /home/secret/ollama"); };
   const result = buildOllamaInventory({ commandRunner: runner });
   assert.equal(result.models.length, 0);
-  assert.ok(result.error.includes("ENOENT"));
+  assert.ok(result.error.includes("ENOENT"), "should include error type");
+  assert.ok(!result.error.includes("/home/secret"), "should not expose paths");
 });
 
 // ── buildCloudProviderInventory ─────────────────────────────────────────────
@@ -146,6 +215,14 @@ test("buildCloudProviderInventory — no auth configured → advertised models s
     assert.ok(m.checkedAt);
     assert.ok(m.expiry);
   }
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("buildCloudProviderInventory — includes binaryInstalled and entitlementDiscovery fields", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
+  const result = buildCloudProviderInventory("claude", { homeDir: tmpDir });
+  assert.equal(typeof result.binaryInstalled, "boolean");
+  assert.equal(result.entitlementDiscovery, "not_supported");
   fs.rmSync(tmpDir, { recursive: true });
 });
 
@@ -185,7 +262,7 @@ test("buildCloudProviderInventory — explicit model already in advertised list 
   fs.rmSync(tmpDir, { recursive: true });
 });
 
-test("buildCloudProviderInventory — probe=true + success runner → model runtime_verified", () => {
+test("buildCloudProviderInventory — probe=true + success runner → model runtime_verified, source=probe", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
   fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
   const mockRunner = () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 50, timedOut: false, error: null });
@@ -199,10 +276,11 @@ test("buildCloudProviderInventory — probe=true + success runner → model runt
   assert.ok(m);
   assert.equal(m.status, MODEL_STATUS.RUNTIME_VERIFIED);
   assert.equal(m.probeStatus, "success");
+  assert.equal(m.source, "probe");
   fs.rmSync(tmpDir, { recursive: true });
 });
 
-test("buildCloudProviderInventory — probe=true + auth-fail runner → model unavailable", () => {
+test("buildCloudProviderInventory — probe=true + auth-fail runner → model unavailable, source=probe", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
   fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
   const mockRunner = () => ({
@@ -223,10 +301,11 @@ test("buildCloudProviderInventory — probe=true + auth-fail runner → model un
   assert.ok(m);
   assert.equal(m.status, MODEL_STATUS.UNAVAILABLE);
   assert.equal(m.probeStatus, "auth");
+  assert.equal(m.source, "probe");
   fs.rmSync(tmpDir, { recursive: true });
 });
 
-test("buildCloudProviderInventory — probe=true but not configured → no probe attempted, models stay advertised", () => {
+test("buildCloudProviderInventory — probe=true but no auth configured → no probe attempted, models stay advertised", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
   const mockRunner = () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, timedOut: false, error: null });
   const result = buildCloudProviderInventory("claude", {
@@ -238,6 +317,76 @@ test("buildCloudProviderInventory — probe=true but not configured → no probe
     assert.equal(m.status, MODEL_STATUS.ADVERTISED, `model ${m.id} should remain advertised when not configured`);
     assert.equal(m.probeStatus, undefined);
   }
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("buildCloudProviderInventory — probe=true without commandRunner uses default runner (no throw)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
+  fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
+  // Should not throw even without commandRunner; probe will fail but gracefully
+  assert.doesNotThrow(() => {
+    buildCloudProviderInventory("claude", {
+      homeDir: tmpDir,
+      explicitModels: ["claude-opus-4-5"],
+      probe: true,
+    });
+  });
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("buildCloudProviderInventory — probe restricted to explicit models only", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
+  fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
+  let probeCallCount = 0;
+  const mockRunner = () => { probeCallCount++; return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, timedOut: false, error: null }; };
+  const result = buildCloudProviderInventory("claude", {
+    homeDir: tmpDir,
+    explicitModels: ["claude-opus-4-5"],
+    probe: true,
+    commandRunner: mockRunner,
+  });
+  // Only the one explicit model should be probed, not all advertised models
+  assert.equal(probeCallCount, 1, "should only probe explicitly selected models");
+  const probed = result.models.filter(m => m.probeStatus !== undefined);
+  assert.equal(probed.length, 1);
+  assert.equal(probed[0].id, "claude-opus-4-5");
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("buildCloudProviderInventory — probe=true with no explicit models probes nothing", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
+  fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
+  let probeCallCount = 0;
+  const mockRunner = () => { probeCallCount++; return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, timedOut: false, error: null }; };
+  buildCloudProviderInventory("claude", {
+    homeDir: tmpDir,
+    probe: true,
+    commandRunner: mockRunner,
+  });
+  assert.equal(probeCallCount, 0, "no probes when no explicit models");
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("buildCloudProviderInventory — explicit unknown model that is unavailable via probe → UNAVAILABLE", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inv-"));
+  fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "model not found",
+    latencyMs: 10,
+    timedOut: false,
+    error: null,
+  });
+  const result = buildCloudProviderInventory("claude", {
+    homeDir: tmpDir,
+    explicitModels: ["claude-nonexistent-model"],
+    probe: true,
+    commandRunner: mockRunner,
+  });
+  const m = result.models.find(m => m.id === "claude-nonexistent-model");
+  assert.ok(m);
+  assert.equal(m.status, MODEL_STATUS.UNAVAILABLE);
   fs.rmSync(tmpDir, { recursive: true });
 });
 
@@ -290,7 +439,7 @@ test("formatInventoryHuman — includes provider id and model ids", () => {
       providerId: "ollama",
       discoverySupported: true,
       models: [
-        { id: "llama3.2:latest", status: MODEL_STATUS.RUNTIME_VERIFIED, source: "ollama_list" },
+        { id: "llama3.2:latest", status: MODEL_STATUS.RUNTIME_VERIFIED, source: "ollama_list", checkedAt: new Date().toISOString(), expiry: new Date(Date.now() + 3600000).toISOString() },
       ],
       checkedAt: new Date().toISOString(),
       error: null,
@@ -300,6 +449,29 @@ test("formatInventoryHuman — includes provider id and model ids", () => {
   assert.ok(output.includes("ollama"), "must include provider id");
   assert.ok(output.includes("llama3.2:latest"), "must include model id");
   assert.ok(output.includes(MODEL_STATUS.RUNTIME_VERIFIED), "must include status");
+});
+
+test("formatInventoryHuman — shows checkedAt and expiry per model", () => {
+  const checkedAt = "2026-12-01T00:00:00.000Z";
+  const expiry = "2026-12-02T00:00:00.000Z";
+  const inventory = {
+    claude: {
+      providerId: "claude",
+      discoverySupported: false,
+      entitlementDiscovery: "not_supported",
+      binaryInstalled: false,
+      models: [
+        { id: "claude-opus-4-5", status: MODEL_STATUS.ADVERTISED, source: "provider_docs", checkedAt, expiry },
+      ],
+      checkedAt,
+      error: null,
+    },
+  };
+  const output = formatInventoryHuman(inventory);
+  assert.ok(output.includes(checkedAt), "must include checkedAt");
+  assert.ok(output.includes(expiry), "must include expiry");
+  assert.ok(output.includes("not_supported"), "must include entitlementDiscovery");
+  assert.ok(output.includes("Binary installed: false"), "must include binaryInstalled");
 });
 
 test("formatInventoryHuman — shows error when present", () => {

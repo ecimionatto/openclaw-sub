@@ -12,7 +12,7 @@ import {
 import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
 import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard, TIERED_PROVIDER_MODELS } from "../src/onboarding.mjs";
 import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation } from "../src/providers.mjs";
-import { buildAllInventory, buildProviderInventory, formatInventoryHuman, loadInventoryCache, saveInventoryCache, getCacheKey, isCacheStale } from "../src/inventory.mjs";
+import { buildAllInventory, buildProviderInventory, formatInventoryHuman, loadInventoryCache, saveInventoryCache, getCacheKey, getAuthSignature, isCacheStale } from "../src/inventory.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import {
@@ -1657,9 +1657,12 @@ function main() {
     for (const id of requestedIds) {
       const binary = PROVIDERS[id]?.binary ?? id;
       const homeDir = os.homedir();
-      const cacheKey = getCacheKey(id, homeDir, binary);
+      const authSig = getAuthSignature(id, homeDir);
+      const cacheKey = getCacheKey(id, homeDir, binary, authSig);
       const cached = cache[cacheKey];
-      if (cached && !isCacheStale(cached)) {
+      // Skip cache when probing (probe results must always be fresh) or when cache is stale.
+      const useCached = cached && !isCacheStale(cached) && !flags.probe;
+      if (useCached) {
         inventory[id] = cached;
       } else {
         const opts = {
@@ -1668,7 +1671,7 @@ function main() {
           probe: Boolean(flags.probe),
         };
         inventory[id] = buildProviderInventory(id, opts);
-        cache[cacheKey] = inventory[id];
+        if (!flags.probe) cache[cacheKey] = inventory[id];
       }
     }
 
