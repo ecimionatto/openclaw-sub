@@ -12,6 +12,7 @@ import {
 import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
 import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard, TIERED_PROVIDER_MODELS } from "../src/onboarding.mjs";
 import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation } from "../src/providers.mjs";
+import { buildAllInventory, buildProviderInventory, formatInventoryHuman, loadInventoryCache, saveInventoryCache, getCacheKey, isCacheStale } from "../src/inventory.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import {
@@ -59,6 +60,7 @@ Usage:
   clawsub status [--short] [--json]
   clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
   clawsub doctor [--json] [--probe]
+  clawsub models [--json] [--probe] [--model <id>] [provider...]
   clawsub savings [--json]
   clawsub eval [--cases <file>] [--models <list>] [--apply] [--dry-run] [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
@@ -1640,6 +1642,44 @@ function main() {
     const res = routePrompt(prompt, { onlyProvider: providerId, sessionKey });
     console.log(res.output);
     process.exit(res.ok ? 0 : 1);
+  }
+
+  if (subcmd === "models") {
+    const stateDir = getDefaultStateDir();
+    const config = loadConfig(stateDir);
+    const requestedIds = positional.slice(1).length > 0 ? positional.slice(1) : Object.keys(PROVIDERS);
+    const explicitModel = typeof flags.model === "string" ? flags.model : undefined;
+
+    const cache = loadInventoryCache(stateDir);
+    const now = Date.now();
+    const inventory = {};
+
+    for (const id of requestedIds) {
+      const binary = PROVIDERS[id]?.binary ?? id;
+      const homeDir = os.homedir();
+      const cacheKey = getCacheKey(id, homeDir, binary);
+      const cached = cache[cacheKey];
+      if (cached && !isCacheStale(cached)) {
+        inventory[id] = cached;
+      } else {
+        const opts = {
+          homeDir,
+          explicitModels: explicitModel ? [explicitModel] : (config.model ? [config.model] : []),
+          probe: Boolean(flags.probe),
+        };
+        inventory[id] = buildProviderInventory(id, opts);
+        cache[cacheKey] = inventory[id];
+      }
+    }
+
+    try { saveInventoryCache(stateDir, cache); } catch { /* non-fatal */ }
+
+    if (flags.json) {
+      console.log(JSON.stringify(inventory, null, 2));
+      process.exit(0);
+    }
+    console.log(formatInventoryHuman(inventory));
+    process.exit(0);
   }
 
   console.error(`Unknown command: ${subcmd}`);
