@@ -15,6 +15,7 @@ import {
   formatRecommendationsHuman,
   getHostRamGb,
   pickOllamaModelForRam,
+  pickInstalledOllamaModel,
   recommendRoles,
 } from "../src/recommend.mjs";
 
@@ -133,6 +134,22 @@ describe("Ollama RAM-aware sizing", () => {
     const gb = getHostRamGb({ totalRamBytes: 16 * 1024 ** 3 });
     assert.ok(Math.abs(gb - 16) < 0.01);
   });
+
+  it("pickInstalledOllamaModel returns null when no installed model fits tier", () => {
+    const m = pickInstalledOllamaModel(["llama3.1:70b"], 4, "strong");
+    assert.equal(m, null, "70b model must not be recommended for 4GB host");
+  });
+
+  it("pickInstalledOllamaModel returns installed model that fits RAM", () => {
+    const m = pickInstalledOllamaModel(["llama3.2:1b", "gemma2:2b"], 4, "strong");
+    assert.ok(m != null, "should find an installed model");
+    assert.ok(OLLAMA_RAM_TIERS[0].models.includes(m), "must be a tiny-tier model");
+  });
+
+  it("pickInstalledOllamaModel ignores installed models outside RAM tier", () => {
+    const m = pickInstalledOllamaModel(["llama3.1:8b"], 4, "strong");
+    assert.equal(m, null, "8b model must not be recommended for 4GB host");
+  });
 });
 
 // ── recommendRoles — no inventory ────────────────────────────────────────────
@@ -215,6 +232,18 @@ describe("recommendRoles — manual pin precedence", () => {
     assert.equal(workerRec.reason, "pinned");
   });
 
+  it("role with source:manual is treated as pinned in recommendRoles", () => {
+    const config = {
+      roles: {
+        worker: { chain: [{ provider: "codex", model: "o3" }], source: "manual" },
+      },
+    };
+    const result = recommendRoles(inventory, config);
+    const workerRec = result.recommendations.find(r => r.role === "worker");
+    assert.ok(workerRec.pinnedOverride, "source:manual worker should be marked pinnedOverride");
+    assert.equal(workerRec.reason, "pinned");
+  });
+
   it("non-pinned role is recommended even when existing config present", () => {
     const config = {
       roles: {
@@ -224,6 +253,37 @@ describe("recommendRoles — manual pin precedence", () => {
     const result = recommendRoles(inventory, config);
     const workerRec = result.recommendations.find(r => r.role === "worker");
     assert.ok(!workerRec.pinnedOverride, "non-pinned worker should get a fresh recommendation");
+  });
+});
+
+// ── recommendRoles — reviewer diversity fallback ──────────────────────────────
+
+describe("recommendRoles — reviewer diversity", () => {
+  it("reviewer uses alternative provider when it has an eligible model", () => {
+    const inventory = {
+      claude: { available: true, models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+      codex:  { available: true, models: [{ id: "o3", status: "runtime_verified", retired: false }] },
+    };
+    const result = recommendRoles(inventory, {});
+    const workerRec = result.recommendations.find(r => r.role === "worker");
+    const reviewerRec = result.recommendations.find(r => r.role === "reviewer");
+    assert.ok(workerRec?.chain?.[0]?.provider);
+    assert.ok(reviewerRec?.chain?.[0]?.provider);
+    assert.notEqual(reviewerRec.chain[0].provider, workerRec.chain[0].provider,
+      "reviewer should use a different provider from worker when eligible");
+  });
+
+  it("reviewer falls back to worker provider when alternative has no eligible model", () => {
+    const inventory = {
+      claude: { available: true, models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+      codex:  { available: true, models: [] },
+    };
+    const result = recommendRoles(inventory, {});
+    const workerRec = result.recommendations.find(r => r.role === "worker");
+    const reviewerRec = result.recommendations.find(r => r.role === "reviewer");
+    assert.ok(reviewerRec && !reviewerRec.skipped, "reviewer must still be recommended");
+    assert.equal(reviewerRec.chain[0].provider, workerRec.chain[0].provider,
+      "reviewer must fall back to worker provider when alternative has no eligible model");
   });
 });
 
@@ -245,6 +305,43 @@ describe("recommendRoles — preset validation", () => {
     };
     const result = recommendRoles(inventory, {}, { preset: "multi-sub-failover" });
     assert.ok(result.warning?.includes("at least 2"));
+  });
+
+  it("preset counts only providers with eligible models", () => {
+    // codex is available but has no models — only claude qualifies
+    const inventory = {
+      claude: { available: true, models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+      codex:  { available: true, models: [] },
+    };
+    const result = recommendRoles(inventory, {}, { preset: "multi-sub-failover" });
+    assert.ok(result.warning?.includes("at least 2"),
+      "must reject preset when only 1 provider has eligible models");
+    assert.equal(result.recommendations.length, 0);
+  });
+
+  it("preset returns no_eligible_model when ollama chain entry has no installed model", () => {
+    const inventory = {
+      claude: { available: true, models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+      ollama: { available: true, models: [{ id: "llama3.1:70b", status: "runtime_verified", retired: false }] },
+    };
+    // 4GB host: 70b doesn't fit — Ollama descriptor has strongModel=null
+    const result = recommendRoles(inventory, {}, {
+      preset: "hybrid-local-fallback",
+      totalRamBytes: 4 * 1024 ** 3,
+    });
+    // standup should still work via the cloud primary; fix/standup may lose Ollama entry but not the whole route
+    // The key assertion: no chain entry has provider=ollama with model=undefined
+    for (const rec of result.recommendations.filter(r => r.chain)) {
+      for (const entry of rec.chain) {
+        assert.ok(entry.model != null, `chain entry for ${rec.role} must have a model`);
+      }
+    }
+  });
+
+  it("preset name 'constructor' is rejected as unknown preset", () => {
+    const inventory = { claude: { available: true, models: [{ id: "x", status: "runtime_verified", retired: false }] } };
+    const result = recommendRoles(inventory, {}, { preset: "constructor" });
+    assert.ok(result.warning?.includes("Unknown preset"));
   });
 });
 
@@ -301,6 +398,46 @@ describe("recommendRoles — Ollama local resource exclusion", () => {
       "hybrid-local-fallback standup chain must include ollama"
     );
   });
+
+  it("Ollama not recommended when installed model exceeds available RAM", () => {
+    const inventory = {
+      ollama: { available: true, models: [{ id: "llama3.1:70b", status: "runtime_verified", retired: false }] },
+    };
+    // 4GB host: 70b model is too large; no eligible model → all roles unrouted
+    const result = recommendRoles(inventory, {}, { totalRamBytes: 4 * 1024 ** 3 });
+    assert.ok(result.recommendations.every(r => r.skipped), "must skip all roles — no RAM-eligible model");
+  });
+
+  it("Ollama only recommends installed models (not merely RAM-eligible)", () => {
+    const inventory = {
+      ollama: { available: true, models: [{ id: "llama3.2:1b", status: "runtime_verified", retired: false }] },
+    };
+    // 24GB host: RAM allows big models, but only llama3.2:1b is installed
+    const result = recommendRoles(inventory, {}, { totalRamBytes: 24 * 1024 ** 3 });
+    for (const rec of result.recommendations.filter(r => r.chain)) {
+      for (const entry of rec.chain) {
+        if (entry.provider === "ollama") {
+          assert.equal(entry.model, "llama3.2:1b", "must recommend only the installed model");
+        }
+      }
+    }
+  });
+
+  it("hybrid-local-fallback skips Ollama entry when installed model does not fit RAM", () => {
+    const inventory = {
+      claude: { available: true, models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+      ollama: { available: true, models: [{ id: "llama3.1:70b", status: "runtime_verified", retired: false }] },
+    };
+    const result = recommendRoles(inventory, {}, {
+      preset: "hybrid-local-fallback",
+      totalRamBytes: 4 * 1024 ** 3,
+    });
+    const standupRec = result.recommendations.find(r => r.role === "standup");
+    if (standupRec && standupRec.chain) {
+      assert.ok(!standupRec.chain.some(e => e.provider === "ollama"),
+        "must not include Ollama when installed model does not fit RAM");
+    }
+  });
 });
 
 // ── applyRecommendations ─────────────────────────────────────────────────────
@@ -348,20 +485,31 @@ describe("applyRecommendations", () => {
     assert.equal(updated.fix.chain[0].provider, "agy");
   });
 
-  it("marks auto-recommended roles with _autoRecommended flag", () => {
+  it("marks auto-recommended roles with source:auto", () => {
     const recommendations = [
       { role: "worker", chain: [{ provider: "claude", model: "claude-sonnet-4-5" }], skipped: false, pinnedOverride: false },
     ];
     const updated = applyRecommendations({}, recommendations, { markAuto: true });
-    assert.equal(updated.worker._autoRecommended, true);
+    assert.equal(updated.worker.source, "auto");
   });
 
-  it("markAuto:false omits the _autoRecommended flag", () => {
+  it("markAuto:false omits source field", () => {
     const recommendations = [
       { role: "worker", chain: [{ provider: "claude", model: "claude-sonnet-4-5" }], skipped: false, pinnedOverride: false },
     ];
     const updated = applyRecommendations({}, recommendations, { markAuto: false });
-    assert.ok(!("_autoRecommended" in updated.worker));
+    assert.ok(!("source" in updated.worker));
+  });
+
+  it("role with source:manual is preserved by applyRecommendations", () => {
+    const config = {
+      roles: { worker: { chain: [{ provider: "codex", model: "o3" }], source: "manual" } },
+    };
+    const recommendations = [
+      { role: "worker", chain: [{ provider: "claude", model: "claude-sonnet-4-5" }], skipped: false, pinnedOverride: false },
+    ];
+    const updated = applyRecommendations(config, recommendations);
+    assert.equal(updated.worker.chain[0].provider, "codex", "source:manual role must not be overwritten");
   });
 });
 
@@ -378,6 +526,45 @@ describe("config round-trip via loadConfig/saveConfig", () => {
     // normalizeRoles expects the raw config format: { roleName: { chain: [...] } }
     // The output of applyRecommendations uses the same format, so it should normalize cleanly.
     assert.doesNotThrow(() => normalizeRoles(updatedRoles));
+  });
+
+  it("apply/save/reload preserves source:auto and blocks re-override", async () => {
+    const { loadConfig, saveConfig } = await import("../src/state.mjs");
+    const tmpDir = makeTmpDir();
+    const recommendations = [
+      { role: "worker", chain: [{ provider: "claude", model: "claude-sonnet-4-5" }], skipped: false, pinnedOverride: false },
+    ];
+    const updatedRoles = applyRecommendations({}, recommendations, { markAuto: true });
+    const config = { roles: updatedRoles };
+    saveConfig(config, tmpDir);
+    const reloaded = loadConfig(tmpDir);
+    assert.equal(reloaded.roles.worker.source, "auto", "source:auto must survive save/load");
+    // A second apply must not change source:auto roles (they remain overwriteable by auto)
+    const rec2 = [
+      { role: "worker", chain: [{ provider: "codex", model: "o3" }], skipped: false, pinnedOverride: false },
+    ];
+    const updated2 = applyRecommendations(reloaded, rec2, { markAuto: true });
+    assert.equal(updated2.worker.chain[0].provider, "codex", "auto role can be updated by subsequent auto");
+    assert.equal(updated2.worker.source, "auto");
+  });
+
+  it("manual source is not overwritten on reload and re-apply", async () => {
+    const { loadConfig, saveConfig } = await import("../src/state.mjs");
+    const tmpDir = makeTmpDir();
+    const manualConfig = {
+      roles: { worker: { chain: [{ provider: "codex", model: "o3" }], source: "manual" } },
+    };
+    saveConfig(manualConfig, tmpDir);
+    const reloaded = loadConfig(tmpDir);
+    // loadConfig normalizes roles: chain becomes [providerString], chainEntries has full objects
+    assert.equal(reloaded.roles.worker.source, "manual", "source:manual must survive save/load");
+    const recs = [
+      { role: "worker", chain: [{ provider: "claude", model: "claude-sonnet-4-5" }], skipped: false, pinnedOverride: false },
+    ];
+    const updated = applyRecommendations(reloaded, recs, { markAuto: true });
+    // The normalized role is preserved verbatim; chain[0] is a provider ID string in normalized format.
+    const workerProvider = updated.worker.chainEntries?.[0]?.provider ?? updated.worker.chain?.[0];
+    assert.ok(workerProvider === "codex", "source:manual must survive reload+re-apply");
   });
 });
 
@@ -489,5 +676,36 @@ describe("CLI: clawsub recommend", () => {
     );
     assert.equal(result.status, 0);
     assert.ok(result.stdout.includes("recommend"), "help must mention recommend command");
+  });
+
+  it("--apply with empty inventory warns and does not fail", () => {
+    const tmpHome = makeTmpDir();
+    const result = spawnSync(
+      process.execPath,
+      [path.resolve("./bin/clawsub.mjs"), "recommend", "--apply"],
+      {
+        encoding: "utf8",
+        timeout: 10000,
+        env: { PATH: process.env.PATH, HOME: tmpHome, CLAWSUB_HOME: tmpHome, NO_COLOR: "1" },
+      }
+    );
+    assert.equal(result.status, 0, `expected exit 0, got ${result.status}: ${result.stderr}`);
+    const out = result.stdout + result.stderr;
+    assert.ok(out.includes("Nothing to apply") || out.includes("⚠"),
+      "must warn when nothing to apply");
+  });
+
+  it("--preset constructor exits non-zero (prototype-inherited name rejected)", () => {
+    const tmpHome = makeTmpDir();
+    const result = spawnSync(
+      process.execPath,
+      [path.resolve("./bin/clawsub.mjs"), "recommend", "--preset", "constructor"],
+      {
+        encoding: "utf8",
+        timeout: 10000,
+        env: { PATH: process.env.PATH, HOME: tmpHome, CLAWSUB_HOME: tmpHome, NO_COLOR: "1" },
+      }
+    );
+    assert.notEqual(result.status, 0, "inherited name 'constructor' must be rejected");
   });
 });

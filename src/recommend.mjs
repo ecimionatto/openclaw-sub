@@ -114,6 +114,19 @@ export function pickOllamaModelForRam(ramGb, tier = "strong") {
   return models[models.length - 1] ?? null;
 }
 
+// From installed Ollama models and RAM, pick the best fitting model for the given tier.
+// Returns null when nothing qualifies (not installed or RAM too small).
+export function pickInstalledOllamaModel(installedIds, ramGb, tier = "strong") {
+  for (const t of OLLAMA_RAM_TIERS) {
+    if (ramGb >= t.maxGb) continue;
+    const candidates = tier === "fast" ? t.models : [...t.models].reverse();
+    const found = candidates.find(m => installedIds.includes(m));
+    if (found) return found;
+    break;
+  }
+  return null;
+}
+
 // Derives a provider descriptor from an inventory entry for use in preset buildRoles().
 function inventoryToProviderDescriptor(id, inventoryEntry, ramGb) {
   if (!inventoryEntry) return null;
@@ -126,29 +139,33 @@ function inventoryToProviderDescriptor(id, inventoryEntry, ramGb) {
     return null;
   };
   const isOllama = id === "ollama";
-  const strongModel = isOllama
-    ? pickOllamaModelForRam(ramGb, "strong")
-    : findModel(["runtime_verified", "account_entitled", "advertised"]);
-  const fastModel = isOllama
-    ? pickOllamaModelForRam(ramGb, "fast")
-    : findModel(["runtime_verified", "account_entitled", "advertised"]);
+  let strongModel, fastModel;
+  if (isOllama) {
+    const installedIds = models.map(m => m.id);
+    strongModel = pickInstalledOllamaModel(installedIds, ramGb, "strong");
+    fastModel = pickInstalledOllamaModel(installedIds, ramGb, "fast");
+  } else {
+    strongModel = findModel(["runtime_verified", "account_entitled"]);
+    fastModel = findModel(["runtime_verified", "account_entitled"]);
+  }
   return { id, strongModel, fastModel, available: inventoryEntry.available !== false };
 }
 
 // Checks whether a role entry in config was explicitly pinned by the user.
-// Pinned = has the "pinned" flag OR was not set by auto-recommend (we detect via metadata).
+// Pinned = has the "pinned" flag OR source === 'manual' (manual provenance).
 function isRolePinned(roleConfig) {
   if (!roleConfig) return false;
-  return roleConfig.pinned === true;
+  if (roleConfig.pinned === true) return true;
+  if (roleConfig.source === "manual") return true;
+  return false;
 }
 
-// Strips undefined fields and model: null entries from a chain for clean output.
+// Strips undefined fields; requires both provider and model — provider-only routes are dropped.
 function cleanChain(chain) {
   return chain
-    .filter(e => e && e.provider)
+    .filter(e => e && e.provider && e.model != null)
     .map(e => {
-      const out = { provider: e.provider };
-      if (e.model != null) out.model = e.model;
+      const out = { provider: e.provider, model: e.model };
       if (e.optional != null) out.optional = e.optional;
       if (e.failover != null) out.failover = e.failover;
       return out;
@@ -194,7 +211,7 @@ export function recommendRoles(inventory, config, opts = {}) {
     };
   }
 
-  const preset = presetId ? PRESETS[presetId] : null;
+  const preset = (presetId && Object.prototype.hasOwnProperty.call(PRESETS, presetId)) ? PRESETS[presetId] : null;
   if (presetId && !preset) {
     return {
       recommendations: [],
@@ -212,18 +229,22 @@ export function recommendRoles(inventory, config, opts = {}) {
   }
 
   if (preset) {
+    // Only count providers that have at least one eligible model.
     const eligibleProviders = availableProviders.filter(p =>
-      preset.supportedProviders.includes(p.id)
+      preset.supportedProviders.includes(p.id) &&
+      (p.id === "ollama" ? (p.strongModel != null || p.fastModel != null) : p.strongModel != null)
     );
     if (eligibleProviders.length < preset.minProviders) {
       return {
         recommendations: [],
         preset: presetId,
-        warning: `Preset "${presetId}" requires at least ${preset.minProviders} provider(s) from [${preset.supportedProviders.join(", ")}]; only ${eligibleProviders.length} available.`,
+        warning: `Preset "${presetId}" requires at least ${preset.minProviders} provider(s) with eligible models from [${preset.supportedProviders.join(", ")}]; only ${eligibleProviders.length} available.`,
         unverifiedRoles: rolesToRecommend,
       };
     }
-    const ollamaModel = pickOllamaModelForRam(ramGb, "strong");
+    // Use the inventory-validated Ollama model (not raw RAM pick) so we only recommend installed models.
+    const ollamaDescriptor = eligibleProviders.find(p => p.id === "ollama");
+    const ollamaModel = ollamaDescriptor?.strongModel ?? null;
     const presetRoles = preset.buildRoles(eligibleProviders, ollamaModel);
     for (const role of rolesToRecommend) {
       const presetRole = presetRoles[role];
@@ -234,14 +255,20 @@ export function recommendRoles(inventory, config, opts = {}) {
         unverifiedRoles.push(role);
         recommendations.push({ role, chain: null, reason: "no_route", evidence: `Preset "${presetId}" does not define a route for role "${role}".`, skipped: true, pinnedOverride: false });
       } else {
-        recommendations.push({
-          role,
-          chain: cleanChain(presetRole.chain),
-          reason: `preset:${presetId}`,
-          evidence: preset.description,
-          skipped: false,
-          pinnedOverride: false,
-        });
+        const chain = cleanChain(presetRole.chain);
+        if (chain.length === 0) {
+          unverifiedRoles.push(role);
+          recommendations.push({ role, chain: null, reason: "no_eligible_model", evidence: `Preset "${presetId}" route for "${role}" has no eligible model after inventory validation.`, skipped: true, pinnedOverride: false });
+        } else {
+          recommendations.push({
+            role,
+            chain,
+            reason: `preset:${presetId}`,
+            evidence: preset.description,
+            skipped: false,
+            pinnedOverride: false,
+          });
+        }
       }
     }
     return { recommendations, preset: presetId, warning, unverifiedRoles };
@@ -269,9 +296,12 @@ export function recommendRoles(inventory, config, opts = {}) {
   };
 
   const workerProvider = pickProvider("strong");
-  const reviewerProvider = cloudProviders.length > 1
-    ? pickProvider("strong", new Set([workerProvider?.id].filter(Boolean)))
-    : workerProvider;
+  const reviewerProvider = (() => {
+    if (cloudProviders.length <= 1) return workerProvider;
+    const alternative = pickProvider("strong", new Set([workerProvider?.id].filter(Boolean)));
+    // Only use alternative if it has an eligible model; otherwise fall back to same as worker.
+    return (alternative && alternative.strongModel != null) ? alternative : workerProvider;
+  })();
 
   for (const role of rolesToRecommend) {
     const pinned = isRolePinned(existingRoles[role]);
@@ -359,7 +389,7 @@ export function applyRecommendations(config, recommendations, opts = {}) {
     if (isRolePinned(existing)) continue;
     updatedRoles[rec.role] = {
       chain: rec.chain,
-      ...(markAuto ? { _autoRecommended: true } : {}),
+      ...(markAuto ? { source: "auto" } : {}),
     };
   }
 

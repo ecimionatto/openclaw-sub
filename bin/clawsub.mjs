@@ -62,7 +62,7 @@ Usage:
   clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
   clawsub doctor [--json] [--probe]
   clawsub models [--json] [--probe] [--model <id>] [provider...]
-  clawsub recommend [--preset <name>] [--apply] [--json]
+  clawsub recommend [--preset <name>] [--apply] [--advisor] [--json]
   clawsub savings [--json] [--no-cost]
   clawsub eval [--cases <file>] [--models <list>] [--apply] [--dry-run] [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
@@ -1726,7 +1726,7 @@ function main() {
     const config = loadConfig(stateDir);
     const presetArg = typeof flags.preset === "string" ? flags.preset.trim() : null;
 
-    if (presetArg && !PRESETS[presetArg]) {
+    if (presetArg && !Object.prototype.hasOwnProperty.call(PRESETS, presetArg)) {
       console.error(`Error: Unknown preset "${presetArg}". Valid presets: ${Object.keys(PRESETS).join(", ")}.`);
       process.exit(1);
     }
@@ -1734,11 +1734,14 @@ function main() {
     // Build a lightweight inventory from cache (or empty if not yet probed).
     const cache = loadInventoryCache(stateDir);
     const inventorySnapshot = {};
+    const recHomeDir = os.homedir();
     for (const [id] of Object.entries(PROVIDERS)) {
-      const cacheKey = getCacheKey(id, stateDir, id);
-      const cached = Object.values(cache).find((_, k) => k === cacheKey) ??
-        Object.entries(cache).find(([k]) => k.startsWith(`${id}:`))?.[1] ?? null;
-      if (cached) {
+      const binary = PROVIDERS[id]?.binary ?? id;
+      const authSig = getAuthSignature(id, recHomeDir);
+      const binSig = getResolvedBinarySignature(binary);
+      const cacheKey = getCacheKey(id, recHomeDir, `${binary}:${binSig}`, authSig);
+      const cached = cache[cacheKey];
+      if (cached && !isCacheStale(cached)) {
         inventorySnapshot[id] = cached;
       }
     }
@@ -1749,10 +1752,19 @@ function main() {
     });
 
     if (flags.apply) {
-      const updatedRoles = applyRecommendations(config, result.recommendations, { markAuto: true });
-      const updatedConfig = { ...config, roles: updatedRoles };
-      saveConfig(updatedConfig, stateDir);
-      if (!flags.json) console.log("✓ Recommendations applied to config.");
+      const toApply = result.recommendations.filter(r => !r.skipped && !r.pinnedOverride && r.chain);
+      if (toApply.length === 0) {
+        if (!flags.json) console.warn("⚠ Nothing to apply — no eligible routes found. Run `clawsub models --probe` to refresh inventory.");
+      } else {
+        const updatedRoles = applyRecommendations(config, result.recommendations, { markAuto: true });
+        const updatedConfig = { ...config, roles: updatedRoles };
+        saveConfig(updatedConfig, stateDir);
+        if (!flags.json) {
+          console.log(`✓ Applied ${toApply.length} role(s): ${toApply.map(r => r.role).join(", ")}.`);
+          const pinned = result.recommendations.filter(r => r.pinnedOverride);
+          if (pinned.length > 0) console.log(`  Preserved pinned: ${pinned.map(r => r.role).join(", ")}.`);
+        }
+      }
     }
 
     if (flags.json) {
