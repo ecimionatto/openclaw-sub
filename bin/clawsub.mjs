@@ -1698,7 +1698,14 @@ function main() {
           probe: Boolean(flags.probe),
         };
         inventory[id] = buildProviderInventory(id, opts);
-        if (!flags.probe) cache[cacheKey] = inventory[id];
+        if (!flags.probe) {
+          cache[cacheKey] = {
+            ...inventory[id],
+            models: (inventory[id].models || [])
+              .filter(m => m.source !== "explicit_config")
+              .map(({ explicitly_configured: _, ...rest }) => rest),
+          };
+        }
       }
     }
 

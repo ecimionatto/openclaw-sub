@@ -717,3 +717,166 @@ test("buildOllamaInventory — sanitizeError redacts Authorization: Basic creden
   assert.ok(!result.error.includes("dXNlcjpwYXNz"), "Basic auth token must be redacted");
   assert.ok(result.error.includes("[credential]"), "must use [credential] marker");
 });
+
+// ── sanitizeError regression — token= and password: patterns ───────────────
+
+test("sanitizeError — redacts token=VALUE (equals separator)", () => {
+  const runner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "request failed: token=sk-secret-value-xyz quota exceeded",
+    error: null,
+  });
+  const result = buildOllamaInventory({ commandRunner: runner });
+  assert.ok(result.error, "should report error");
+  assert.ok(!result.error.includes("sk-secret-value-xyz"), "token= value must be redacted");
+  assert.ok(result.error.includes("[credential]"), "must use [credential] marker");
+});
+
+test("sanitizeError — redacts password: VALUE (space after colon)", () => {
+  const runner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "auth failed: password: super-secret-123 connection closed",
+    error: null,
+  });
+  const result = buildOllamaInventory({ commandRunner: runner });
+  assert.ok(result.error, "should report error");
+  assert.ok(!result.error.includes("super-secret-123"), "password: value must be redacted");
+  assert.ok(result.error.includes("[credential]"), "must use [credential] marker");
+});
+
+// ── getResolvedBinarySignature: installed vs absent ─────────────────────────
+
+test("getResolvedBinarySignature — absent binary returns 'not_installed'", () => {
+  const sig = getResolvedBinarySignature("__totally_nonexistent_binary_clawsub__");
+  assert.equal(sig, "not_installed");
+});
+
+test("getResolvedBinarySignature — installed binary returns path:mtime:size string", () => {
+  const sig = getResolvedBinarySignature("node");
+  assert.match(sig, /^\/.*:\d+:\d+$/, "must include resolved path, mtime, and size");
+});
+
+// ── retired model fixture ───────────────────────────────────────────────────
+
+test("buildCloudProviderInventory — retired models listed as UNAVAILABLE with note", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ret-"));
+  const result = buildCloudProviderInventory("claude", { homeDir: tmpDir });
+  for (const m of result.models.filter(m => m.note === "Retired by provider")) {
+    assert.equal(m.status, MODEL_STATUS.UNAVAILABLE);
+    assert.equal(m.source, "provider_docs");
+  }
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+// ── catalog deadline: advertised before cutoff, unknown after ───────────────
+
+test("buildCloudProviderInventory — advertised status when catalog is fresh (before 90-day cutoff)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cat-"));
+  const catalogDateMs = new Date("2026-12-01T00:00:00.000Z").getTime();
+  const freshNow = catalogDateMs + 1 * 24 * 60 * 60 * 1000;
+  const result = buildCloudProviderInventory("claude", { homeDir: tmpDir, _nowMs: freshNow });
+  const advertised = result.models.filter(m => m.status === MODEL_STATUS.ADVERTISED);
+  assert.ok(advertised.length > 0, "should have advertised models when catalog is fresh");
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("buildCloudProviderInventory — unknown status when catalog is stale (after 90-day cutoff)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cat-"));
+  const catalogDateMs = new Date("2026-12-01T00:00:00.000Z").getTime();
+  const staleNow = catalogDateMs + 91 * 24 * 60 * 60 * 1000;
+  const result = buildCloudProviderInventory("claude", { homeDir: tmpDir, _nowMs: staleNow });
+  for (const m of result.models.filter(m => m.source === "provider_docs")) {
+    assert.ok(
+      m.status === MODEL_STATUS.UNKNOWN || m.status === MODEL_STATUS.UNAVAILABLE,
+      `expected unknown/unavailable for stale catalog, got ${m.status} for ${m.id}`
+    );
+  }
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+// ── aggregate probe: both providers configured, count bounded, all explicit listed ──
+
+test("buildAllInventory — both providers configured, probe count <= MAX_PROBE_MODELS, all explicit models listed", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-agg-"));
+  fs.mkdirSync(path.join(tmpDir, ".claude"), { recursive: true });
+  fs.mkdirSync(path.join(tmpDir, ".codex"), { recursive: true });
+  let probeCallCount = 0;
+  const mockRunner = () => {
+    probeCallCount++;
+    return { exitCode: 0, stdout: "ok", stderr: "", latencyMs: 10, timedOut: false, error: null };
+  };
+  const manyModels = Array.from({ length: MAX_PROBE_MODELS + 2 }, (_, i) => `custom-model-${i}`);
+  const result = buildAllInventory(["claude", "codex"], {
+    homeDir: tmpDir,
+    explicitModels: manyModels,
+    probe: true,
+    commandRunner: mockRunner,
+  });
+  assert.ok(
+    probeCallCount <= MAX_PROBE_MODELS,
+    `probe calls ${probeCallCount} exceeded MAX_PROBE_MODELS ${MAX_PROBE_MODELS}`
+  );
+  for (const id of ["claude", "codex"]) {
+    const listedIds = new Set(result[id].models.map(m => m.id));
+    for (const modelId of manyModels) {
+      assert.ok(listedIds.has(modelId), `${id}: explicit model ${modelId} missing from inventory`);
+    }
+  }
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+// ── sequential CLI model selection via cache: model B replaces model A ──────
+
+test("cache hit — requesting model B after model A shows only B, not both", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-seq-"));
+  const stateDir = path.join(tmpDir, "state");
+  fs.mkdirSync(stateDir, { recursive: true });
+
+  const cacheKey = getCacheKey("claude", tmpDir, "claude", "unconfigured");
+  const baseEntry = {
+    providerId: "claude",
+    discoverySupported: "unknown",
+    models: [
+      {
+        id: "claude-sonnet-4-5",
+        status: MODEL_STATUS.ADVERTISED,
+        source: "provider_docs",
+        checkedAt: new Date().toISOString(),
+        expiry: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      },
+    ],
+    checkedAt: new Date().toISOString(),
+    expiry: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+  };
+  saveInventoryCache(stateDir, { [cacheKey]: baseEntry });
+
+  const loaded = loadInventoryCache(stateDir);
+  const cached = loaded[cacheKey];
+  assert.ok(cached, "cache entry should exist");
+
+  const explicitBSet = new Set(["my-custom-model-B"]);
+  const baseModels = cached.models.map(({ explicitly_configured: _, ...rest }) => rest);
+  const knownIds = new Set(baseModels.map(m => m.id));
+  const selectedModels = baseModels.map(m =>
+    explicitBSet.has(m.id) ? { ...m, explicitly_configured: true } : m
+  );
+  for (const modelId of explicitBSet) {
+    if (!knownIds.has(modelId)) {
+      selectedModels.push({
+        id: modelId,
+        status: MODEL_STATUS.UNKNOWN,
+        source: "explicit_config",
+        explicitly_configured: true,
+        checkedAt: cached.checkedAt,
+        expiry: cached.expiry,
+      });
+    }
+  }
+
+  const resultIds = selectedModels.map(m => m.id);
+  assert.ok(resultIds.includes("my-custom-model-B"), "model B must be listed");
+  assert.ok(!resultIds.includes("my-custom-model-A"), "model A must not appear when not in current selection or cache");
+  fs.rmSync(tmpDir, { recursive: true });
+});

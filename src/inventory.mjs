@@ -116,8 +116,8 @@ function sanitizeError(msg) {
     .replace(/\bauthorization[:\s]+bearer\s+\S+/gi, "[credential]")
     .replace(/\bauthorization[:\s]+basic\s+\S+/gi, "[credential]")
     .replace(/\bauthorization[:\s]+\S+/gi, "[credential]")
-    .replace(/\b(?:bearer|token|api[_-]?key)[:\s]+\S+/gi, "[credential]")
-    .replace(/\b(?:api[_-]?key|secret|password|passwd)s?[=:]\S+/gi, "[credential]")
+    .replace(/\b(?:bearer|token|api[_-]?key)\s*[=:\s]\s*\S+/gi, "[credential]")
+    .replace(/\b(?:api[_-]?key|secret|token|password|passwd)s?\s*[=:]\s*\S+/gi, "[credential]")
     .replace(/(?:\/[^\s,:'"]+)+/g, "[path]")
     .slice(0, 200);
 }
@@ -225,9 +225,10 @@ export function buildOllamaInventory(opts = {}) {
 }
 
 export function buildCloudProviderInventory(providerId, opts = {}) {
-  const { homeDir = os.homedir(), explicitModels = [], probe = false, commandRunner, probeTimeoutMs } = opts;
+  const { homeDir = os.homedir(), explicitModels = [], probe = false, commandRunner, probeTimeoutMs, maxProbeTargets, _nowMs } = opts;
+  const nowMs = _nowMs ?? Date.now();
   const checkedAt = new Date().toISOString();
-  const expiry = new Date(Date.now() + INVENTORY_CACHE_MAX_AGE_MS).toISOString();
+  const expiry = new Date(nowMs + INVENTORY_CACHE_MAX_AGE_MS).toISOString();
   const provider = PROVIDERS[providerId];
   if (!provider) throw new Error(`Unknown provider: ${providerId}`);
 
@@ -240,12 +241,23 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
   const retiredIds = new Set(RETIRED_MODELS[providerId] || []);
   const explicitSet = new Set(explicitModels);
   const runner = commandRunner || defaultProbeRunner;
-  const catalogAge = Date.now() - new Date(CATALOG_DATE).getTime();
+  const catalogAge = nowMs - new Date(CATALOG_DATE).getTime();
   const catalogStale = catalogAge > CATALOG_MAX_AGE_MS;
+  const advertisedExpiry = catalogStale
+    ? expiry
+    : new Date(Math.min(nowMs + INVENTORY_CACHE_MAX_AGE_MS, new Date(CATALOG_DATE).getTime() + CATALOG_MAX_AGE_MS)).toISOString();
+
+  let accountEntitledIds = new Set();
+  if (auth.configured && typeof provider.listEntitledModels === "function") {
+    try {
+      const entitled = provider.listEntitledModels({ homeDir, commandRunner: runner });
+      if (Array.isArray(entitled)) accountEntitledIds = new Set(entitled);
+    } catch {}
+  }
 
   // Only probe explicitly selected models (up to bound) to avoid exhaustive inference.
   const probeTargets = probe && auth.configured
-    ? new Set(explicitModels.slice(0, MAX_PROBE_MODELS))
+    ? new Set(explicitModels.slice(0, maxProbeTargets ?? MAX_PROBE_MODELS))
     : new Set();
 
   let probeSucceeded = false;
@@ -258,13 +270,14 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
       source: "provider_docs",
       catalogDate: CATALOG_DATE,
       checkedAt,
-      expiry,
+      expiry: advertisedExpiry,
       explicitly_configured: explicitSet.has(modelId) ? true : undefined,
     };
     if (catalogStale) {
       entry.status = MODEL_STATUS.UNKNOWN;
       entry.catalogNote = "Static catalog may be stale; verify with --probe";
     }
+    if (accountEntitledIds.has(modelId)) entry.status = MODEL_STATUS.ACCOUNT_ENTITLED;
     if (entry.explicitly_configured === undefined) delete entry.explicitly_configured;
 
     if (probeTargets.has(modelId)) {
@@ -304,6 +317,7 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
         expiry,
         explicitly_configured: true,
       };
+      if (accountEntitledIds.has(modelId)) entry.status = MODEL_STATUS.ACCOUNT_ENTITLED;
       if (probeTargets.has(modelId)) {
         const probeResult = probeProvider(providerId, { homeDir, model: modelId, commandRunner: runner, timeoutMs: probeTimeoutMs || 10_000 });
         entry.probeStatus = probeResult.status;
@@ -322,6 +336,8 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
 
   const entitlementDiscovery = !auth.configured
     ? "not_configured"
+    : accountEntitledIds.size > 0
+    ? "account_entitled"
     : probeSucceeded
     ? "evidenced_via_probe"
     : "unknown";
@@ -353,7 +369,7 @@ export function buildAllInventory(providerIds = Object.keys(PROVIDERS), opts = {
     try {
       const remaining = MAX_PROBE_MODELS - globalProbeCount;
       const providerOpts = opts.probe && opts.explicitModels && remaining < opts.explicitModels.length
-        ? { ...opts, explicitModels: opts.explicitModels.slice(0, Math.max(0, remaining)) }
+        ? { ...opts, maxProbeTargets: Math.max(0, remaining) }
         : opts;
       results[id] = buildProviderInventory(id, providerOpts);
       if (opts.probe) {
@@ -373,7 +389,8 @@ export function formatInventoryHuman(inventory) {
     if (entry.error) {
       lines.push(`  Error: ${entry.error}`);
     } else {
-      lines.push(`  Discovery: ${entry.discoverySupported ? "supported" : "not supported"}`);
+      const discStr = entry.discoverySupported === true ? "supported" : entry.discoverySupported === false ? "not supported" : "unknown";
+      lines.push(`  Discovery: ${discStr}`);
       if (entry.entitlementDiscovery) lines.push(`  Entitlement: ${entry.entitlementDiscovery}`);
       if (entry.binaryInstalled !== undefined) lines.push(`  Binary installed: ${entry.binaryInstalled}`);
       if (entry.authDetail) lines.push(`  Auth: ${entry.authDetail}`);
