@@ -1,6 +1,30 @@
 # Code Factory Mode
 
-Run a fully autonomous software factory on your existing subscriptions — zero extra API bills.
+Run a fully autonomous software factory on the flat-rate AI subscriptions you already pay for — zero extra API bills.
+
+**You need 1+ subscription to start.** Claude OR Codex OR Gemini OR Ollama is enough to run the factory solo. Adding a 2nd subscription unlocks cross-provider failover and cross-family blind review (worker on one model family, reviewer on another).
+
+## Install by Platform
+
+**Linux (Ubuntu/Debian):**
+
+```bash
+CLAWSUB_CHAIN=claude bash <(curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh)
+# Replace 'claude' with 'codex', 'agy', or 'claude,codex' for multi-provider failover
+```
+
+**macOS:**
+
+```bash
+npx openclaw-sub   # wizard runs on first launch; uses whichever subscription CLI(s) you have installed
+```
+
+**Windows (WSL2):**
+
+```bash
+# Inside WSL2 Ubuntu shell:
+CLAWSUB_CHAIN=claude bash <(curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh)
+```
 
 ## 3-Command Setup
 

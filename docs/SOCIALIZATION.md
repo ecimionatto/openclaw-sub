@@ -118,7 +118,7 @@ Ready-to-submit entries for community awesome-lists. Copy the entry for each lis
 > - [`VoltAgent/awesome-openclaw-skills`](https://github.com/VoltAgent/awesome-openclaw-skills) — skills and integrations
 > - [`hesamsheikh/awesome-openclaw-usecases`](https://github.com/hesamsheikh/awesome-openclaw-usecases) — real-world use cases
 >
-> **Prerequisite:** A [ClawHub](https://clawhub.dev) package listing is required before [`awesome-openclaw-skills`](https://github.com/VoltAgent/awesome-openclaw-skills) will accept a PR. The use-cases list ([`awesome-openclaw-usecases`](https://github.com/hesamsheikh/awesome-openclaw-usecases)) has its own separate contribution requirements.
+> **Prerequisite:** A [ClawHub](https://clawhub.ai) package listing is required before [`awesome-openclaw-skills`](https://github.com/VoltAgent/awesome-openclaw-skills) will accept a PR. The use-cases list ([`awesome-openclaw-usecases`](https://github.com/hesamsheikh/awesome-openclaw-usecases)) has its own separate contribution requirements.
 
 **Category:** Integrations / Subscription CLIs
 
