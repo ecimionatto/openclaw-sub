@@ -13,10 +13,11 @@ clawsub doctor --probe
 ### Claude (`claude`)
 
 ```bash
-# Non-interactive device-auth flow — works over SSH, in CI, inside tmux/screen:
+# Interactive browser-based OAuth authorization:
 claude setup-token
-# The command prints an OAuth token. Export it before subsequent clawsub calls:
-export CLAUDE_CODE_OAUTH_TOKEN=<token-printed-by-setup-token>
+# The command opens a browser (or prints a URL to open manually).
+# Complete authorization in the browser, then copy the token it displays.
+export CLAUDE_CODE_OAUTH_TOKEN="your-oauth-token-here"
 # Persist it in ~/.bashrc or your systemd unit's [Service] Environment= block.
 ```
 
