@@ -907,3 +907,38 @@ test("CLI — model B request does not leak model A from prior request or persis
     fs.rmSync(tmpHome, { recursive: true });
   }
 });
+
+// ── account_metadata source transition: entitled explicit model survives cache filter ──
+
+test("buildCloudProviderInventory — explicitly-requested non-catalog model entitled via listEntitledModels gets source account_metadata", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ent-"));
+  const modelId = "my-noncat-entitled-model";
+  const result = buildCloudProviderInventory("claude", {
+    homeDir: tmpDir,
+    explicitModels: [modelId],
+    _listEntitledModels: () => [modelId],
+  });
+  const m = result.models.find(m => m.id === modelId);
+  assert.ok(m, "entitled explicit model must appear in inventory");
+  assert.equal(m.status, MODEL_STATUS.ACCOUNT_ENTITLED, "status must be account_entitled");
+  assert.equal(m.source, "account_metadata", "source must be account_metadata when entitled via listEntitledModels");
+  // Simulate the cache filter from clawsub.mjs: explicit_config entries are excluded from persisted cache.
+  const afterCacheFilter = result.models.filter(m => m.source !== "explicit_config");
+  const cachedModel = afterCacheFilter.find(m => m.id === modelId);
+  assert.ok(cachedModel, "entitled model must survive cache filter (source is account_metadata not explicit_config)");
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("buildCloudProviderInventory — advertised model entitled via listEntitledModels gets source account_metadata", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ent-adv-"));
+  const advertisedId = "claude-sonnet-4-5";
+  const result = buildCloudProviderInventory("claude", {
+    homeDir: tmpDir,
+    _listEntitledModels: () => [advertisedId],
+  });
+  const m = result.models.find(m => m.id === advertisedId);
+  assert.ok(m, "advertised model must appear in inventory");
+  assert.equal(m.status, MODEL_STATUS.ACCOUNT_ENTITLED, "status must be account_entitled");
+  assert.equal(m.source, "account_metadata", "advertised + entitled: source must be account_metadata");
+  fs.rmSync(tmpDir, { recursive: true });
+});

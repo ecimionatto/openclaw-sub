@@ -240,7 +240,7 @@ export function buildOllamaInventory(opts = {}) {
 }
 
 export function buildCloudProviderInventory(providerId, opts = {}) {
-  const { homeDir = os.homedir(), explicitModels = [], probe = false, commandRunner, probeTimeoutMs, maxProbeTargets, _nowMs } = opts;
+  const { homeDir = os.homedir(), explicitModels = [], probe = false, commandRunner, probeTimeoutMs, maxProbeTargets, _nowMs, _listEntitledModels } = opts;
   const nowMs = _nowMs ?? Date.now();
   const checkedAt = new Date().toISOString();
   const expiry = new Date(nowMs + INVENTORY_CACHE_MAX_AGE_MS).toISOString();
@@ -263,9 +263,10 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
     : new Date(Math.min(nowMs + INVENTORY_CACHE_MAX_AGE_MS, new Date(CATALOG_DATE).getTime() + CATALOG_MAX_AGE_MS)).toISOString();
 
   let accountEntitledIds = new Set();
-  if (auth.configured && typeof provider.listEntitledModels === "function") {
+  const resolvedEntitlementFn = _listEntitledModels || (auth.configured && typeof provider.listEntitledModels === "function" ? provider.listEntitledModels : null);
+  if (resolvedEntitlementFn) {
     try {
-      const entitled = provider.listEntitledModels({ homeDir, commandRunner: runner });
+      const entitled = resolvedEntitlementFn({ homeDir, commandRunner: runner });
       if (Array.isArray(entitled)) accountEntitledIds = new Set(entitled);
     } catch {}
   }
@@ -292,7 +293,10 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
       entry.status = MODEL_STATUS.UNKNOWN;
       entry.catalogNote = "Static catalog may be stale; verify with --probe";
     }
-    if (accountEntitledIds.has(modelId)) entry.status = MODEL_STATUS.ACCOUNT_ENTITLED;
+    if (accountEntitledIds.has(modelId)) {
+      entry.status = MODEL_STATUS.ACCOUNT_ENTITLED;
+      entry.source = "account_metadata";
+    }
     if (entry.explicitly_configured === undefined) delete entry.explicitly_configured;
 
     if (probeTargets.has(modelId)) {
@@ -332,7 +336,10 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
         expiry,
         explicitly_configured: true,
       };
-      if (accountEntitledIds.has(modelId)) entry.status = MODEL_STATUS.ACCOUNT_ENTITLED;
+      if (accountEntitledIds.has(modelId)) {
+        entry.status = MODEL_STATUS.ACCOUNT_ENTITLED;
+        entry.source = "account_metadata";
+      }
       if (probeTargets.has(modelId)) {
         const probeResult = probeProvider(providerId, { homeDir, model: modelId, commandRunner: runner, timeoutMs: probeTimeoutMs || 10_000 });
         entry.probeStatus = probeResult.status;
