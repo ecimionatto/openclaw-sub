@@ -7902,3 +7902,112 @@ test("computeSavings noCost: default (no flag) still returns monetary fields", (
   assert.ok(result.byProvider[0].savedUsd !== undefined, "per-provider savedUsd present by default");
   assert.ok(result.provenance.pricingRates !== undefined, "pricingRates present by default");
 });
+
+// ── savings CLI-level tests ──────────────────────────────────────────────────
+
+function makeSavingsStateDir(providers = {}) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs87-cli-"));
+  const savings = {
+    providers,
+    firstRecordedAt: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+    lastRecordedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(
+    path.join(tmpDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"], workspace: tmpDir })
+  );
+  fs.writeFileSync(
+    path.join(tmpDir, "clawsub-state.json"),
+    JSON.stringify({ savings })
+  );
+  return tmpDir;
+}
+
+test("CLI: clawsub savings --no-cost omits dollar figures from text output", () => {
+  const tmpDir = makeSavingsStateDir({
+    claude: { turnCount: 10, promptChars: 40000, responseChars: 10000 },
+  });
+  try {
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "savings", "--no-cost"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, `exit code must be 0; stderr: ${result.stderr}`);
+    assert.ok(!result.stdout.includes("$"), "no dollar signs in --no-cost output");
+    assert.ok(!result.stdout.includes("Est. API-Equiv."), "no cost label in --no-cost output");
+    assert.ok(result.stdout.includes("turns"), "turn count present");
+    assert.ok(result.stdout.includes("tokens"), "token counts present");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI: clawsub savings --no-cost --json omits monetary fields in JSON output", () => {
+  const tmpDir = makeSavingsStateDir({
+    claude: { turnCount: 5, promptChars: 20000, responseChars: 5000 },
+  });
+  try {
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "savings", "--no-cost", "--json"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, `exit code must be 0; stderr: ${result.stderr}`);
+    const json = JSON.parse(result.stdout);
+    assert.equal(json.totalSavedUsd, undefined, "totalSavedUsd absent from JSON");
+    assert.equal(json.dailyAvgUsd, undefined, "dailyAvgUsd absent from JSON");
+    assert.equal(json.monthlyProjectionUsd, undefined, "monthlyProjectionUsd absent from JSON");
+    assert.ok(json.turnsTracked > 0, "turnsTracked retained in JSON");
+    assert.ok(json.daysTracked > 0, "daysTracked retained in JSON");
+    assert.equal(json.byProvider[0].turnCount, 5, "provider turnCount retained");
+    assert.ok(json.byProvider[0].inputTokens > 0, "inputTokens retained");
+    assert.ok(json.byProvider[0].outputTokens > 0, "outputTokens retained");
+    assert.equal(json.byProvider[0].savedUsd, undefined, "per-provider savedUsd absent");
+    assert.equal(json.provenance?.charsPerToken, 4, "chars/4 heuristic preserved");
+    assert.equal(json.provenance?.pricingRates, undefined, "pricingRates absent");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI: clawsub savings --no-cost --by-role retains provider and role counts", () => {
+  const tmpDir = makeSavingsStateDir({
+    claude: { turnCount: 7, promptChars: 28000, responseChars: 7000, roles: { coder: 4, reviewer: 3 } },
+  });
+  try {
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "savings", "--no-cost", "--by-role"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, `exit code must be 0; stderr: ${result.stderr}`);
+    assert.ok(!result.stdout.includes("$"), "no dollar signs with --no-cost --by-role");
+    assert.ok(result.stdout.includes("7"), "provider turn count retained");
+    assert.ok(result.stdout.includes("By Role"), "by-role section present");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI: clawsub savings (default, no --no-cost) still outputs dollar figures", () => {
+  const tmpDir = makeSavingsStateDir({
+    claude: { turnCount: 3, promptChars: 12000, responseChars: 3000 },
+  });
+  try {
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "savings"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, `exit code must be 0; stderr: ${result.stderr}`);
+    assert.ok(result.stdout.includes("Est. API-Equiv."), "cost label present in default output");
+    assert.ok(result.stdout.includes("$"), "dollar figures present in default output");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

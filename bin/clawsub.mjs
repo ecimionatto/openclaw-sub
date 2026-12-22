@@ -80,6 +80,9 @@ Examples:
   clawsub version
   clawsub status
   clawsub doctor
+  clawsub savings                   # full report with estimated API-equivalent cost
+  clawsub savings --no-cost         # usage-only: turns, tokens, roles — no dollar figures
+  clawsub savings --no-cost --json  # machine-readable usage-only output
 `);
 }
 
