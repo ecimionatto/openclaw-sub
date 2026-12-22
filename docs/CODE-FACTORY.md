@@ -92,6 +92,20 @@ Your existing flat-rate subscriptions  ($0 extra API bills)
 
 `clawsub` runs standalone. You do not need Code Factory Mode to use it. When you are ready to wire up the factory loop, run `clawsub loop init` to initialize the scaffolding in your workspace.
 
+## How `loop-pack` Prevents Architectural Drift
+
+If you are evaluating Code Factory Mode and wondering *"won't unsupervised overnight agents make a mess of my codebase?"* — here is exactly how that is prevented.
+
+**Bounded, well-scoped single-PR chunks.** Each factory cycle pulls one task card from `BACKLOG.md` and opens exactly one PR. Task cards specify scope explicitly: which files may be touched, what the acceptance criteria are, and what is out of scope. The pre-push self-check (`scripts/pre-push-check.sh`) blocks any PR that modifies files outside the declared scope before the diff ever reaches the reviewer.
+
+**Blind grading, not rubber-stamping.** The reviewer agent is a separate `clawsub run` invocation that sees only the PR diff — not the worker's internal reasoning or task card. This structural separation prevents the rationalization bias where a model approves its own work. Findings from the blind reviewer feed the severity gate (`GREEN` / `YELLOW` / `RED`) independently.
+
+**Mandatory human checkpoints.** The green-lane policy auto-merges only `GREEN` PRs (low-risk, all tests pass, scope clean). `YELLOW` and `RED` PRs go to the human review queue — the agent stops and waits. Changes to `package.json` dependencies, CI/CD pipeline files, and authentication handling are always `RED` regardless of reviewer findings.
+
+**No unguided overnight monoliths.** The factory is not a "run all night and see what happens" loop. Each cycle is a discrete, reviewable unit: one task → one branch → one PR → one reviewer verdict → one gate decision. The agent cannot chain multiple architectural changes across a single turn or accumulate unbounded scope across turns.
+
+The result: interactive builders can audit every PR independently, roll back any single cycle without affecting others, and add or tighten scope constraints in `BACKLOG.md` at any time.
+
 ## See Also
 
 - [Technical Architecture & Failover Internals](ARCHITECTURE.md)

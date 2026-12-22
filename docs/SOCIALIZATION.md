@@ -112,6 +112,60 @@ clawsub status
 
 Ready-to-submit entries for community awesome-lists. Copy the entry for each list, fork the target repo, append the line under the appropriate category, and open a PR.
 
+### mergisi/awesome-openclaw-agents *(post-GA submission target)*
+
+> **Status:** Hold until GA is confirmed (release gates CS-82/CS-83 and CS-85 must pass first). Do **not** submit before GA.
+>
+> **Submission target:** [`mergisi/awesome-openclaw-agents`](https://github.com/mergisi/awesome-openclaw-agents)
+
+**Category: Tools**
+
+```markdown
+- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Zero-dependency CLI that runs OpenClaw 24/7 on flat-rate Claude/Codex/Gemini subscriptions ($0 extra API bills) with automatic 0ms quota failover and cross-model session batons.
+```
+
+**Category: Cost Optimization & Multi-Provider**
+
+```markdown
+- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Replace metered API keys with your existing Claude/Codex/Gemini subscriptions. Chains `claude → codex → agy → ollama`, parses exact quota-reset timestamps, and skips exhausted providers in 0ms. Includes Code Factory Mode (loop-pack) for bounded autonomous PR workflows.
+```
+
+**Suggested PR title:** `feat: add openclaw-sub — 0ms quota failover + Code Factory on flat-rate subscriptions`
+
+**Suggested PR body:**
+> `openclaw-sub` (`clawsub`) runs OpenClaw 24/7 on the flat-rate AI subscriptions you already pay for — no extra per-token billing. It chains `claude → codex → agy/gemini → ollama`, reads each CLI's exact quota-reset timestamp, and fails over in 0ms with a cross-model context baton so the next provider picks up mid-task. Code Factory Mode (`loop-pack`) adds a task queue, blind reviewer, and severity/green-lane gate for autonomous bounded PR workflows. Zero npm runtime dependencies; `npx openclaw-sub` starts instantly.
+
+**Draft `Code Factory` `SOUL.md` template PR kit:**
+
+When submitting to `mergisi/awesome-openclaw-agents`, include a companion draft pull request to that repo's `templates/` directory (or equivalent) with a `SOUL.md` starter for Code Factory agents. Use the template below as a starting point:
+
+```markdown
+# SOUL.md — Code Factory Agent Template
+
+## Identity
+I am a bounded Code Factory worker. I execute one well-scoped task per turn,
+open a single focused PR, and stop. I do not make architectural decisions beyond
+my assigned task scope.
+
+## Operating Constraints
+- One PR per task. Each PR must pass `npm test` and the pre-push self-check script.
+- Scope is defined by the task card (BACKLOG.md entry). Out-of-scope changes are blocked.
+- I do not merge my own PRs. All merges go through the blind reviewer + green-lane gate.
+- I escalate (set severity RED) rather than guess on ambiguous architectural questions.
+
+## Human Checkpoints
+The following always require human approval:
+- Changes to `package.json` dependencies
+- Changes to CI/CD pipeline files (`.github/workflows/`)
+- Changes to authentication or secrets handling
+
+## Context Handoff
+On quota exhaustion, I write a cross-model baton (`clawsub baton`) so the next
+provider resumes exactly where I stopped. I never restart a task from scratch.
+```
+
+---
+
 ### awesome-openclaw
 
 > **Submission targets:**
