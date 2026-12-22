@@ -39,9 +39,10 @@ if (pkgRootArg) {
   const packResult = spawnSync("npm", ["pack", "--pack-destination", packDir], {
     cwd: ROOT,
     encoding: "utf8",
+    shell: process.platform === "win32",
   });
   if (packResult.status !== 0) {
-    fail(`npm pack failed:\n${packResult.stderr}`);
+    fail(`npm pack failed: ${packResult.error?.message ?? ""}\n${packResult.stderr}`);
     process.exit(1);
   }
   const tarballs = fs.readdirSync(packDir).filter((f) => f.endsWith(".tgz"));
@@ -58,23 +59,35 @@ if (pkgRootArg) {
   const installResult = spawnSync("npm", ["install", "--global", "--prefix", prefix, tgz], {
     cwd: ROOT,
     encoding: "utf8",
+    shell: process.platform === "win32",
     env: { ...process.env, npm_config_global: "true" },
   });
   if (installResult.status !== 0) {
-    fail(`npm install failed:\n${installResult.stderr}`);
+    fail(`npm install failed: ${installResult.error?.message ?? ""}\n${installResult.stderr}`);
     process.exit(1);
   }
   pass(`Installed to ${prefix}`);
 
   // Resolve the package root inside the prefix
-  pkgRoot = path.join(prefix, "lib", "node_modules", "openclaw-sub");
+  pkgRoot = process.platform === "win32"
+    ? path.join(prefix, "node_modules", "openclaw-sub")
+    : path.join(prefix, "lib", "node_modules", "openclaw-sub");
   if (!fs.existsSync(pkgRoot)) {
     fail(`Package root not found at ${pkgRoot}`);
     process.exit(1);
   }
 
   // clawsub binary path
-  clawsubBin = path.join(prefix, "bin", "clawsub");
+  if (process.platform === "win32") {
+    const cmdShim = path.join(prefix, "clawsub.cmd");
+    if (!fs.existsSync(cmdShim)) {
+      fail(`clawsub.cmd shim not found at ${cmdShim}`);
+      process.exit(1);
+    }
+    clawsubBin = path.join(pkgRoot, "bin", "clawsub.mjs");
+  } else {
+    clawsubBin = path.join(prefix, "bin", "clawsub");
+  }
 }
 
 // ── 3. Required package files ─────────────────────────────────────────────────
