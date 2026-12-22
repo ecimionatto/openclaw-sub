@@ -7192,17 +7192,22 @@ test("CS-81: QA gate required-files check — missing file causes failure, all-p
   }
 });
 
-test("CS-81: QA gate scaffold check — loop init creates all required files; removal is detectable", () => {
+test("CS-81: QA gate scaffold check — gate exits non-zero with loop-pack diagnostic when loop init omits SKILL.md", () => {
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-loop-home-"));
   const loopWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-loop-ws-"));
+  const pkgRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-loop-pkg-"));
+  const wrapperDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-loop-wrap-"));
   try {
     const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
-    const result = spawnSync(
+    const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
+
+    // Verify loop init creates all required files
+    const initResult = spawnSync(
       process.execPath,
       [binPath, "loop", "init", "--workspace", loopWorkspace, "--force"],
       { encoding: "utf8", env: { ...process.env, HOME: tmpHome, CLAWSUB_HOME: tmpHome } }
     );
-    assert.equal(result.status, 0, `loop init must exit 0:\n${result.stderr}`);
+    assert.equal(initResult.status, 0, `loop init must exit 0:\n${initResult.stderr}`);
     const LOOP_FILES = [
       "SKILL.md", "templates/BACKLOG.md", "templates/worker-prompt.md",
       "templates/fix-prompt.md", "templates/review-prompt.md", "templates/standup.md",
@@ -7211,14 +7216,56 @@ test("CS-81: QA gate scaffold check — loop init creates all required files; re
     for (const f of LOOP_FILES) {
       assert.ok(fs.existsSync(path.join(loopDir, f)), `loop init must create ${f}`);
     }
-    // Simulate incomplete scaffolding: removing a file must be detectable
-    fs.rmSync(path.join(loopDir, "SKILL.md"));
-    const missing = LOOP_FILES.filter((f) => !fs.existsSync(path.join(loopDir, f)));
-    assert.ok(missing.length > 0, "incomplete scaffold must be detectable");
-    assert.ok(missing.includes("SKILL.md"), "gate must detect missing SKILL.md");
+
+    // Otherwise-passing pkgRoot fixture (all required package files present)
+    for (const rel of ["SKILL.md", "llms.txt", "llms-full.txt", "openclaw.plugin.json", "README.md",
+      "docs/CODE-FACTORY.md", "docs/SOCIALIZATION.md", "scripts/install-ubuntu.sh",
+      "loop-pack/SKILL.md", ".claude-plugin"]) {
+      const full = path.join(pkgRoot, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, rel === "scripts/install-ubuntu.sh" ? "#!/bin/bash\nexit 0" : "placeholder");
+    }
+
+    // Wrapper binary: delegates all commands to real binary, but after loop init removes SKILL.md from workspace
+    const wrapperBin = path.join(wrapperDir, "fake-clawsub.mjs");
+    fs.writeFileSync(wrapperBin, [
+      "#!/usr/bin/env node",
+      "import { spawnSync } from 'node:child_process';",
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      `const realBin = ${JSON.stringify(binPath)};`,
+      "const args = process.argv.slice(2);",
+      "if (args[0] === 'loop' && args[1] === 'init') {",
+      "  const wsIdx = args.indexOf('--workspace');",
+      "  const r = spawnSync(process.execPath, [realBin, ...args], { stdio: 'inherit', env: process.env });",
+      "  if (r.status === 0 && wsIdx !== -1) {",
+      "    try { fs.rmSync(path.join(args[wsIdx + 1], '.clawsub-loop', 'SKILL.md')); } catch {}",
+      "  }",
+      "  process.exit(r.status ?? 0);",
+      "}",
+      "const r = spawnSync(process.execPath, [realBin, ...args], { stdio: 'inherit', env: process.env });",
+      "process.exit(r.status ?? 0);",
+    ].join("\n"));
+
+    // Gate must fail and report the specific loop-pack diagnostic
+    const gateResult = spawnSync(
+      process.execPath,
+      [gatePath, "--pkg-root", pkgRoot, "--bin", wrapperBin],
+      { encoding: "utf8", timeout: 60000 }
+    );
+    assert.notEqual(
+      gateResult.status, 0,
+      `gate must exit non-zero when SKILL.md omitted from loop scaffold; got status ${gateResult.status}\n${gateResult.stdout.slice(0, 400)}`
+    );
+    assert.ok(
+      (gateResult.stdout + gateResult.stderr).includes("loop-pack missing: SKILL.md"),
+      `gate output must include 'loop-pack missing: SKILL.md';\ngot: ${(gateResult.stdout + gateResult.stderr).slice(0, 600)}`
+    );
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
     fs.rmSync(loopWorkspace, { recursive: true, force: true });
+    fs.rmSync(pkgRoot, { recursive: true, force: true });
+    fs.rmSync(wrapperDir, { recursive: true, force: true });
   }
 });
 
