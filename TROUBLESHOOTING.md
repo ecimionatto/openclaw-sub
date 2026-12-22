@@ -15,10 +15,10 @@ clawsub doctor --probe
 ```bash
 # Non-interactive device-auth flow — works over SSH, in CI, inside tmux/screen:
 claude setup-token
-# Or: claude login --print-link (copy URL, open in browser on another machine)
+# The command prints an OAuth token. Export it before subsequent clawsub calls:
+export CLAUDE_CODE_OAUTH_TOKEN=<token-printed-by-setup-token>
+# Persist it in ~/.bashrc or your systemd unit's [Service] Environment= block.
 ```
-
-If the browser never opens, set `BROWSER=` to suppress the auto-launch and copy the printed URL manually.
 
 ### Codex (`codex`)
 
@@ -31,9 +31,9 @@ codex login --device-auth
 ### Gemini / `agy`
 
 ```bash
-NO_BROWSER=true agy auth
-# Or:
-NO_BROWSER=true gemini auth
+NO_BROWSER=true gemini
+# Or via the agy alias:
+NO_BROWSER=true agy
 # Prints an auth URL. Open it in any browser and paste back the code.
 ```
 
@@ -54,8 +54,13 @@ loginctl show-user $USER | grep Linger
 # Expected: Linger=yes
 
 # 3. If clawsub reports "Failed to connect to bus: No such file or directory":
+
+# In a shell (e.g. ~/.bashrc) — shell substitution works here:
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-# Add this line to ~/.bashrc or your systemd unit's [Service] Environment= block.
+
+# In a systemd unit [Service] block — Environment= does NOT evaluate shell
+# substitution; use the %t specifier (expands to /run/user/<uid>) instead:
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
 
 # 4. Reload and start your user unit:
 systemctl --user daemon-reload
@@ -106,13 +111,17 @@ free -h
 #    7B at Q4 ≈ 4 GB, 13B at Q4 ≈ 8 GB, 70B at Q4 ≈ 40 GB
 ollama pull llama3.2:3b-instruct-q4_K_M   # 2 GB — fits in 4 GB RAM machines
 
-# 3. Set a RAM cap in /etc/systemd/system/ollama.service (or ~/.config/systemd/user/):
+# 3. Set a RAM cap in /etc/systemd/system/ollama.service (system unit):
+#    LimitRSS is not enforced on Linux — use MemoryMax= instead:
 [Service]
 Environment="OLLAMA_MAX_LOADED_MODELS=1"
-LimitRSS=6G
+MemoryMax=6G
 
-# 4. Reload:
+# 4. Reload (system unit):
 sudo systemctl daemon-reload && sudo systemctl restart ollama
+
+# For a user unit (~/.config/systemd/user/ollama.service), no sudo needed:
+systemctl --user daemon-reload && systemctl --user restart ollama
 ```
 
 If Ollama is not installed at all, `clawsub` will skip it in the failover chain — no error. Set `CLAWSUB_CHAIN=claude,codex` to exclude it explicitly.
@@ -130,22 +139,32 @@ clawsub doctor --probe
 # Re-authenticate the failing provider:
 claude setup-token          # Claude
 codex login --device-auth   # Codex
-NO_BROWSER=true agy auth    # Gemini / agy
+NO_BROWSER=true gemini      # Gemini
+NO_BROWSER=true agy         # agy alias
 ```
 
 ### Retired or sunset model
 
 If a provider's model has been retired, the CLI returns a `model_not_found` or `404` error. `clawsub doctor --probe` surfaces this as a yellow warning.
 
-**Fix:** Update the subscription CLI to its latest version:
+**Fix:** Select a supported replacement model first, then optionally update the CLI.
 
 ```bash
+# 1. Check which models the provider currently supports:
+#    Claude — see https://docs.anthropic.com/en/docs/about-claude/models
+#    Codex  — see https://platform.openai.com/docs/models
+#    Gemini — see https://ai.google.dev/gemini-api/docs/models
+
+# 2. Configure clawsub to use a supported model (example for Claude):
+clawsub config set claude.model claude-sonnet-4-5
+
+# 3. Optionally update the subscription CLI to its latest version:
 npm update -g @anthropic-ai/claude-code   # Claude Code
 npm update -g @openai/codex               # Codex
 npm update -g @google/gemini-cli          # Gemini
 ```
 
-Then re-run `clawsub doctor --probe` to confirm the model is reachable.
+Then re-run `clawsub doctor --probe` to confirm the replacement model is reachable.
 
 ### Stale baton after provider change
 

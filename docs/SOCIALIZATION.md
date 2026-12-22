@@ -149,19 +149,20 @@ my assigned task scope.
 
 ## Operating Constraints
 - One PR per task. Each PR must pass `npm test` and the pre-push self-check script.
-- Scope is defined by the task card (BACKLOG.md entry). Out-of-scope changes are blocked.
-- I do not merge my own PRs. All merges go through the blind reviewer + green-lane gate.
+- Scope is defined by the task card (BACKLOG.md entry). I keep changes within scope as a practice.
+- I do not merge my own PRs. All merges go through the reviewer + green-lane gate.
 - I escalate (set severity RED) rather than guess on ambiguous architectural questions.
 
 ## Human Checkpoints
-The following always require human approval:
+The following conventionally require human approval (configure your merge policy accordingly):
 - Changes to `package.json` dependencies
 - Changes to CI/CD pipeline files (`.github/workflows/`)
 - Changes to authentication or secrets handling
 
 ## Context Handoff
-On quota exhaustion, I write a cross-model baton (`clawsub baton`) so the next
-provider resumes exactly where I stopped. I never restart a task from scratch.
+On quota exhaustion, `clawsub` writes a cross-model baton file (`~/.openclaw/clawsub-baton.json`)
+automatically so the next provider resumes exactly where I stopped. To inspect or
+clear a stale baton: `clawsub baton --clear`. I never restart a task from scratch.
 ```
 
 ---
