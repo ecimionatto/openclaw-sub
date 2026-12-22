@@ -45,6 +45,42 @@ jobs:
           node-version: "^22.14.0"
       - run: node --test test/eval.test.mjs
 
+  # ── 3b. Cross-OS QA ──────────────────────────────────────────────────────
+  cross-os-qa:
+    name: Cross-OS QA (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm test
+      - run: node scripts/release-qa-gate.mjs
+
+  # ── 3c. Linux container QA ───────────────────────────────────────────────
+  linux-containers-qa:
+    name: Linux containers QA (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - node:22-bullseye
+          - node:22-bullseye-slim
+          - node:22-bookworm-slim
+          - node:22-alpine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Test packed tarball in clean-room Docker containers
+        run: bash scripts/linux-containers-qa.sh "${{ matrix.image }}"
+
   # ── 4. Gate: pre-release QA (tarball smoke + clean-room install) ─────────────
   release-qa-gate:
     name: Pre-release QA gate
@@ -59,7 +95,7 @@ jobs:
   # ── 5. Release: tag + GitHub Release + npm publish --tag next ─────────────
   release:
     name: Tag & Release
-    needs: [unit, docker-e2e, eval, release-qa-gate]
+    needs: [unit, docker-e2e, eval, cross-os-qa, linux-containers-qa, release-qa-gate]
     runs-on: ubuntu-latest
     permissions:
       contents: write

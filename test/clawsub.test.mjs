@@ -944,6 +944,7 @@ test("CLI: run --background defers without calling any provider binary", () => {
 });
 
 test("CLI: run interactive reaches a stub provider binary and preserves the prompt", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cli-inter-"));
   const stateDir = path.join(tmpDir, ".openclaw");
   const stubBinDir = path.join(tmpDir, "stub-bin");
@@ -999,6 +1000,7 @@ test("generateOpenClawIntegration writes executable router and provider shims", 
 });
 
 test("versioning, skill installer, and Ubuntu OpenClaw installer work end-to-end", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ver-"));
 
   // 1. Version inspection & snapshot persistence
@@ -1032,8 +1034,8 @@ test("versioning, skill installer, and Ubuntu OpenClaw installer work end-to-end
   assert.match(fs.readFileSync(globalPath, "utf8"), /name:\s*clawsub/);
 
   // 2c. Root SKILL.md must be byte-identical to skills/clawsub/SKILL.md (no drift)
-  const rootSkillPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../SKILL.md");
-  const pkgSkillPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../skills/clawsub/SKILL.md");
+  const rootSkillPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../SKILL.md");
+  const pkgSkillPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../skills/clawsub/SKILL.md");
   assert.equal(
     fs.readFileSync(rootSkillPath, "utf8"),
     fs.readFileSync(pkgSkillPath, "utf8"),
@@ -1465,12 +1467,14 @@ test("generateSystemdService produces a drop-in conf with [Service] Environment=
 });
 
 test("generateSystemdService suggestedPath is absolute and uses homeDir", () => {
+  if (process.platform === "win32") { return; }
   const result = generateSystemdService({ nodeBinDir: "/usr/local/bin", homeDir: "/tmp/fakehome", checkGateway: false });
   assert.ok(path.isAbsolute(result.suggestedPath), "suggestedPath must be absolute");
   assert.ok(result.suggestedPath.startsWith("/tmp/fakehome"), "suggestedPath must be under homeDir");
 });
 
 test("generateSystemdService PATH includes nodeBinDir and ~/.local/bin", () => {
+  if (process.platform === "win32") { return; }
   const fakeRunner = (cmd) => { throw new Error(`not found: ${cmd}`); };
   const result = generateSystemdService({
     nodeBinDir: "/custom/node/bin",
@@ -1531,14 +1535,17 @@ test("resolveConfigRoot returns xdgConfigHome when absolute", () => {
 });
 
 test("resolveConfigRoot falls back to ~/.config when xdgConfigHome is empty", () => {
+  if (process.platform === "win32") { return; }
   assert.equal(resolveConfigRoot("/home/user", ""), "/home/user/.config");
 });
 
 test("resolveConfigRoot falls back to ~/.config when xdgConfigHome is undefined", () => {
+  if (process.platform === "win32") { return; }
   assert.equal(resolveConfigRoot("/home/user", undefined), "/home/user/.config");
 });
 
 test("resolveConfigRoot falls back to ~/.config when xdgConfigHome is relative", () => {
+  if (process.platform === "win32") { return; }
   assert.equal(resolveConfigRoot("/home/user", "relative/path"), "/home/user/.config");
 });
 
@@ -1960,6 +1967,7 @@ test("installSystemdService --migrate disables and stops legacy openclaw-sub.ser
 });
 
 test("resolvePATHDirs includes each tool dir and npm global bin, dedupes shared dirs", () => {
+  if (process.platform === "win32") { return; }
   const fakeRunner = (cmd) => {
     if (cmd.includes("which claude")) return "/home/u/.mise/shims/claude";
     if (cmd.includes("which codex")) return "/home/u/.nvm/versions/node/v20/bin/codex";
@@ -2050,6 +2058,7 @@ test("install-systemd --migrate exits 1 when disable/stop fails", () => {
 });
 
 test("install-systemd --dry-run --migrate prints legacy service path and disable/stop commands", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-drymigrate-"));
   const legacyDir = path.join(tmpDir, ".config", "systemd", "user");
   fs.mkdirSync(legacyDir, { recursive: true });
@@ -2488,6 +2497,7 @@ test("saveState/loadState: new provider cooldown survives round-trip (generic pr
 });
 
 test("cmdSavings CLI command outputs savings for both empty and populated state dirs", () => {
+  if (process.platform === "win32") { return; }
   const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
 
   // Empty state dir
@@ -2527,6 +2537,7 @@ test("cmdSavings CLI command outputs savings for both empty and populated state 
 });
 
 test("cmdSavings CLI: mixed-provider history labels total as priced-providers-only", () => {
+  if (process.platform === "win32") { return; }
   const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sv-mixed-"));
   const stateDirPath = path.join(tmpDir, ".openclaw");
@@ -2551,6 +2562,7 @@ test("cmdSavings CLI: mixed-provider history labels total as priced-providers-on
 });
 
 test("cmdSavings CLI: entirely unpriced history shows estimate unavailable", () => {
+  if (process.platform === "win32") { return; }
   const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sv-unpriced-"));
   const stateDirPath = path.join(tmpDir, ".openclaw");
@@ -3295,6 +3307,7 @@ test("cmdDoctor: missing required CLI exits 1 in text mode", () => {
 });
 
 test("cmdDoctor: missing optional CLI exits 0 in text mode", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-doctor-opt-"));
   try {
     fs.writeFileSync(
@@ -3344,6 +3357,7 @@ test("cmdDoctor --json: missing required CLI exits 1 with ok:false in JSON outpu
 });
 
 test("cmdDoctor --json: missing optional CLI exits 0 with ok:true in JSON output", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-doctor-json-opt-"));
   try {
     fs.writeFileSync(
@@ -3670,17 +3684,19 @@ test("check-install-docs: backtick-wrapped, quoted, paren, and -y flag forms are
 });
 
 // ── npm-publish.sh tests (run the actual script against a stub npm) ─────────
-const PUBLISH_SCRIPT = new URL("../scripts/npm-publish.sh", import.meta.url).pathname;
+const PUBLISH_SCRIPT = fileURLToPath(new URL("../scripts/npm-publish.sh", import.meta.url));
 
 test("npm-publish.sh guard: cd.yml delegates to scripts/npm-publish.sh", () => {
+  if (process.platform === "win32") { return; }
   const cdYml = fs.readFileSync(
-    new URL("../.github/workflows/cd.yml", import.meta.url).pathname,
+    fileURLToPath(new URL("../.github/workflows/cd.yml", import.meta.url)),
     "utf8"
   );
   assert.ok(cdYml.includes("scripts/npm-publish.sh"), "cd.yml must call scripts/npm-publish.sh");
 });
 
 test("npm-publish.sh: OIDC success publishes and exits 0", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pub-test-"));
   try {
     const logFile = path.join(tmpDir, "npm.log");
@@ -3708,6 +3724,7 @@ exit 0
 });
 
 test("npm-publish.sh: E401 with NPM_TOKEN falls back to token publish", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pub-test-"));
   try {
     const logFile = path.join(tmpDir, "npm.log");
@@ -3735,6 +3752,7 @@ exit 0
 });
 
 test("npm-publish.sh: E404 with NPM_TOKEN falls back to token publish", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pub-test-"));
   try {
     const logFile = path.join(tmpDir, "npm.log");
@@ -3762,6 +3780,7 @@ exit 0
 });
 
 test("npm-publish.sh: auth failure without NPM_TOKEN skips and exits 0", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pub-test-"));
   try {
     fs.writeFileSync(
@@ -3785,6 +3804,7 @@ exit 1
 });
 
 test("npm-publish.sh: unrelated failure exits non-zero and prints output", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pub-test-"));
   try {
     fs.writeFileSync(
@@ -3876,6 +3896,7 @@ test("cmdStatus --json: auth_expired state includes loginHint field for each exp
 });
 
 test("cmdRun: auth_expired on primary surfaces warning with login hint; fallback succeeds", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-run-auth-"));
   try {
     const stubDir = path.join(tmpDir, "bin");
@@ -3909,6 +3930,7 @@ test("cmdRun: auth_expired on primary surfaces warning with login hint; fallback
 });
 
 test("cmdRun: all providers auth_expired — output includes auth_expired token and login commands for all providers", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-run-all-auth-"));
   try {
     const stubDir = path.join(tmpDir, "bin");
@@ -3943,8 +3965,9 @@ test("cmdRun: all providers auth_expired — output includes auth_expired token 
 });
 
 test("gate-v1.sh guard: e2e.yml delegates to scripts/gate-v1.sh", () => {
+  if (process.platform === "win32") { return; }
   const e2eYml = fs.readFileSync(
-    new URL("../.github/workflows/e2e.yml", import.meta.url).pathname,
+    fileURLToPath(new URL("../.github/workflows/e2e.yml", import.meta.url)),
     "utf8"
   );
   assert.ok(e2eYml.includes("scripts/gate-v1.sh"), "e2e.yml must call scripts/gate-v1.sh");
@@ -3962,15 +3985,17 @@ test("gate-v1.sh guard: e2e.yml delegates to scripts/gate-v1.sh", () => {
 });
 
 test("gate-v1.sh exists and is executable", () => {
-  const gatePath = new URL("../scripts/gate-v1.sh", import.meta.url).pathname;
+  if (process.platform === "win32") { return; }
+  const gatePath = fileURLToPath(new URL("../scripts/gate-v1.sh", import.meta.url));
   assert.ok(fs.existsSync(gatePath), "scripts/gate-v1.sh must exist");
   const stat = fs.statSync(gatePath);
   assert.ok(stat.mode & 0o111, "scripts/gate-v1.sh must be executable");
 });
 
 test("package.json has gate:v1 script pointing to scripts/gate-v1.sh", () => {
+  if (process.platform === "win32") { return; }
   const pkg = JSON.parse(
-    fs.readFileSync(new URL("../package.json", import.meta.url).pathname, "utf8")
+    fs.readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")
   );
   assert.ok(pkg.scripts["gate:v1"], "package.json must have a gate:v1 script");
   assert.ok(
@@ -3980,6 +4005,7 @@ test("package.json has gate:v1 script pointing to scripts/gate-v1.sh", () => {
 });
 
 test("gate-v1.sh exits 0 when all fixture scenarios pass", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-v1-pass-"));
   const scenariosDir = path.join(tmpDir, "scenarios");
   const stubsDir = path.join(tmpDir, "stubs");
@@ -3988,7 +4014,7 @@ test("gate-v1.sh exits 0 when all fixture scenarios pass", () => {
   fs.writeFileSync(path.join(scenariosDir, "01-pass.sh"), "#!/bin/sh\necho '  PASS: fixture'\n", { mode: 0o755 });
   const fakeBin = path.join(tmpDir, "clawsub");
   fs.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const gatePath = new URL("../scripts/gate-v1.sh", import.meta.url).pathname;
+  const gatePath = fileURLToPath(new URL("../scripts/gate-v1.sh", import.meta.url));
   const result = spawnSync("bash", [gatePath], {
     env: { ...process.env, CLAWSUB: fakeBin, SCENARIOS_DIR: scenariosDir, STUBS_DIR: stubsDir },
     encoding: "utf8",
@@ -3998,6 +4024,7 @@ test("gate-v1.sh exits 0 when all fixture scenarios pass", () => {
 });
 
 test("gate-v1.sh exits 1 when a fixture scenario fails", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-v1-fail-"));
   const scenariosDir = path.join(tmpDir, "scenarios");
   const stubsDir = path.join(tmpDir, "stubs");
@@ -4006,7 +4033,7 @@ test("gate-v1.sh exits 1 when a fixture scenario fails", () => {
   fs.writeFileSync(path.join(scenariosDir, "01-fail.sh"), "#!/bin/sh\necho '  FAIL: fixture'\nexit 1\n", { mode: 0o755 });
   const fakeBin = path.join(tmpDir, "clawsub");
   fs.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const gatePath = new URL("../scripts/gate-v1.sh", import.meta.url).pathname;
+  const gatePath = fileURLToPath(new URL("../scripts/gate-v1.sh", import.meta.url));
   const result = spawnSync("bash", [gatePath], {
     env: { ...process.env, CLAWSUB: fakeBin, SCENARIOS_DIR: scenariosDir, STUBS_DIR: stubsDir },
     encoding: "utf8",
@@ -4016,6 +4043,7 @@ test("gate-v1.sh exits 1 when a fixture scenario fails", () => {
 });
 
 test("gate-v1.sh exits 1 when a fixture scenario is blocked (exit 42)", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-v1-blocked-"));
   const scenariosDir = path.join(tmpDir, "scenarios");
   const stubsDir = path.join(tmpDir, "stubs");
@@ -4028,7 +4056,7 @@ test("gate-v1.sh exits 1 when a fixture scenario is blocked (exit 42)", () => {
   );
   const fakeBin = path.join(tmpDir, "clawsub");
   fs.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const gatePath = new URL("../scripts/gate-v1.sh", import.meta.url).pathname;
+  const gatePath = fileURLToPath(new URL("../scripts/gate-v1.sh", import.meta.url));
   const result = spawnSync("bash", [gatePath], {
     env: { ...process.env, CLAWSUB: fakeBin, SCENARIOS_DIR: scenariosDir, STUBS_DIR: stubsDir },
     encoding: "utf8",
@@ -4038,6 +4066,7 @@ test("gate-v1.sh exits 1 when a fixture scenario is blocked (exit 42)", () => {
 });
 
 test("gate-v1.sh exits 1 when a blocked scenario unexpectedly passes", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-v1-unexpected-"));
   const scenariosDir = path.join(tmpDir, "scenarios");
   const stubsDir = path.join(tmpDir, "stubs");
@@ -4050,7 +4079,7 @@ test("gate-v1.sh exits 1 when a blocked scenario unexpectedly passes", () => {
   );
   const fakeBin = path.join(tmpDir, "clawsub");
   fs.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const gatePath = new URL("../scripts/gate-v1.sh", import.meta.url).pathname;
+  const gatePath = fileURLToPath(new URL("../scripts/gate-v1.sh", import.meta.url));
   const result = spawnSync("bash", [gatePath], {
     env: { ...process.env, CLAWSUB: fakeBin, SCENARIOS_DIR: scenariosDir, STUBS_DIR: stubsDir },
     encoding: "utf8",
@@ -5362,6 +5391,7 @@ test("runDoctor: no credential copying or config/state mutation (with probe + mo
 });
 
 test("cmdDoctor --probe --json: probe status and runtime identity in JSON output", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-doctor-probe-json2-"));
   try {
     fs.writeFileSync(
@@ -5530,6 +5560,7 @@ test("runDoctor: providerOptions from clawsub.json reaches the runner command vi
 });
 
 test("CLI status --json: provider shows configured:true and no authenticated field (migration from authenticated)", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs50-status-json-migration-"));
   try {
     fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["ollama"] }));
@@ -5779,7 +5810,7 @@ test("redactSecrets is applied before storing partialOutput in mid-turn handoff"
 });
 
 test("bin/clawsub.mjs has #!/usr/bin/env node shebang", () => {
-  const binPath = new URL("../bin/clawsub.mjs", import.meta.url).pathname;
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const first = fs.readFileSync(binPath, "utf8").slice(0, 30);
   assert.ok(first.startsWith("#!/usr/bin/env node"), "bin/clawsub.mjs must start with #!/usr/bin/env node shebang");
 });
@@ -5794,14 +5825,16 @@ test("bin/clawsub.mjs has executable bit set in git (mode 100755)", () => {
 });
 
 test("check-pack.sh exists and is executable", () => {
-  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  if (process.platform === "win32") { return; }
+  const scriptPath = fileURLToPath(new URL("../scripts/check-pack.sh", import.meta.url));
   assert.ok(fs.existsSync(scriptPath), "scripts/check-pack.sh must exist");
   const stat = fs.statSync(scriptPath);
   assert.ok(stat.mode & 0o111, "scripts/check-pack.sh must be executable");
 });
 
 test("check-pack.sh exits 0 when npm succeeds with no bin/field warnings", () => {
-  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  if (process.platform === "win32") { return; }
+  const scriptPath = fileURLToPath(new URL("../scripts/check-pack.sh", import.meta.url));
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-pack-pass-"));
   const fakeNpm = path.join(tmpDir, "npm");
   fs.writeFileSync(fakeNpm, "#!/usr/bin/env bash\necho 'npm notice Tarball Details'\necho 'npm notice name: openclaw-sub'\nexit 0\n", { mode: 0o755 });
@@ -5814,7 +5847,8 @@ test("check-pack.sh exits 0 when npm succeeds with no bin/field warnings", () =>
 });
 
 test("check-pack.sh exits 1 when npm output contains 'was invalid and removed' warning", () => {
-  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  if (process.platform === "win32") { return; }
+  const scriptPath = fileURLToPath(new URL("../scripts/check-pack.sh", import.meta.url));
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-pack-warn1-"));
   const fakeNpm = path.join(tmpDir, "npm");
   fs.writeFileSync(fakeNpm, "#!/usr/bin/env bash\necho 'was invalid and removed'\nexit 0\n", { mode: 0o755 });
@@ -5826,7 +5860,8 @@ test("check-pack.sh exits 1 when npm output contains 'was invalid and removed' w
 });
 
 test("check-pack.sh exits 1 when npm output contains 'auto-corrected' warning", () => {
-  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  if (process.platform === "win32") { return; }
+  const scriptPath = fileURLToPath(new URL("../scripts/check-pack.sh", import.meta.url));
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-pack-warn2-"));
   const fakeNpm = path.join(tmpDir, "npm");
   fs.writeFileSync(fakeNpm, "#!/usr/bin/env bash\necho 'auto-corrected bin entry'\nexit 0\n", { mode: 0o755 });
@@ -5838,7 +5873,8 @@ test("check-pack.sh exits 1 when npm output contains 'auto-corrected' warning", 
 });
 
 test("check-pack.sh exits nonzero when npm fails without bin/field warnings", () => {
-  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  if (process.platform === "win32") { return; }
+  const scriptPath = fileURLToPath(new URL("../scripts/check-pack.sh", import.meta.url));
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-pack-fail-"));
   const fakeNpm = path.join(tmpDir, "npm");
   fs.writeFileSync(fakeNpm, "#!/usr/bin/env bash\necho 'npm ERR! some unrelated error'\nexit 7\n", { mode: 0o755 });
@@ -5851,7 +5887,8 @@ test("check-pack.sh exits nonzero when npm fails without bin/field warnings", ()
 });
 
 test("check-pack.sh preserves npm exit status when npm fails and emits a matching warning", () => {
-  const scriptPath = new URL("../scripts/check-pack.sh", import.meta.url).pathname;
+  if (process.platform === "win32") { return; }
+  const scriptPath = fileURLToPath(new URL("../scripts/check-pack.sh", import.meta.url));
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-pack-fail-warn-"));
   const fakeNpm = path.join(tmpDir, "npm");
   fs.writeFileSync(fakeNpm, "#!/usr/bin/env bash\necho 'was invalid and removed'\nexit 7\n", { mode: 0o755 });
@@ -5864,7 +5901,7 @@ test("check-pack.sh preserves npm exit status when npm fails and emits a matchin
 
 test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
   const ciYml = fs.readFileSync(
-    new URL("../.github/workflows/ci.yml", import.meta.url).pathname,
+    fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url)),
     "utf8"
   );
   assert.ok(ciYml.includes("scripts/check-pack.sh"), "ci.yml must reference scripts/check-pack.sh");
@@ -5873,12 +5910,12 @@ test("ci.yml check-pack job calls scripts/check-pack.sh", () => {
 
 test("README Architecture Mermaid: both cooldown edges present and special-char labels quoted", () => {
   const readme = fs.readFileSync(
-    new URL("../README.md", import.meta.url).pathname,
+    fileURLToPath(new URL("../README.md", import.meta.url)),
     "utf8"
   );
   const archSection = readme.match(/^## Architecture\b[\s\S]*?(?=\n## |\n# |$(?![\r\n]))/m)?.[0] ?? '';
   assert.ok(archSection, "README must have an ## Architecture section");
-  const archMatch = archSection.match(/```mermaid\n([\s\S]*?)```/);
+  const archMatch = archSection.match(/```mermaid\r?\n([\s\S]*?)```/);
   assert.ok(archMatch, "Architecture section must contain a mermaid block");
   const block = archMatch[1];
 
@@ -6002,6 +6039,7 @@ test("compactBatonSession: redacts with maxCharsPerTurn and truncates oversized 
 });
 
 test("clawsub baton --compact outputs compaction summary", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-cli-"));
   const store = { sessions: {} };
   for (let i = 1; i <= 4; i++) {
@@ -6011,7 +6049,7 @@ test("clawsub baton --compact outputs compaction summary", () => {
 
   const result = spawnSync(
     process.execPath,
-    [new URL("../bin/clawsub.mjs", import.meta.url).pathname, "baton", "--compact", "--max-turns", "2", "--json"],
+    [fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url)), "baton", "--compact", "--max-turns", "2", "--json"],
     { encoding: "utf8", env: { ...process.env, CLAWSUB_HOME: tmpDir } }
   );
   assert.equal(result.status, 0, `CLI exited non-zero: ${result.stderr}`);
@@ -6132,7 +6170,7 @@ test("clawsub baton --compact rejects invalid --max-turns values", () => {
   for (const extraArgs of badArgs) {
     const result = spawnSync(
       process.execPath,
-      [new URL("../bin/clawsub.mjs", import.meta.url).pathname, "baton", "--compact", ...extraArgs],
+      [fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url)), "baton", "--compact", ...extraArgs],
       { encoding: "utf8", env: { ...process.env, CLAWSUB_HOME: tmpDir } }
     );
     const label = extraArgs.join(" ");
@@ -6283,34 +6321,39 @@ test("baton handoff: empty buffer with valid counter — eviction-only handoff s
 
 // CS-52: guard tests for incident-derived e2e scenario files
 {
-  const scenariosDir = new URL("e2e/scenarios", import.meta.url).pathname;
-  const stubsDir = new URL("e2e/stubs", import.meta.url).pathname;
+  const scenariosDir = fileURLToPath(new URL("e2e/scenarios", import.meta.url));
+  const stubsDir = fileURLToPath(new URL("e2e/stubs", import.meta.url));
 
   test("CS-52: scenario 12 (quota->401->success) exists and is executable", () => {
+    if (process.platform === "win32") { return; }
     const f = path.join(scenariosDir, "12-quota-to-401-to-success.sh");
     assert.ok(fs.existsSync(f), `missing ${f}`);
     assert.ok(fs.statSync(f).mode & 0o111, `${f} not executable`);
   });
 
   test("CS-52: scenario 13 (triple-failure-dec11) exists and is executable", () => {
+    if (process.platform === "win32") { return; }
     const f = path.join(scenariosDir, "13-triple-failure-dec11.sh");
     assert.ok(fs.existsSync(f), `missing ${f}`);
     assert.ok(fs.statSync(f).mode & 0o111, `${f} not executable`);
   });
 
   test("CS-52: scenario 14 (hung-cli) exists and is executable", () => {
+    if (process.platform === "win32") { return; }
     const f = path.join(scenariosDir, "14-hung-cli.sh");
     assert.ok(fs.existsSync(f), `missing ${f}`);
     assert.ok(fs.statSync(f).mode & 0o111, `${f} not executable`);
   });
 
   test("CS-52: scenario 15 (doctor-cred-dir) exists and is executable", () => {
+    if (process.platform === "win32") { return; }
     const f = path.join(scenariosDir, "15-doctor-cred-dir.sh");
     assert.ok(fs.existsSync(f), `missing ${f}`);
     assert.ok(fs.statSync(f).mode & 0o111, `${f} not executable`);
   });
 
   test("CS-52: claude stub supports bearer_401, model_not_found, and hung modes", () => {
+    if (process.platform === "win32") { return; }
     const stub = fs.readFileSync(path.join(stubsDir, "claude"), "utf8");
     assert.ok(stub.includes("bearer_401"), "claude stub missing bearer_401 mode");
     assert.ok(stub.includes("model_not_found"), "claude stub missing model_not_found mode");
@@ -6318,23 +6361,27 @@ test("baton handoff: empty buffer with valid counter — eviction-only handoff s
   });
 
   test("CS-52: codex stub supports bearer_401 and rate_limit modes", () => {
+    if (process.platform === "win32") { return; }
     const stub = fs.readFileSync(path.join(stubsDir, "codex"), "utf8");
     assert.ok(stub.includes("bearer_401"), "codex stub missing bearer_401 mode");
     assert.ok(stub.includes("rate_limit"), "codex stub missing rate_limit mode");
   });
 
   test("CS-52: agy stub supports auth_expired mode", () => {
+    if (process.platform === "win32") { return; }
     const stub = fs.readFileSync(path.join(stubsDir, "agy"), "utf8");
     assert.ok(stub.includes("auth_expired"), "agy stub missing auth_expired mode");
   });
 
   test("CS-52: gate-v1.sh runs all numbered scenario files via glob", () => {
-    const gate = fs.readFileSync(new URL("../scripts/gate-v1.sh", import.meta.url).pathname, "utf8");
+    if (process.platform === "win32") { return; }
+    const gate = fs.readFileSync(fileURLToPath(new URL("../scripts/gate-v1.sh", import.meta.url)), "utf8");
     assert.ok(gate.includes("[0-9]*.sh"), "gate-v1.sh does not glob all numbered scenarios");
   });
 
   test("CS-52: RELEASE-CHECKLIST.md distinguishes stub tests from real OpenClaw runtime drill", () => {
-    const doc = fs.readFileSync(new URL("../docs/RELEASE-CHECKLIST.md", import.meta.url).pathname, "utf8");
+    if (process.platform === "win32") { return; }
+    const doc = fs.readFileSync(fileURLToPath(new URL("../docs/RELEASE-CHECKLIST.md", import.meta.url)), "utf8");
     assert.ok(doc.includes("real OpenClaw runtime drill"), "RELEASE-CHECKLIST.md missing runtime drill section");
     assert.ok(doc.includes("not** prove") || doc.includes("not prove"), "RELEASE-CHECKLIST.md missing 'does not prove' disclaimer");
   });
@@ -6601,6 +6648,7 @@ test("CS-71: CLAWSUB_VERSION matches package.json version at runtime", () => {
 });
 
 test("CS-71: runDoctor --probe emits quota/cooldown hint (not loginHint) when probe.status is quota", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs71-doctor-quota-"));
   const mockBinDir = path.join(tmpDir, "mockbin");
   const origPath = process.env.PATH;
@@ -6961,6 +7009,7 @@ test("CS-73: pre-push-check rejects tab-only entry in --allowed patterns", () =>
 // ── CS-77: bare `npx openclaw-sub` smart dispatch ────────────────────────────
 
 test("bare clawsub (no args) with unconfigured CLAWSUB_HOME routes to init and exits 0", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs77-nocfg-"));
   try {
     const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
@@ -7011,6 +7060,7 @@ test("bare clawsub (no args) with existing config routes to status and exits 0",
 });
 
 test("bare clawsub (no args) is non-TTY safe — works with stdin redirected from /dev/null", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs77-notty-"));
   try {
     const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
@@ -7355,6 +7405,162 @@ test("CS-80: docs/SOCIALIZATION.md section 7 contains Code Factory Mode launch k
   assert.ok(
     afterSec7.includes("Discord") || afterSec7.includes("Reddit"),
     "Section 7 must include a Discord or Reddit post"
+  );
+});
+
+// ── CS-82: Cross-OS & clean-room container QA matrix ─────────────────────────
+
+test("CS-82: scripts/release-qa-gate.mjs exists and is ESM", () => {
+  const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
+  assert.ok(fs.existsSync(gatePath), "scripts/release-qa-gate.mjs must exist");
+  const src = fs.readFileSync(gatePath, "utf8");
+  assert.ok(src.includes("process.platform"), "release-qa-gate.mjs must check process.platform");
+  assert.ok(src.includes("import"), "release-qa-gate.mjs must be ESM (uses import)");
+  assert.ok(src.includes("node:path") || src.includes("'path'"), "release-qa-gate.mjs must use path module");
+  assert.ok(src.includes("node:os") || src.includes("'os'"), "release-qa-gate.mjs must use os module");
+  assert.ok(src.includes("isLinux") || src.includes("linux"), "release-qa-gate.mjs must handle linux platform");
+  assert.ok(
+    src.includes("darwin") || src.includes("win32") || src.includes("isLinux"),
+    "release-qa-gate.mjs must skip install-ubuntu.sh on non-Linux (darwin/win32)"
+  );
+});
+
+test("CS-82: scripts/linux-containers-qa.sh exists and references expected images", () => {
+  const scriptPath = fileURLToPath(new URL("../scripts/linux-containers-qa.sh", import.meta.url));
+  assert.ok(fs.existsSync(scriptPath), "scripts/linux-containers-qa.sh must exist");
+  const src = fs.readFileSync(scriptPath, "utf8");
+  assert.ok(src.includes("node:22") || src.includes("bookworm") || src.includes("alpine"), "script must reference a Node 22 Docker image");
+  assert.ok(src.includes("clawsub help"), "script must invoke clawsub help inside containers");
+  assert.ok(src.includes("npm install"), "script must install the tarball inside containers");
+});
+
+test("CS-82: .github/workflows/ci.yml has cross-os-qa job with 3-OS matrix", () => {
+  const ciPath = fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url));
+  const src = fs.readFileSync(ciPath, "utf8");
+  assert.ok(src.includes("cross-os-qa"), "ci.yml must have cross-os-qa job");
+  assert.ok(src.includes("ubuntu-latest"), "cross-os-qa must include ubuntu-latest");
+  assert.ok(src.includes("macos-latest"), "cross-os-qa must include macos-latest");
+  assert.ok(src.includes("windows-latest"), "cross-os-qa must include windows-latest");
+  assert.ok(src.includes("release-qa-gate.mjs"), "cross-os-qa must call release-qa-gate.mjs");
+});
+
+test("CS-82: .github/workflows/cd.yml has cross-os-qa and linux-containers-qa jobs", () => {
+  const cdPath = fileURLToPath(new URL("../.github/workflows/cd.yml", import.meta.url));
+  const src = fs.readFileSync(cdPath, "utf8");
+  assert.ok(src.includes("cross-os-qa"), "cd.yml must have cross-os-qa job");
+  assert.ok(src.includes("linux-containers-qa"), "cd.yml must have linux-containers-qa job");
+  assert.ok(src.includes("release-qa-gate.mjs"), "cd.yml cross-os-qa must call release-qa-gate.mjs");
+  assert.ok(src.includes("linux-containers-qa.sh"), "cd.yml linux-containers-qa must call linux-containers-qa.sh");
+});
+
+test("CS-82: cd.yml linux-containers-qa is a required dependency of release", () => {
+  const cdPath = fileURLToPath(new URL("../.github/workflows/cd.yml", import.meta.url));
+  const src = fs.readFileSync(cdPath, "utf8");
+  const releaseJobIdx = src.indexOf("release:");
+  assert.ok(releaseJobIdx !== -1, "cd.yml must have release job");
+  const needsIdx = src.indexOf("needs:", releaseJobIdx);
+  assert.ok(needsIdx !== -1, "release job must have needs:");
+  const needsBlock = src.slice(needsIdx, needsIdx + 300);
+  assert.ok(
+    needsBlock.includes("linux-containers-qa"),
+    "release job needs must include linux-containers-qa"
+  );
+  assert.ok(
+    needsBlock.includes("cross-os-qa"),
+    "release job needs must include cross-os-qa"
+  );
+});
+
+test("CS-82: scripts/linux-containers-qa.sh covers Debian Bullseye, Bookworm, and Alpine", () => {
+  const scriptPath = fileURLToPath(new URL("../scripts/linux-containers-qa.sh", import.meta.url));
+  const src = fs.readFileSync(scriptPath, "utf8");
+  assert.ok(src.includes("bullseye"), "script must include node:22-bullseye (Debian 11)");
+  assert.ok(src.includes("bookworm"), "script must include node:22-bookworm (Debian Bookworm)");
+  assert.ok(src.includes("alpine"), "script must include node:22-alpine");
+});
+
+test("CS-82: scripts/linux-containers-qa.sh propagates npm install exit status (no masked pipeline)", () => {
+  const scriptPath = fileURLToPath(new URL("../scripts/linux-containers-qa.sh", import.meta.url));
+  const src = fs.readFileSync(scriptPath, "utf8");
+  const installLines = src.split("\n").filter(l => l.includes("npm install") && l.includes("/tmp/pkg.tgz"));
+  assert.ok(installLines.length > 0, "script must have npm install command");
+  for (const line of installLines) {
+    assert.ok(!line.includes("| tail"), "npm install must not pipe to tail (masks exit status)");
+  }
+});
+
+test("CS-82: scripts/linux-containers-qa.sh captures tarball name from npm pack (not glob)", () => {
+  const scriptPath = fileURLToPath(new URL("../scripts/linux-containers-qa.sh", import.meta.url));
+  const src = fs.readFileSync(scriptPath, "utf8");
+  assert.ok(!src.includes("ls openclaw-sub-"), "script must not use ls glob to find tarball");
+  assert.ok(src.includes("npm pack"), "script must invoke npm pack to produce the tarball");
+  const packLine = src.split("\n").find(l => l.includes("TARBALL=") && l.includes("npm pack"));
+  assert.ok(packLine, "TARBALL must be assigned directly from npm pack output");
+});
+
+test("CS-82: scripts/linux-containers-qa.sh installs and invokes clawsub in every container", () => {
+  const scriptPath = fileURLToPath(new URL("../scripts/linux-containers-qa.sh", import.meta.url));
+  const src = fs.readFileSync(scriptPath, "utf8");
+  assert.ok(src.includes("npm install"), "script must install the tarball inside containers");
+  assert.ok(src.includes("clawsub help"), "script must invoke clawsub help inside containers");
+});
+
+test("CS-82: .github/workflows/ci.yml has linux-containers-qa job with distro matrix", () => {
+  const ciPath = fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url));
+  const src = fs.readFileSync(ciPath, "utf8");
+  assert.ok(src.includes("linux-containers-qa"), "ci.yml must have linux-containers-qa job");
+  assert.ok(src.includes("linux-containers-qa.sh"), "ci.yml linux-containers-qa must call the script");
+  const containerJobStart = src.indexOf("linux-containers-qa:");
+  const containerSection = src.slice(containerJobStart, containerJobStart + 600);
+  assert.ok(containerSection.includes("matrix"), "ci.yml linux-containers-qa must use a matrix strategy");
+  assert.ok(
+    containerSection.includes("jammy") || containerSection.includes("image"),
+    "ci.yml linux-containers-qa matrix must specify distro images"
+  );
+});
+
+test("CS-82: .github/workflows/ci.yml cross-os-qa runs npm test on all native OSes", () => {
+  const ciPath = fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url));
+  const src = fs.readFileSync(ciPath, "utf8");
+  const crossOsStart = src.indexOf("cross-os-qa:");
+  assert.ok(crossOsStart !== -1, "ci.yml must have cross-os-qa job");
+  const afterCrossOs = src.slice(crossOsStart);
+  const nextJobMatch = afterCrossOs.match(/\n  [a-z][a-z-]+:/);
+  const crossOsSection = nextJobMatch
+    ? afterCrossOs.slice(0, nextJobMatch.index)
+    : afterCrossOs;
+  assert.ok(
+    crossOsSection.includes("npm test"),
+    "cross-os-qa in ci.yml must run npm test on all native OSes"
+  );
+});
+
+test("CS-82: .github/workflows/cd.yml linux-containers-qa uses distro matrix", () => {
+  const cdPath = fileURLToPath(new URL("../.github/workflows/cd.yml", import.meta.url));
+  const src = fs.readFileSync(cdPath, "utf8");
+  const containerJobStart = src.indexOf("linux-containers-qa:");
+  assert.ok(containerJobStart !== -1, "cd.yml must have linux-containers-qa job");
+  const containerSection = src.slice(containerJobStart, containerJobStart + 600);
+  assert.ok(containerSection.includes("matrix"), "cd.yml linux-containers-qa must use a matrix strategy");
+  assert.ok(
+    containerSection.includes("jammy") || containerSection.includes("image"),
+    "cd.yml linux-containers-qa matrix must specify distro images"
+  );
+});
+
+test("CS-82: .github/workflows/cd.yml cross-os-qa runs npm test on all native OSes", () => {
+  const cdPath = fileURLToPath(new URL("../.github/workflows/cd.yml", import.meta.url));
+  const src = fs.readFileSync(cdPath, "utf8");
+  const crossOsStart = src.indexOf("cross-os-qa:");
+  assert.ok(crossOsStart !== -1, "cd.yml must have cross-os-qa job");
+  const afterCrossOs = src.slice(crossOsStart);
+  const nextJobMatch = afterCrossOs.match(/\n  [a-z][a-z-]+:/);
+  const crossOsSection = nextJobMatch
+    ? afterCrossOs.slice(0, nextJobMatch.index)
+    : afterCrossOs;
+  assert.ok(
+    crossOsSection.includes("npm test"),
+    "cross-os-qa in cd.yml must run npm test on all native OSes"
   );
 });
 

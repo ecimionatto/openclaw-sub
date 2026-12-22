@@ -198,7 +198,7 @@ function isInsideProviderCredDir(resolvedPath, homeDir) {
 function collectDirEntries(srcDir, destDir, entries, homeDir, credInodes) {
   for (const item of fs.readdirSync(srcDir, { withFileTypes: true })) {
     const srcPath = path.join(srcDir, item.name);
-    const destPath = path.join(destDir, item.name);
+    const destPath = `${destDir}/${item.name}`;
     if (item.isSymbolicLink()) continue;
     if (item.isDirectory()) {
       collectDirEntries(srcPath, destPath, entries, homeDir, credInodes);
@@ -249,7 +249,7 @@ function collectFiles({ stateDir, workspace, homeDir }) {
     const real = safeRealpath(src);
     if (!real || isInsideProviderCredDir(real, homeDir)) continue;
     if (credInodes.has(`${lstat.dev}:${lstat.ino}`)) continue;
-    entries.push({ src, dest: path.join("workspace", file) });
+    entries.push({ src, dest: `workspace/${file}` });
   }
 
   for (const dir of AGENT_DIRS) {
@@ -258,7 +258,8 @@ function collectFiles({ stateDir, workspace, homeDir }) {
     if (fs.lstatSync(src).isSymbolicLink()) continue;
     const realSrc = safeRealpath(src);
     if (!realSrc || isInsideProviderCredDir(realSrc, homeDir)) continue;
-    collectDirEntries(src, path.join("workspace", dir), entries, homeDir, credInodes);
+    const posixDir = dir.replace(/\\/g, "/");
+    collectDirEntries(src, `workspace/${posixDir}`, entries, homeDir, credInodes);
   }
 
   return entries;
@@ -343,15 +344,14 @@ export function listBackupContents({ archivePath }) {
 
 function validateManifestPath(destPath) {
   if (path.isAbsolute(destPath)) return false;
-  const normalized = path.normalize(destPath);
+  const posixPath = destPath.replace(/\\/g, "/");
+  const normalized = path.posix.normalize(posixPath);
   if (normalized.startsWith("..")) return false;
-  // reject any path with traversal sequences (must already be canonical)
-  if (destPath !== normalized) return false;
+  if (posixPath !== normalized) return false;
   if (CANONICAL_CONFIG_PATHS.has(normalized)) return true;
   if (normalized.startsWith("workspace/")) {
     const sub = normalized.slice("workspace/".length);
     if (!sub || sub.startsWith("..")) return false;
-    // restrict to supported agent files and directory trees only
     if (AGENT_FILES_SET.has(sub)) return true;
     for (const dir of AGENT_DIRS_ARCHIVE) {
       if (sub.startsWith(dir + "/")) return true;
@@ -364,7 +364,7 @@ function validateManifestPath(destPath) {
 function mapDestToAbsolute({ destPath, stateDir, workspace, homeDir }) {
   if (destPath === "manifest.json") return null;
   if (!validateManifestPath(destPath)) return null;
-  const normalized = path.normalize(destPath);
+  const normalized = path.posix.normalize(destPath.replace(/\\/g, "/"));
   if (normalized.startsWith("config/")) {
     const nameMap = {
       "clawsub-config.json": "clawsub.json",

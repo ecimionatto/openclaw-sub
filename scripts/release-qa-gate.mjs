@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 const VERSION = PKG.version;
+const isLinux = process.platform === "linux";
 
 const _qaArgs = process.argv.slice(2);
 const pkgRootArg = (() => { const i = _qaArgs.indexOf("--pkg-root"); return i !== -1 ? _qaArgs[i + 1] : null; })();
@@ -38,9 +39,10 @@ if (pkgRootArg) {
   const packResult = spawnSync("npm", ["pack", "--pack-destination", packDir], {
     cwd: ROOT,
     encoding: "utf8",
+    shell: process.platform === "win32",
   });
   if (packResult.status !== 0) {
-    fail(`npm pack failed:\n${packResult.stderr}`);
+    fail(`npm pack failed: ${packResult.error?.message ?? ""}\n${packResult.stderr}`);
     process.exit(1);
   }
   const tarballs = fs.readdirSync(packDir).filter((f) => f.endsWith(".tgz"));
@@ -57,23 +59,35 @@ if (pkgRootArg) {
   const installResult = spawnSync("npm", ["install", "--global", "--prefix", prefix, tgz], {
     cwd: ROOT,
     encoding: "utf8",
+    shell: process.platform === "win32",
     env: { ...process.env, npm_config_global: "true" },
   });
   if (installResult.status !== 0) {
-    fail(`npm install failed:\n${installResult.stderr}`);
+    fail(`npm install failed: ${installResult.error?.message ?? ""}\n${installResult.stderr}`);
     process.exit(1);
   }
   pass(`Installed to ${prefix}`);
 
   // Resolve the package root inside the prefix
-  pkgRoot = path.join(prefix, "lib", "node_modules", "openclaw-sub");
+  pkgRoot = process.platform === "win32"
+    ? path.join(prefix, "node_modules", "openclaw-sub")
+    : path.join(prefix, "lib", "node_modules", "openclaw-sub");
   if (!fs.existsSync(pkgRoot)) {
     fail(`Package root not found at ${pkgRoot}`);
     process.exit(1);
   }
 
   // clawsub binary path
-  clawsubBin = path.join(prefix, "bin", "clawsub");
+  if (process.platform === "win32") {
+    const cmdShim = path.join(prefix, "clawsub.cmd");
+    if (!fs.existsSync(cmdShim)) {
+      fail(`clawsub.cmd shim not found at ${cmdShim}`);
+      process.exit(1);
+    }
+    clawsubBin = path.join(pkgRoot, "bin", "clawsub.mjs");
+  } else {
+    clawsubBin = path.join(prefix, "bin", "clawsub");
+  }
 }
 
 // ── 3. Required package files ─────────────────────────────────────────────────
@@ -210,21 +224,26 @@ if (backupResult.status !== 0) {
   }
 }
 
-// ── 9. DRY_RUN=1 bash scripts/install-ubuntu.sh (isolated HOME) ──────────────
+// ── 9. DRY_RUN=1 bash scripts/install-ubuntu.sh (Linux only) ─────────────────
 section("DRY_RUN=1 bash scripts/install-ubuntu.sh");
-const ubuntuTmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-qa-ubuntu-home-"));
-const installShResult = spawnSync("bash", [path.join(pkgRoot, "scripts", "install-ubuntu.sh")], {
-  encoding: "utf8",
-  env: { ...process.env, DRY_RUN: "1", HOME: ubuntuTmpHome, CLAWSUB_HOME: ubuntuTmpHome },
-});
-if (installShResult.status === 0) {
-  pass("install-ubuntu.sh exits 0 (DRY_RUN=1)");
+if (isLinux) {
+  const ubuntuTmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-qa-ubuntu-home-"));
+  const installShResult = spawnSync("bash", [path.join(pkgRoot, "scripts", "install-ubuntu.sh")], {
+    encoding: "utf8",
+    env: { ...process.env, DRY_RUN: "1", HOME: ubuntuTmpHome, CLAWSUB_HOME: ubuntuTmpHome },
+  });
+  if (installShResult.status === 0) {
+    pass("install-ubuntu.sh exits 0 (DRY_RUN=1)");
+  } else {
+    fail(`install-ubuntu.sh exited ${installShResult.status}\n${installShResult.stderr}`);
+  }
+  try { fs.rmSync(ubuntuTmpHome, { recursive: true, force: true }); } catch { /* ignore */ }
 } else {
-  fail(`install-ubuntu.sh exited ${installShResult.status}\n${installShResult.stderr}`);
+  pass(`install-ubuntu.sh (skipped on non-Linux: ${process.platform} — darwin/win32)`);
 }
 
 // ── Cleanup ───────────────────────────────────────────────────────────────────
-for (const dir of [packDir, prefix, tmpHome, configuredHome, loopWorkspace, backupHome, ubuntuTmpHome].filter(Boolean)) {
+for (const dir of [packDir, prefix, tmpHome, configuredHome, loopWorkspace, backupHome].filter(Boolean)) {
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
 }
 

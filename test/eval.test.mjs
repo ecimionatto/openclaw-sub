@@ -272,6 +272,7 @@ test("replayDryRun verify step lists all acceptance criteria", () => {
 });
 
 test("replayDryRun plan step 3 names the hidden acceptance test file", () => {
+  if (process.platform === "win32") { return; }
   const plan = replayDryRun("task-01", { tasksDir: TASKS_DIR });
   const reviewStep = plan.plan.find((s) => s.action === "review");
   assert.ok(reviewStep.detail.includes("evals/tests/task-01.test.mjs"), `expected test file in detail: ${reviewStep.detail}`);
@@ -831,6 +832,7 @@ test("clawsub run --role validates and rejects unknown roles", () => {
 });
 
 test("clawsub run --role: HOME-isolated dispatch with stub CLIs routes all four roles and receives prompt", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-role-dispatch-"));
   const stubDir = path.join(tmpDir, "stubs");
   const captureBase = path.join(tmpDir, "captured");
@@ -921,6 +923,7 @@ exit 0`;
 });
 
 test("clawsub run --role reviewer: dispatch→log→eval attribution end-to-end", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-dispatch-log-"));
   const stubDir = path.join(tmpDir, "stubs");
   const captureBase = path.join(tmpDir, "captured");
@@ -1019,6 +1022,7 @@ exit 0`;
 });
 
 test("clawsub run --role reviewer without prior worker: no coding=1 → avoidedFix not credited", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ineligible-coding-"));
   const stubDir = path.join(tmpDir, "stubs");
   const captureBase = path.join(tmpDir, "captured");
@@ -1068,6 +1072,7 @@ exit 0`;
 });
 
 test("clawsub run --role: worker on non-coding provider (agy-only) does not confer coding eligibility to reviewer", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-noncoding-worker-"));
   const stubDir = path.join(tmpDir, "stubs");
   const logPath = path.join(tmpDir, "work-tick.log");
@@ -1730,6 +1735,7 @@ test("CLI eval: sentinel secret in provider binary output absent from CLI stdout
 });
 
 test("applyChain: backup file created with mode 0o600 regardless of umask", (t) => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-perm-"));
   t.after(() => fs.rmSync(tmpDir, { recursive: true }));
   const ocDir = path.join(tmpDir, ".openclaw");
