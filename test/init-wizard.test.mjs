@@ -505,11 +505,12 @@ test("planWizard: returns matrix and harnessContext without writing files", () =
 });
 
 test("CLI --wizard --dry-run: does not write files, exits 0, stubs authenticated probe success", () => {
+  if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome("cli-dryrun");
   const binDir = makeFakeBin(homeDir, "claude", "#!/bin/sh\nexit 0\n");
   const stateDir = path.join(homeDir, ".openclaw-sub");
 
-  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const bin = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const result = spawnSync(
     process.execPath,
     [bin, "init", "--wizard", "--dry-run", "--non-interactive", "--providers", "claude"],
@@ -520,7 +521,7 @@ test("CLI --wizard --dry-run: does not write files, exits 0, stubs authenticated
         ...process.env,
         HOME: homeDir,
         CLAWSUB_STATE_DIR: stateDir,
-        PATH: binDir + ":" + process.env.PATH,
+        PATH: binDir + path.delimiter + process.env.PATH,
       },
     }
   );
@@ -531,12 +532,13 @@ test("CLI --wizard --dry-run: does not write files, exits 0, stubs authenticated
 });
 
 test("CLI --wizard --dry-run: expired credential stubs auth failure, writes no files", () => {
+  if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome("cli-dryrun-expired");
   const binDir = makeFakeBin(homeDir, "claude", "#!/bin/sh\necho 'unauthorized: not logged in' >&2\nexit 1\n");
   fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
   const stateDir = path.join(homeDir, ".openclaw-sub");
 
-  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const bin = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const result = spawnSync(
     process.execPath,
     [bin, "init", "--wizard", "--dry-run", "--non-interactive", "--providers", "claude"],
@@ -547,7 +549,7 @@ test("CLI --wizard --dry-run: expired credential stubs auth failure, writes no f
         ...process.env,
         HOME: homeDir,
         CLAWSUB_STATE_DIR: stateDir,
-        PATH: binDir + ":" + process.env.PATH,
+        PATH: binDir + path.delimiter + process.env.PATH,
       },
     }
   );
@@ -561,7 +563,7 @@ test("CLI --wizard --json: probe error produces structured JSON on failure", () 
   // No provider dirs — all providers will fail auth
   const stateDir = path.join(homeDir, ".openclaw-sub");
 
-  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const bin = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const result = spawnSync(
     process.execPath,
     [bin, "init", "--wizard", "--json", "--non-interactive", "--providers", "claude"],
@@ -739,19 +741,20 @@ function makeFakeBin(dir, name, script) {
 }
 
 test("CLI --wizard --json: emits preview JSON line before success JSON line", () => {
+  if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome("cli-json-preview");
   const binDir = makeFakeBin(homeDir, "claude", "#!/bin/sh\nexit 0\n");
   fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
   const stateDir = path.join(homeDir, ".openclaw-sub");
 
-  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const bin = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const result = spawnSync(
     process.execPath,
     [bin, "init", "--wizard", "--json", "--non-interactive", "--providers", "claude"],
     {
       encoding: "utf8",
       timeout: 10000,
-      env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir, PATH: binDir + ":" + process.env.PATH },
+      env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir, PATH: binDir + path.delimiter + process.env.PATH },
     }
   );
 
@@ -767,14 +770,15 @@ test("CLI --wizard --json: emits preview JSON line before success JSON line", ()
 });
 
 test("CLI --wizard: valid credentials succeed and exit 0", () => {
+  if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome("cli-valid-creds");
   const binDir = makeFakeBin(homeDir, "claude", "#!/bin/sh\nexit 0\n");
   const stateDir = path.join(homeDir, ".openclaw-sub");
-  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const bin = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const result = spawnSync(
     process.execPath,
     [bin, "init", "--wizard", "--json", "--non-interactive", "--dry-run", "--providers", "claude"],
-    { encoding: "utf8", timeout: 10000, env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir, PATH: binDir + ":" + process.env.PATH } }
+    { encoding: "utf8", timeout: 10000, env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir, PATH: binDir + path.delimiter + process.env.PATH } }
   );
   assert.equal(result.status, 0, "expected exit 0 for valid creds; stderr: " + result.stderr);
   const lines = result.stdout.trim().split("\n").filter(Boolean);
@@ -783,14 +787,15 @@ test("CLI --wizard: valid credentials succeed and exit 0", () => {
 });
 
 test("CLI --wizard: expired credentials exit non-zero", () => {
+  if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome("cli-expired-creds");
   const binDir = makeFakeBin(homeDir, "claude", "#!/bin/sh\necho \"authentication failed\" >&2\nexit 1\n");
   const stateDir = path.join(homeDir, ".openclaw-sub");
-  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const bin = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const result = spawnSync(
     process.execPath,
     [bin, "init", "--wizard", "--json", "--non-interactive", "--providers", "claude"],
-    { encoding: "utf8", timeout: 10000, env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir, PATH: binDir + ":" + process.env.PATH } }
+    { encoding: "utf8", timeout: 10000, env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir, PATH: binDir + path.delimiter + process.env.PATH } }
   );
   assert.notEqual(result.status, 0, "expired creds should produce non-zero exit");
   const lines = result.stdout.trim().split("\n").filter(Boolean);
@@ -922,7 +927,7 @@ test("CLI --wizard --non-interactive: boolean --workspace does not throw", () =>
   fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
   const stateDir = path.join(homeDir, ".openclaw-sub");
 
-  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const bin = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   // Pass --workspace without a value — flag parser yields boolean true
   const result = spawnSync(
     process.execPath,
@@ -995,6 +1000,7 @@ test("sanitizeTask: target URL with credential query param has query string stri
 // "Probing N provider(s): claude, codex, ..." before running each probe.
 
 test("CS-81: non-interactive wizard probes all providers by default, PATH-isolated, completes successfully", () => {
+  if (process.platform === "win32") { return; }
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-probe-"));
   const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-fakebin-"));
   try {
@@ -1034,6 +1040,7 @@ test("CS-81: non-interactive wizard probes all providers by default, PATH-isolat
 });
 
 test("CS-81: wizard --providers filters scan to only the specified provider, PATH-isolated, completes successfully", () => {
+  if (process.platform === "win32") { return; }
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-filter-"));
   const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-fakebin2-"));
   try {

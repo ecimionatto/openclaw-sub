@@ -944,6 +944,7 @@ test("CLI: run --background defers without calling any provider binary", () => {
 });
 
 test("CLI: run interactive reaches a stub provider binary and preserves the prompt", () => {
+  if (process.platform === "win32") { return; }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cli-inter-"));
   const stateDir = path.join(tmpDir, ".openclaw");
   const stubBinDir = path.join(tmpDir, "stub-bin");
@@ -5914,7 +5915,7 @@ test("README Architecture Mermaid: both cooldown edges present and special-char 
   );
   const archSection = readme.match(/^## Architecture\b[\s\S]*?(?=\n## |\n# |$(?![\r\n]))/m)?.[0] ?? '';
   assert.ok(archSection, "README must have an ## Architecture section");
-  const archMatch = archSection.match(/```mermaid\n([\s\S]*?)```/);
+  const archMatch = archSection.match(/```mermaid\r?\n([\s\S]*?)```/);
   assert.ok(archMatch, "Architecture section must contain a mermaid block");
   const block = archMatch[1];
 
