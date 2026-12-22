@@ -384,6 +384,7 @@ the factory loop, run `clawsub loop init` to set up the factory loop.
 
 - [Technical Architecture & Failover Internals](docs/ARCHITECTURE.md)
 - [30-Day Cost Model & Benchmarks](docs/BENCHMARKS.md)
+- [Troubleshooting](TROUBLESHOOTING.md) — headless SSH OAuth, systemd D-Bus, WSL2, Ollama RAM, expired-auth recovery
 - [Terms of Use Guidance](docs/TERMS-OF-USE.md)
 - [Community & Launch Guide](docs/SOCIALIZATION.md) — includes [awesome-claude-code submission handoff](docs/SOCIALIZATION.md#awesome-claude-code)
 - [Agent Skill Definition](skills/clawsub/SKILL.md)
