@@ -26,7 +26,7 @@ const ADVERTISED_MODELS = {
 };
 // Models confirmed retired/removed by provider.
 const RETIRED_MODELS = {
-  claude: [],
+  claude: ["claude-instant-1"],
   codex: [],
   agy: [],
 };
@@ -192,7 +192,7 @@ function parseOllamaList(stdout) {
 }
 
 export function buildOllamaInventory(opts = {}) {
-  const { commandRunner } = opts;
+  const { commandRunner, explicitModels = [] } = opts;
   const checkedAt = new Date().toISOString();
   const expiry = new Date(Date.now() + INVENTORY_CACHE_MAX_AGE_MS).toISOString();
   const runner = commandRunner || runOllamaList;
@@ -221,6 +221,18 @@ export function buildOllamaInventory(opts = {}) {
     }
   } catch (err) {
     runnerError = sanitizeError(err.message);
+  }
+
+  // Apply explicit model selection identically to cloud provider path.
+  const explicitSet = new Set(explicitModels);
+  if (explicitSet.size > 0) {
+    const knownIds = new Set(models.map(m => m.id));
+    models = models.map(m => explicitSet.has(m.id) ? { ...m, explicitly_configured: true } : m);
+    for (const modelId of explicitSet) {
+      if (!knownIds.has(modelId)) {
+        models.push({ id: modelId, status: MODEL_STATUS.UNKNOWN, source: "explicit_config", checkedAt, expiry, explicitly_configured: true });
+      }
+    }
   }
 
   const systemResources = getSystemResources();
@@ -337,6 +349,19 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
     }
   }
 
+  // Include all non-retired account-entitled IDs not already in advertised or explicit lists.
+  for (const modelId of accountEntitledIds) {
+    if (!advertisedIds.includes(modelId) && !retiredIds.has(modelId) && !explicitSet.has(modelId)) {
+      models.push({
+        id: modelId,
+        status: MODEL_STATUS.ACCOUNT_ENTITLED,
+        source: "account_metadata",
+        checkedAt,
+        expiry,
+      });
+    }
+  }
+
   const entitlementDiscovery = !auth.configured
     ? "not_configured"
     : accountEntitledIds.size > 0
@@ -354,7 +379,7 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
     authDetail: auth.detail,
     models,
     checkedAt,
-    expiry,
+    expiry: advertisedExpiry,
     note: "Provider exposes no entitlement API via CLI; advertised models may not reflect account entitlement. Use --probe to runtime-verify.",
   };
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -245,7 +246,7 @@ test("buildCloudProviderInventory — no auth configured → advertised models s
   assert.ok(result.discoverySupported === false || result.discoverySupported === "unknown", `discoverySupported should be false or unknown, got ${result.discoverySupported}`);
   assert.equal(result.authConfigured, false);
   assert.ok(result.models.length > 0, "should include advertised models");
-  for (const m of result.models) {
+  for (const m of result.models.filter(m => m.note !== "Retired by provider")) {
     assert.equal(m.status, MODEL_STATUS.ADVERTISED);
     assert.equal(m.source, "provider_docs");
     assert.ok(m.checkedAt);
@@ -351,7 +352,7 @@ test("buildCloudProviderInventory — probe=true but no auth configured → no p
     probe: true,
     commandRunner: mockRunner,
   });
-  for (const m of result.models) {
+  for (const m of result.models.filter(m => m.note !== "Retired by provider")) {
     assert.equal(m.status, MODEL_STATUS.ADVERTISED, `model ${m.id} should remain advertised when not configured`);
     assert.equal(m.probeStatus, undefined);
   }
@@ -746,18 +747,55 @@ test("sanitizeError — redacts password: VALUE (space after colon)", () => {
   assert.ok(result.error.includes("[credential]"), "must use [credential] marker");
 });
 
-// ── getResolvedBinarySignature: installed vs absent ─────────────────────────
+// ── getResolvedBinarySignature: isolated fake-executable tests ───────────────
 
 test("getResolvedBinarySignature — absent binary returns 'not_installed'", () => {
-  const sig = getResolvedBinarySignature("__totally_nonexistent_binary_clawsub__");
-  assert.equal(sig, "not_installed");
+  if (process.platform === "win32") return;
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-fakepath-"));
+  const origPath = process.env.PATH;
+  try {
+    process.env.PATH = `${tmpBin}:${origPath}`;
+    const sig = getResolvedBinarySignature("myfake-clawsub-absent");
+    assert.equal(sig, "not_installed");
+  } finally {
+    process.env.PATH = origPath;
+    fs.rmSync(tmpBin, { recursive: true });
+  }
 });
 
-test("getResolvedBinarySignature — installed binary returns path:mtime:size string", () => {
-  const sig = getResolvedBinarySignature("node");
-  // Cross-platform: Unix paths start with /, Windows paths start with drive letter.
-  const pattern = process.platform === "win32" ? /^[a-zA-Z]:[\\].*:\d+:\d+$/ : /^\/.*:\d+:\d+$/;
-  assert.match(sig, pattern, "must include resolved path, mtime, and size");
+test("getResolvedBinarySignature — fake installed binary returns path:mtime:size string", () => {
+  if (process.platform === "win32") return;
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-fakepath-"));
+  const fakeExe = path.join(tmpBin, "myfake-clawsub-exe");
+  const origPath = process.env.PATH;
+  try {
+    fs.writeFileSync(fakeExe, "#!/bin/sh\necho ok\n", { mode: 0o755 });
+    process.env.PATH = `${tmpBin}:${origPath}`;
+    const sig = getResolvedBinarySignature("myfake-clawsub-exe");
+    assert.match(sig, /^\/.*:\d+:\d+$/, "installed: must include resolved path:mtime:size");
+  } finally {
+    process.env.PATH = origPath;
+    fs.rmSync(tmpBin, { recursive: true });
+  }
+});
+
+test("getResolvedBinarySignature — same-name executable replacement changes signature", () => {
+  if (process.platform === "win32") return;
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-fakepath-"));
+  const fakeExe = path.join(tmpBin, "myfake-clawsub-replace");
+  const origPath = process.env.PATH;
+  try {
+    fs.writeFileSync(fakeExe, "#!/bin/sh\necho v1\n", { mode: 0o755 });
+    process.env.PATH = `${tmpBin}:${origPath}`;
+    const sig1 = getResolvedBinarySignature("myfake-clawsub-replace");
+    // Replace with larger content to guarantee size change.
+    fs.writeFileSync(fakeExe, "#!/bin/sh\necho v2 replaced with more content here\n", { mode: 0o755 });
+    const sig2 = getResolvedBinarySignature("myfake-clawsub-replace");
+    assert.notEqual(sig1, sig2, "replacing executable must change signature");
+  } finally {
+    process.env.PATH = origPath;
+    fs.rmSync(tmpBin, { recursive: true });
+  }
 });
 
 // ── retired model fixture ───────────────────────────────────────────────────
@@ -765,7 +803,11 @@ test("getResolvedBinarySignature — installed binary returns path:mtime:size st
 test("buildCloudProviderInventory — retired models listed as UNAVAILABLE with note", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ret-"));
   const result = buildCloudProviderInventory("claude", { homeDir: tmpDir });
-  for (const m of result.models.filter(m => m.note === "Retired by provider")) {
+  const retiredModels = result.models.filter(m => m.note === "Retired by provider");
+  assert.ok(retiredModels.length > 0, "must have at least one retired model (claude-instant-1)");
+  const retiredIds = retiredModels.map(m => m.id);
+  assert.ok(retiredIds.includes("claude-instant-1"), "claude-instant-1 must appear in retired list");
+  for (const m of retiredModels) {
     assert.equal(m.status, MODEL_STATUS.UNAVAILABLE);
     assert.equal(m.source, "provider_docs");
   }
@@ -774,25 +816,32 @@ test("buildCloudProviderInventory — retired models listed as UNAVAILABLE with 
 
 // ── catalog deadline: advertised before cutoff, unknown after ───────────────
 
-test("buildCloudProviderInventory — advertised status when catalog is fresh (before 90-day cutoff)", () => {
+const CATALOG_DATE_MS = new Date("2026-12-01T00:00:00.000Z").getTime();
+const DAY_MS = 24 * 60 * 60 * 1000;
+const CATALOG_MAX_AGE_MS = 90 * DAY_MS;
+
+test("buildCloudProviderInventory — advertised immediately before 90-day cutoff; capped expiresAt", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cat-"));
-  const catalogDateMs = new Date("2026-12-01T00:00:00.000Z").getTime();
-  const freshNow = catalogDateMs + 1 * 24 * 60 * 60 * 1000;
+  // 1 ms before the 90-day cutoff.
+  const freshNow = CATALOG_DATE_MS + CATALOG_MAX_AGE_MS - 1;
   const result = buildCloudProviderInventory("claude", { homeDir: tmpDir, _nowMs: freshNow });
   const advertised = result.models.filter(m => m.status === MODEL_STATUS.ADVERTISED);
-  assert.ok(advertised.length > 0, "should have advertised models when catalog is fresh");
+  assert.ok(advertised.length > 0, "should have advertised models 1ms before catalog cutoff");
+  // Provider expiry must be capped at the 90-day catalog deadline.
+  const expectedExpiry = new Date(CATALOG_DATE_MS + CATALOG_MAX_AGE_MS).toISOString();
+  assert.equal(result.expiry, expectedExpiry, "provider expiry must be capped at the 90-day catalog deadline");
   fs.rmSync(tmpDir, { recursive: true });
 });
 
-test("buildCloudProviderInventory — unknown status when catalog is stale (after 90-day cutoff)", () => {
+test("buildCloudProviderInventory — unknown immediately after 90-day cutoff", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cat-"));
-  const catalogDateMs = new Date("2026-12-01T00:00:00.000Z").getTime();
-  const staleNow = catalogDateMs + 91 * 24 * 60 * 60 * 1000;
+  // 1 ms after the 90-day cutoff.
+  const staleNow = CATALOG_DATE_MS + CATALOG_MAX_AGE_MS + 1;
   const result = buildCloudProviderInventory("claude", { homeDir: tmpDir, _nowMs: staleNow });
   for (const m of result.models.filter(m => m.source === "provider_docs")) {
     assert.ok(
       m.status === MODEL_STATUS.UNKNOWN || m.status === MODEL_STATUS.UNAVAILABLE,
-      `expected unknown/unavailable for stale catalog, got ${m.status} for ${m.id}`
+      `expected unknown/unavailable 1ms after cutoff, got ${m.status} for ${m.id}`
     );
   }
   fs.rmSync(tmpDir, { recursive: true });
@@ -816,9 +865,10 @@ test("buildAllInventory — both providers configured, probe count <= MAX_PROBE_
     probe: true,
     commandRunner: mockRunner,
   });
-  assert.ok(
-    probeCallCount <= MAX_PROBE_MODELS,
-    `probe calls ${probeCallCount} exceeded MAX_PROBE_MODELS ${MAX_PROBE_MODELS}`
+  assert.equal(
+    probeCallCount,
+    MAX_PROBE_MODELS,
+    `probe calls ${probeCallCount} must equal MAX_PROBE_MODELS ${MAX_PROBE_MODELS} when requests exceed the budget`
   );
   for (const id of ["claude", "codex"]) {
     const listedIds = new Set(result[id].models.map(m => m.id));
@@ -831,54 +881,29 @@ test("buildAllInventory — both providers configured, probe count <= MAX_PROBE_
 
 // ── sequential CLI model selection via cache: model B replaces model A ──────
 
-test("cache hit — requesting model B after model A shows only B, not both", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-seq-"));
-  const stateDir = path.join(tmpDir, "state");
-  fs.mkdirSync(stateDir, { recursive: true });
-
-  const cacheKey = getCacheKey("claude", tmpDir, "claude", "unconfigured");
-  const baseEntry = {
-    providerId: "claude",
-    discoverySupported: "unknown",
-    models: [
-      {
-        id: "claude-sonnet-4-5",
-        status: MODEL_STATUS.ADVERTISED,
-        source: "provider_docs",
-        checkedAt: new Date().toISOString(),
-        expiry: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-      },
-    ],
-    checkedAt: new Date().toISOString(),
-    expiry: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-  };
-  saveInventoryCache(stateDir, { [cacheKey]: baseEntry });
-
-  const loaded = loadInventoryCache(stateDir);
-  const cached = loaded[cacheKey];
-  assert.ok(cached, "cache entry should exist");
-
-  const explicitBSet = new Set(["my-custom-model-B"]);
-  const baseModels = cached.models.map(({ explicitly_configured: _, ...rest }) => rest);
-  const knownIds = new Set(baseModels.map(m => m.id));
-  const selectedModels = baseModels.map(m =>
-    explicitBSet.has(m.id) ? { ...m, explicitly_configured: true } : m
-  );
-  for (const modelId of explicitBSet) {
-    if (!knownIds.has(modelId)) {
-      selectedModels.push({
-        id: modelId,
-        status: MODEL_STATUS.UNKNOWN,
-        source: "explicit_config",
-        explicitly_configured: true,
-        checkedAt: cached.checkedAt,
-        expiry: cached.expiry,
-      });
-    }
+test("CLI — model B request does not leak model A from prior request or persisted cache", () => {
+  if (process.platform === "win32") return;
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cli-seq-"));
+  const binPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../bin/clawsub.mjs");
+  const env = { ...process.env, CLAWSUB_HOME: tmpHome, HOME: tmpHome };
+  try {
+    // First request: --model my-model-A
+    spawnSync(process.execPath, [binPath, "models", "claude", "--model", "my-model-A", "--json"], {
+      encoding: "utf8", env, timeout: 15_000,
+    });
+    // Second request: --model my-model-B
+    const r2 = spawnSync(process.execPath, [binPath, "models", "claude", "--model", "my-model-B", "--json"], {
+      encoding: "utf8", env, timeout: 15_000,
+    });
+    const output2 = JSON.parse(r2.stdout || "{}");
+    const ids2 = (output2.claude?.models || []).map(m => m.id);
+    assert.ok(ids2.includes("my-model-B"), "model B must appear in second response");
+    assert.ok(!ids2.includes("my-model-A"), "model A must not appear in second response");
+    // Also verify the persisted cache does not contain model A.
+    const cache = loadInventoryCache(tmpHome);
+    const cachedIds = Object.values(cache).flatMap(e => (e.models || []).map(m => m.id));
+    assert.ok(!cachedIds.includes("my-model-A"), "model A must not persist in discovery cache");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true });
   }
-
-  const resultIds = selectedModels.map(m => m.id);
-  assert.ok(resultIds.includes("my-custom-model-B"), "model B must be listed");
-  assert.ok(!resultIds.includes("my-custom-model-A"), "model A must not appear when not in current selection or cache");
-  fs.rmSync(tmpDir, { recursive: true });
 });
