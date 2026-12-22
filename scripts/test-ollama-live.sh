@@ -86,7 +86,10 @@ CLAUDE_EOF
 chmod +x "$FAKE_BIN_DIR/claude"
 
 FAILOVER_OUTPUT=$(timeout "$TIMEOUT" env PATH="$FAKE_BIN_DIR:$PATH" node "$CLAWSUB" run "$PROMPT" 2>&1) || fail "failover run exited non-zero"
-echo "$FAILOVER_OUTPUT" | grep -iq "pong" || fail "Expected 'PONG' in failover output, got: $FAILOVER_OUTPUT"
+# Verify failover occurred: dispatch must show provider=ollama (not claude).
+# We do not assert the model's exact response text — smollm2:135m is a 135M-param
+# model that may not reliably echo back "PONG", especially on a warm second call.
+echo "$FAILOVER_OUTPUT" | grep -iq "provider=ollama" || fail "Expected failover to provider=ollama, got: $FAILOVER_OUTPUT"
 rm -rf "$FAKE_BIN_DIR"
 log "PASS: cloud-quota failover to ollama."
 
