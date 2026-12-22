@@ -50,6 +50,40 @@ jobs:
           node-version: "22"
       - run: bash scripts/check-pack.sh
 
+  local-model-ollama-qa:
+    name: Local-model Ollama QA (smollm2:135m)
+    runs-on: ubuntu-latest
+    env:
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_TEST_MODEL: "smollm2:135m"
+      CLAWSUB_OLLAMA_TEST_TIMEOUT: "120"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache Ollama models
+        uses: actions/cache@v4
+        with:
+          path: ~/.ollama
+          key: ollama-smollm2-135m-v1
+
+      - name: Install Ollama
+        run: curl -fsSL https://ollama.com/install.sh | sh
+
+      - name: Pull smollm2:135m (~270 MB)
+        run: |
+          ollama serve &
+          sleep 5
+          ollama pull smollm2:135m
+          kill %1 2>/dev/null || true
+
+      - name: Run live Ollama QA
+        timeout-minutes: 2
+        run: bash scripts/test-ollama-live.sh
+
   cross-os-qa:
     name: Cross-OS QA (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
