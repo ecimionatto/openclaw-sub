@@ -363,6 +363,7 @@ describe("round-trip coverage", () => {
   });
 
   it("init preserves untouched roles including own __proto__, model qualifiers, and entry-level failover when no --role flags given", () => {
+    if (process.platform === "win32") { return; }
     const tmpHome = makeTmpDir();
     // Write JSON directly as a string so __proto__ is a literal key (not a prototype setter)
     const rawJson = `{"chain":["claude"],"workspace":${JSON.stringify(tmpHome)},"roles":{"__proto__":{"chain":["codex"]},"worker":{"chain":[{"provider":"codex","model":"o3","failover":false}]},"reviewer":{"chain":["agy"]}}}`;

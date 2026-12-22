@@ -1,6 +1,30 @@
 # Code Factory Mode
 
-Run a fully autonomous software factory on your existing subscriptions — zero extra API bills.
+Run a fully autonomous software factory on the flat-rate AI subscriptions you already pay for — zero extra API bills.
+
+**You need 1+ subscription to start.** Claude OR Codex OR Gemini OR Ollama is enough to run the factory solo. Adding a 2nd subscription unlocks cross-provider failover and cross-family blind review (worker on one model family, reviewer on another).
+
+## Install by Platform
+
+**Linux (Ubuntu/Debian):**
+
+```bash
+CLAWSUB_CHAIN=claude bash <(curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh)
+# Replace 'claude' with 'codex', 'agy', or 'claude,codex' for multi-provider failover
+```
+
+**macOS:**
+
+```bash
+npx openclaw-sub   # wizard runs on first launch; uses whichever subscription CLI(s) you have installed
+```
+
+**Windows (WSL2):**
+
+```bash
+# Inside WSL2 Ubuntu shell:
+CLAWSUB_CHAIN=claude bash <(curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh)
+```
 
 ## 3-Command Setup
 
@@ -67,6 +91,20 @@ Your existing flat-rate subscriptions  ($0 extra API bills)
 ```
 
 `clawsub` runs standalone. You do not need Code Factory Mode to use it. When you are ready to wire up the factory loop, run `clawsub loop init` to initialize the scaffolding in your workspace.
+
+## How `loop-pack` Prevents Architectural Drift
+
+If you are evaluating Code Factory Mode and wondering *"won't unsupervised overnight agents make a mess of my codebase?"* — here is exactly how that is prevented.
+
+**Bounded, well-scoped single-PR chunks.** Each factory cycle pulls one task card from `BACKLOG.md` and opens exactly one PR. Task cards specify scope explicitly: which files may be touched, what the acceptance criteria are, and what is out of scope. As a recommended practice, `scripts/pre-push-check.sh` can be wired as a git hook to flag out-of-scope files before the diff reaches the reviewer — though enforcement is advisory, not automatic.
+
+**Separate reviewer invocation.** The reviewer agent is a separate `clawsub run` invocation. It receives the task card, PR description, and the diff — not the worker's internal reasoning chain. This structural separation reduces rationalization bias. Findings from the reviewer conventionally feed a severity label (`GREEN` / `YELLOW` / `RED`), which teams use to gate merges.
+
+**Recommended human checkpoints.** The green-lane policy is a *convention*, not an enforced gate. Teams typically auto-merge only `GREEN` PRs (low-risk, all tests pass, scope clean) and route `YELLOW` and `RED` to a human review queue. Changes to `package.json` dependencies, CI/CD pipeline files, and authentication handling are conventionally treated as `RED` regardless of reviewer findings — configure your merge policies accordingly.
+
+**One task, one PR per cycle.** Each cycle is a discrete, reviewable unit: one task → one branch → one PR → one reviewer verdict → one gate decision. The recommended practice is for agents to avoid chaining architectural changes across a single turn or accumulating unbounded scope, which keeps every PR independently auditable and rollback-safe.
+
+The result: interactive builders can audit every PR independently, roll back any single cycle without affecting others, and add or tighten scope constraints in `BACKLOG.md` at any time.
 
 ## See Also
 

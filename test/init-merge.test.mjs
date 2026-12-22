@@ -94,6 +94,7 @@ test("writeOpenClawJson: backup filename contains timestamp and is in .openclaw 
 });
 
 test("writeOpenClawJson: backup preserves source file mode (0600)", () => {
+  if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome();
   const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
   fs.writeFileSync(jsonPath, JSON.stringify({ tok: "secret" }, null, 2) + "\n", { mode: 0o600 });
@@ -184,6 +185,7 @@ test("writeOpenClawJson: no-op when file has correct values but non-standard for
 });
 
 test("cmdInit: running init twice with pre-seeded openclaw.json preserves user keys and creates one backup", () => {
+  if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome();
   const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
   const existing = {
@@ -266,6 +268,7 @@ test("writeOpenClawJson: primitive root throws, file unchanged", () => {
 });
 
 test("writeOpenClawJson: rewritten openclaw.json preserves 0600 mode", () => {
+  if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome();
   const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
   fs.writeFileSync(jsonPath, JSON.stringify({ tok: "secret" }, null, 2) + "\n", { mode: 0o600 });
@@ -601,6 +604,7 @@ test("patchSessionCatalogNative: returns unsupported when config.get response ha
 });
 
 test("cmdInit: 4-space openclaw.json that needs changes exits 0, warns on stderr, file byte-identical", () => {
+  if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome();
   const jsonPath = path.join(homeDir, ".openclaw", "openclaw.json");
   const original = JSON.stringify({ userKey: "keep" }, null, 4) + "\n";

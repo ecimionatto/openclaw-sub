@@ -7,7 +7,13 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh | bash
-#   # Or with version / chain options:
+#   # Or pick just the subscription(s) you have — 1 is enough to start:
+#   CLAWSUB_CHAIN=claude bash scripts/install-ubuntu.sh
+#   CLAWSUB_CHAIN=codex bash scripts/install-ubuntu.sh
+#   CLAWSUB_CHAIN=agy bash scripts/install-ubuntu.sh
+#   # Add a 2nd subscription to unlock cross-provider failover & cross-family review:
+#   CLAWSUB_CHAIN=claude,codex bash scripts/install-ubuntu.sh
+#   # Full options:
 #   OPENCLAW_VERSION=latest CLAWSUB_CHAIN=claude,codex,agy bash scripts/install-ubuntu.sh
 # ==============================================================================
 set -euo pipefail

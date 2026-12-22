@@ -46,5 +46,8 @@ Node.js >= 18 built-ins only. `npx openclaw-sub` executes instantly with no inst
 ## Code Factory Mode (autonomous PR loop)
 Run `clawsub loop init` to set up an autonomous software factory on your subscriptions. See `docs/CODE-FACTORY.md` for architecture, role separation, and verifiable real-repo receipts.
 
+## Troubleshooting
+Headless SSH OAuth, Ubuntu systemd D-Bus / loginctl enable-linger, Windows WSL2 setup, Ollama host-RAM limits, and expired-auth / retired-model recovery (`clawsub doctor --probe`): see `TROUBLESHOOTING.md`.
+
 ## Repository
 https://github.com/ecimionatto/openclaw-sub

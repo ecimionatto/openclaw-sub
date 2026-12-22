@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { PROVIDERS, defaultCommandRunner, detectBinary } from "./providers.mjs";
 import { getDefaultStateDir } from "./state.mjs";
 
@@ -111,7 +112,7 @@ export function installSkill(opts = {}) {
   const workspace = opts.workspace || process.cwd();
   const homeDir = opts.homeDir || os.homedir();
   const defaultSource = path.resolve(
-    path.dirname(new URL(import.meta.url).pathname),
+    path.dirname(fileURLToPath(import.meta.url)),
     "../skills/clawsub/SKILL.md"
   );
   const sourcePath = opts.skillSourcePath || defaultSource;
