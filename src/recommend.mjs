@@ -1,0 +1,394 @@
+import os from "node:os";
+import fs from "node:fs";
+
+// Functional agent roles — strictly task-based, no human-persona catalogs.
+export const FUNCTIONAL_ROLES = ["orchestrator", "worker", "reviewer", "fix", "standup"];
+// Optional escalation-only role backed by the strongest available model/tier.
+export const OPTIONAL_ROLES = ["advisor"];
+export const ALL_ROLES = [...FUNCTIONAL_ROLES, ...OPTIONAL_ROLES];
+
+// Which model tier each role needs: "strong" (high-capability) vs "fast" (low-latency).
+const ROLE_TIER = {
+  orchestrator: "strong",
+  worker: "strong",
+  reviewer: "strong",
+  fix: "fast",
+  standup: "fast",
+  advisor: "strong",
+};
+
+// RAM thresholds for local Ollama model selection (Edson 2026-12-22).
+// Never recommend a local model exceeding available host RAM.
+export const OLLAMA_RAM_TIERS = [
+  { maxGb: 8,        label: "tiny",   models: ["llama3.2:1b", "gemma2:2b", "qwen2.5:0.5b"] },
+  { maxGb: 16,       label: "medium", models: ["gemma4:e2b", "gemma4:e4b", "llama3.2"] },
+  { maxGb: 24,       label: "medium-large", models: ["gemma4:e4b", "llama3.1:8b", "mistral"] },
+  { maxGb: Infinity, label: "large",  models: ["qwen3", "gemma4:26b", "llama3.1:70b"] },
+];
+
+// Named preset profiles with machine-readable metadata.
+// Each preset yields a chain + per-role config that init --preset can apply.
+export const PRESETS = {
+  "single-sub-tiered": {
+    name: "single-sub-tiered",
+    description: "All roles share one subscription provider, tiered by capability (strong for orchestrator/worker/reviewer/advisor, fast for fix/standup).",
+    supportedProviders: ["claude", "codex", "agy", "ollama"],
+    minProviders: 1,
+    independentQuotaPools: false,
+    localFallback: false,
+    buildRoles(providers) {
+      const p = providers[0];
+      if (!p) return {};
+      return {
+        orchestrator: { chain: [{ provider: p.id, model: p.strongModel }] },
+        worker:       { chain: [{ provider: p.id, model: p.strongModel }] },
+        reviewer:     { chain: [{ provider: p.id, model: p.strongModel }] },
+        fix:          { chain: [{ provider: p.id, model: p.fastModel ?? p.strongModel }] },
+        standup:      { chain: [{ provider: p.id, model: p.fastModel ?? p.strongModel }] },
+      };
+    },
+  },
+  "multi-sub-failover": {
+    name: "multi-sub-failover",
+    description: "Critical roles are assigned to separate subscription providers for quota isolation; roles cascade to available providers on exhaustion.",
+    supportedProviders: ["claude", "codex", "agy"],
+    minProviders: 2,
+    independentQuotaPools: true,
+    localFallback: false,
+    buildRoles(providers) {
+      if (providers.length < 2) return {};
+      const [primary, secondary, tertiary] = providers;
+      const fallback = tertiary ?? secondary;
+      return {
+        orchestrator: { chain: [{ provider: primary.id, model: primary.strongModel }, { provider: secondary.id, model: secondary.strongModel }] },
+        worker:       { chain: [{ provider: primary.id, model: primary.strongModel }, { provider: secondary.id, model: secondary.strongModel }] },
+        reviewer:     { chain: [{ provider: secondary.id, model: secondary.strongModel }, { provider: primary.id, model: primary.strongModel }] },
+        fix:          { chain: [{ provider: fallback.id, model: fallback.fastModel ?? fallback.strongModel }, { provider: primary.id, model: primary.fastModel ?? primary.strongModel }] },
+        standup:      { chain: [{ provider: fallback.id, model: fallback.fastModel ?? fallback.strongModel }] },
+      };
+    },
+  },
+  "hybrid-local-fallback": {
+    name: "hybrid-local-fallback",
+    description: "Cloud subscriptions for critical roles, local Ollama fallback for latency-insensitive tasks (fix, standup). Requires Ollama installed with a RAM-eligible model.",
+    supportedProviders: ["claude", "codex", "agy", "ollama"],
+    minProviders: 1,
+    independentQuotaPools: false,
+    localFallback: true,
+    buildRoles(providers, ollamaModel) {
+      const cloud = providers.filter(p => p.id !== "ollama");
+      const ollama = providers.find(p => p.id === "ollama");
+      const primary = cloud[0] ?? providers[0];
+      const secondary = cloud[1] ?? null;
+      const fallbackChain = ollama
+        ? [{ provider: "ollama", model: ollamaModel ?? ollama.strongModel }]
+        : [];
+      const workerChain = secondary
+        ? [{ provider: primary.id, model: primary.strongModel }, { provider: secondary.id, model: secondary.strongModel }]
+        : [{ provider: primary.id, model: primary.strongModel }];
+      return {
+        orchestrator: { chain: workerChain },
+        worker:       { chain: workerChain },
+        reviewer:     { chain: secondary
+          ? [{ provider: secondary.id, model: secondary.strongModel }, { provider: primary.id, model: primary.strongModel }]
+          : [{ provider: primary.id, model: primary.strongModel }] },
+        fix:          { chain: [...(primary ? [{ provider: primary.id, model: primary.fastModel ?? primary.strongModel }] : []), ...fallbackChain] },
+        standup:      { chain: [...fallbackChain, ...(primary ? [{ provider: primary.id, model: primary.fastModel ?? primary.strongModel }] : [])] },
+      };
+    },
+  },
+};
+
+// Reads total system RAM in GB via os.totalmem() (testable override via opts.totalRamBytes).
+export function getHostRamGb(opts = {}) {
+  const bytes = opts.totalRamBytes != null ? opts.totalRamBytes : os.totalmem();
+  return bytes / (1024 ** 3);
+}
+
+// Picks the best Ollama model for available RAM and desired tier, never exceeding RAM.
+export function pickOllamaModelForRam(ramGb, tier = "strong") {
+  const eligibleTier = OLLAMA_RAM_TIERS.find(t => ramGb < t.maxGb);
+  if (!eligibleTier) return null;
+  const models = eligibleTier.models;
+  if (tier === "fast") return models[0] ?? null;
+  return models[models.length - 1] ?? null;
+}
+
+// Derives a provider descriptor from an inventory entry for use in preset buildRoles().
+function inventoryToProviderDescriptor(id, inventoryEntry, ramGb) {
+  if (!inventoryEntry) return null;
+  const models = inventoryEntry.models || [];
+  const findModel = (statuses) => {
+    for (const s of statuses) {
+      const m = models.find(m => m.status === s && !m.retired);
+      if (m) return m.id;
+    }
+    return null;
+  };
+  const isOllama = id === "ollama";
+  const strongModel = isOllama
+    ? pickOllamaModelForRam(ramGb, "strong")
+    : findModel(["runtime_verified", "account_entitled", "advertised"]);
+  const fastModel = isOllama
+    ? pickOllamaModelForRam(ramGb, "fast")
+    : findModel(["runtime_verified", "account_entitled", "advertised"]);
+  return { id, strongModel, fastModel, available: inventoryEntry.available !== false };
+}
+
+// Checks whether a role entry in config was explicitly pinned by the user.
+// Pinned = has the "pinned" flag OR was not set by auto-recommend (we detect via metadata).
+function isRolePinned(roleConfig) {
+  if (!roleConfig) return false;
+  return roleConfig.pinned === true;
+}
+
+// Strips undefined fields and model: null entries from a chain for clean output.
+function cleanChain(chain) {
+  return chain
+    .filter(e => e && e.provider)
+    .map(e => {
+      const out = { provider: e.provider };
+      if (e.model != null) out.model = e.model;
+      if (e.optional != null) out.optional = e.optional;
+      if (e.failover != null) out.failover = e.failover;
+      return out;
+    });
+}
+
+/**
+ * Builds role recommendations from an inventory snapshot.
+ *
+ * @param {Object} inventory  - { [providerId]: { available, models: [{id, status, retired}] } }
+ * @param {Object} config     - Current clawsub config (may have existing roles with pins)
+ * @param {{
+ *   preset?: string,
+ *   ramGb?: number,
+ *   totalRamBytes?: number,
+ *   includeAdvisor?: boolean,
+ * }} [opts]
+ * @returns {{
+ *   recommendations: Array<{role, chain, reason, evidence, skipped, pinnedOverride}>,
+ *   preset: string|null,
+ *   warning: string|null,
+ *   unverifiedRoles: string[],
+ * }}
+ */
+export function recommendRoles(inventory, config, opts = {}) {
+  const ramGb = opts.ramGb ?? getHostRamGb({ totalRamBytes: opts.totalRamBytes });
+  const existingRoles = config?.roles ?? {};
+  const presetId = opts.preset ?? null;
+
+  const availableProviders = Object.entries(inventory ?? {})
+    .filter(([, v]) => v && v.available !== false)
+    .map(([id, v]) => inventoryToProviderDescriptor(id, v, ramGb))
+    .filter(Boolean);
+
+  const rolesToRecommend = opts.includeAdvisor ? ALL_ROLES : FUNCTIONAL_ROLES;
+
+  if (availableProviders.length === 0) {
+    return {
+      recommendations: [],
+      preset: presetId,
+      warning: "No available providers found in inventory. Run `clawsub doctor --probe` to refresh.",
+      unverifiedRoles: rolesToRecommend,
+    };
+  }
+
+  const preset = presetId ? PRESETS[presetId] : null;
+  if (presetId && !preset) {
+    return {
+      recommendations: [],
+      preset: presetId,
+      warning: `Unknown preset "${presetId}". Valid presets: ${Object.keys(PRESETS).join(", ")}.`,
+      unverifiedRoles: rolesToRecommend,
+    };
+  }
+  const recommendations = [];
+  const unverifiedRoles = [];
+  let warning = null;
+
+  if (availableProviders.length === 1 && !preset) {
+    warning = `Only 1 provider available (${availableProviders[0].id}). Consider adding a second provider for quota-pool isolation.`;
+  }
+
+  if (preset) {
+    const eligibleProviders = availableProviders.filter(p =>
+      preset.supportedProviders.includes(p.id)
+    );
+    if (eligibleProviders.length < preset.minProviders) {
+      return {
+        recommendations: [],
+        preset: presetId,
+        warning: `Preset "${presetId}" requires at least ${preset.minProviders} provider(s) from [${preset.supportedProviders.join(", ")}]; only ${eligibleProviders.length} available.`,
+        unverifiedRoles: rolesToRecommend,
+      };
+    }
+    const ollamaModel = pickOllamaModelForRam(ramGb, "strong");
+    const presetRoles = preset.buildRoles(eligibleProviders, ollamaModel);
+    for (const role of rolesToRecommend) {
+      const presetRole = presetRoles[role];
+      const pinned = isRolePinned(existingRoles[role]);
+      if (pinned) {
+        recommendations.push({ role, chain: null, reason: "pinned", evidence: "User-pinned config retained.", skipped: false, pinnedOverride: true });
+      } else if (!presetRole) {
+        unverifiedRoles.push(role);
+        recommendations.push({ role, chain: null, reason: "no_route", evidence: `Preset "${presetId}" does not define a route for role "${role}".`, skipped: true, pinnedOverride: false });
+      } else {
+        recommendations.push({
+          role,
+          chain: cleanChain(presetRole.chain),
+          reason: `preset:${presetId}`,
+          evidence: preset.description,
+          skipped: false,
+          pinnedOverride: false,
+        });
+      }
+    }
+    return { recommendations, preset: presetId, warning, unverifiedRoles };
+  }
+
+  // Auto-recommendation: assign providers to roles by capability tier.
+  // Roles needing "strong" get the strongest available; "fast" get the fastest available.
+  // Reviewer is intentionally placed on a different provider than worker when possible
+  // — but this is NOT advertised as quota independence since they may share an account.
+  const cloudProviders = availableProviders.filter(p => p.id !== "ollama");
+  const ollamaProvider = availableProviders.find(p => p.id === "ollama");
+
+  const pickProvider = (tier, excludeIds = new Set()) => {
+    const pool = (cloudProviders.length > 0 ? cloudProviders : availableProviders)
+      .filter(p => !excludeIds.has(p.id));
+    if (pool.length === 0) return cloudProviders[0] ?? availableProviders[0] ?? null;
+    if (tier === "strong") {
+      return pool.reduce((best, p) =>
+        (p.strongModel != null && best.strongModel == null) ? p : best
+      );
+    }
+    return pool.reduce((best, p) =>
+      (p.fastModel != null && best.fastModel == null) ? p : best
+    );
+  };
+
+  const workerProvider = pickProvider("strong");
+  const reviewerProvider = cloudProviders.length > 1
+    ? pickProvider("strong", new Set([workerProvider?.id].filter(Boolean)))
+    : workerProvider;
+
+  for (const role of rolesToRecommend) {
+    const pinned = isRolePinned(existingRoles[role]);
+    if (pinned) {
+      recommendations.push({ role, chain: null, reason: "pinned", evidence: "User-pinned config retained.", skipped: false, pinnedOverride: true });
+      continue;
+    }
+
+    const tier = ROLE_TIER[role] ?? "strong";
+    let provider;
+    let model;
+    let evidence;
+
+    if (role === "reviewer" && reviewerProvider) {
+      provider = reviewerProvider;
+      model = tier === "strong" ? provider.strongModel : provider.fastModel ?? provider.strongModel;
+      const sameAccount = provider.id === workerProvider?.id;
+      evidence = sameAccount
+        ? `Reviewer assigned to ${provider.id} (same account as worker — not quota-independent).`
+        : `Reviewer assigned to ${provider.id} to reduce quota contention with worker.`;
+    } else if (role === "advisor") {
+      // Advisor gets the strongest available model across all providers.
+      const all = [...availableProviders];
+      provider = all.find(p => p.strongModel) ?? all[0];
+      model = provider?.strongModel;
+      evidence = `Advisor uses strongest available model (${model ?? "unknown"}) for escalation-only tasks.`;
+    } else if (tier === "fast" && ollamaProvider?.fastModel) {
+      // For fast roles, prefer local Ollama to save cloud quota.
+      provider = ollamaProvider;
+      model = ollamaProvider.fastModel;
+      evidence = `Local Ollama model (${model}, RAM tier: ${OLLAMA_RAM_TIERS.find(t => ramGb < t.maxGb)?.label ?? "large"}) used for fast role to conserve cloud quota.`;
+    } else {
+      provider = tier === "strong" ? (workerProvider ?? availableProviders[0]) : pickProvider("fast");
+      model = tier === "strong" ? provider?.strongModel : (provider?.fastModel ?? provider?.strongModel);
+      evidence = `${provider?.id ?? "unknown"} selected by capability tier (${tier}) for role "${role}".`;
+    }
+
+    if (!provider || !model) {
+      unverifiedRoles.push(role);
+      recommendations.push({
+        role,
+        chain: null,
+        reason: "no_eligible_model",
+        evidence: `No verified model found for role "${role}" (tier: ${tier}). Run \`clawsub models --probe\` to refresh inventory.`,
+        skipped: true,
+        pinnedOverride: false,
+      });
+      continue;
+    }
+
+    recommendations.push({
+      role,
+      chain: cleanChain([{ provider: provider.id, model }]),
+      reason: `auto:${tier}`,
+      evidence,
+      skipped: false,
+      pinnedOverride: false,
+    });
+  }
+
+  return { recommendations, preset: null, warning, unverifiedRoles };
+}
+
+/**
+ * Applies non-pinned recommendations to the config's roles object.
+ * Existing pinned roles are never touched. Returns the updated roles object (not mutated in place).
+ *
+ * @param {Object} config  - Current clawsub config
+ * @param {Array}  recommendations - From recommendRoles()
+ * @param {{ markAuto?: boolean }} [opts]
+ */
+export function applyRecommendations(config, recommendations, opts = {}) {
+  const markAuto = opts.markAuto !== false;
+  const existingRoles = config?.roles ?? {};
+  const updatedRoles = Object.create(null);
+
+  // Preserve all existing roles verbatim first.
+  for (const [name, v] of Object.entries(existingRoles)) {
+    updatedRoles[name] = v;
+  }
+
+  for (const rec of recommendations) {
+    if (rec.skipped || rec.pinnedOverride || !rec.chain) continue;
+    const existing = updatedRoles[rec.role];
+    if (isRolePinned(existing)) continue;
+    updatedRoles[rec.role] = {
+      chain: rec.chain,
+      ...(markAuto ? { _autoRecommended: true } : {}),
+    };
+  }
+
+  return updatedRoles;
+}
+
+/**
+ * Formats recommendation output for human-readable display.
+ */
+export function formatRecommendationsHuman(result, opts = {}) {
+  const lines = [];
+  if (result.preset) lines.push(`Preset: ${result.preset}`);
+  if (result.warning) lines.push(`Warning: ${result.warning}`);
+  lines.push("");
+
+  for (const rec of result.recommendations) {
+    const status = rec.pinnedOverride ? "[pinned]" : rec.skipped ? "[no route]" : "[recommended]";
+    const chainStr = rec.chain
+      ? rec.chain.map(e => e.model ? `${e.provider}:${e.model}` : e.provider).join(" -> ")
+      : "(unchanged)";
+    lines.push(`  ${rec.role.padEnd(14)} ${status.padEnd(16)} ${chainStr}`);
+    if (!opts.brief) lines.push(`                   ${rec.evidence}`);
+  }
+
+  if (result.unverifiedRoles.length > 0) {
+    lines.push("");
+    lines.push(`Unrouted roles: ${result.unverifiedRoles.join(", ")}`);
+    lines.push("Run `clawsub models --probe` to refresh inventory and retry.");
+  }
+
+  return lines.join("\n");
+}

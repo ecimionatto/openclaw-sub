@@ -13,6 +13,7 @@ import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../sr
 import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard, TIERED_PROVIDER_MODELS } from "../src/onboarding.mjs";
 import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation } from "../src/providers.mjs";
 import { buildAllInventory, buildProviderInventory, formatInventoryHuman, loadInventoryCache, saveInventoryCache, getCacheKey, getAuthSignature, getResolvedBinarySignature, isCacheStale } from "../src/inventory.mjs";
+import { PRESETS, recommendRoles, applyRecommendations, formatRecommendationsHuman } from "../src/recommend.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import {
@@ -61,6 +62,7 @@ Usage:
   clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
   clawsub doctor [--json] [--probe]
   clawsub models [--json] [--probe] [--model <id>] [provider...]
+  clawsub recommend [--preset <name>] [--apply] [--json]
   clawsub savings [--json] [--no-cost]
   clawsub eval [--cases <file>] [--models <list>] [--apply] [--dry-run] [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
@@ -1716,6 +1718,51 @@ function main() {
       process.exit(0);
     }
     console.log(formatInventoryHuman(inventory));
+    process.exit(0);
+  }
+
+  if (subcmd === "recommend") {
+    const stateDir = getDefaultStateDir();
+    const config = loadConfig(stateDir);
+    const presetArg = typeof flags.preset === "string" ? flags.preset.trim() : null;
+
+    if (presetArg && !PRESETS[presetArg]) {
+      console.error(`Error: Unknown preset "${presetArg}". Valid presets: ${Object.keys(PRESETS).join(", ")}.`);
+      process.exit(1);
+    }
+
+    // Build a lightweight inventory from cache (or empty if not yet probed).
+    const cache = loadInventoryCache(stateDir);
+    const inventorySnapshot = {};
+    for (const [id] of Object.entries(PROVIDERS)) {
+      const cacheKey = getCacheKey(id, stateDir, id);
+      const cached = Object.values(cache).find((_, k) => k === cacheKey) ??
+        Object.entries(cache).find(([k]) => k.startsWith(`${id}:`))?.[1] ?? null;
+      if (cached) {
+        inventorySnapshot[id] = cached;
+      }
+    }
+
+    const result = recommendRoles(inventorySnapshot, config, {
+      preset: presetArg ?? undefined,
+      includeAdvisor: Boolean(flags.advisor),
+    });
+
+    if (flags.apply) {
+      const updatedRoles = applyRecommendations(config, result.recommendations, { markAuto: true });
+      const updatedConfig = { ...config, roles: updatedRoles };
+      saveConfig(updatedConfig, stateDir);
+      if (!flags.json) console.log("✓ Recommendations applied to config.");
+    }
+
+    if (flags.json) {
+      console.log(JSON.stringify(result, null, 2));
+      process.exit(0);
+    }
+
+    console.log("🦞 clawsub recommend\n");
+    if (presetArg) console.log(`Preset: ${presetArg}\n`);
+    console.log(formatRecommendationsHuman(result, { brief: false }));
     process.exit(0);
   }
 
