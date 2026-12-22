@@ -755,7 +755,9 @@ test("getResolvedBinarySignature — absent binary returns 'not_installed'", () 
 
 test("getResolvedBinarySignature — installed binary returns path:mtime:size string", () => {
   const sig = getResolvedBinarySignature("node");
-  assert.match(sig, /^\/.*:\d+:\d+$/, "must include resolved path, mtime, and size");
+  // Cross-platform: Unix paths start with /, Windows paths start with drive letter.
+  const pattern = process.platform === "win32" ? /^[a-zA-Z]:[\\].*:\d+:\d+$/ : /^\/.*:\d+:\d+$/;
+  assert.match(sig, pattern, "must include resolved path, mtime, and size");
 });
 
 // ── retired model fixture ───────────────────────────────────────────────────

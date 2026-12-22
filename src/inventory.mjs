@@ -53,9 +53,12 @@ export function isCacheStale(entry, maxAgeMs = INVENTORY_CACHE_MAX_AGE_MS) {
 // Returns a resolved-binary signature (path + mtime + size) for cache-key use.
 export function getResolvedBinarySignature(binary) {
   try {
-    const res = spawnSync("which", [binary], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "pipe"] });
+    const whichCmd = process.platform === "win32" ? "where" : "which";
+    const res = spawnSync(whichCmd, [binary], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "pipe"] });
     if (res.status !== 0) return "not_installed";
-    const resolved = (res.stdout || "").trim();
+    // `where` on Windows may return multiple lines; take the first.
+    const resolved = (res.stdout || "").split(/\r?\n/)[0].trim();
+    if (!resolved) return "not_installed";
     const stat = fs.statSync(resolved);
     return `${resolved}:${Math.floor(stat.mtimeMs)}:${stat.size}`;
   } catch {
