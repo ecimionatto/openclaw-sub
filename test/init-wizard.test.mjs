@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -504,11 +505,12 @@ test("planWizard: returns matrix and harnessContext without writing files", () =
 });
 
 test("CLI --wizard --dry-run: does not write files, exits 0, stubs authenticated probe success", () => {
+  if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome("cli-dryrun");
   const binDir = makeFakeBin(homeDir, "claude", "#!/bin/sh\nexit 0\n");
   const stateDir = path.join(homeDir, ".openclaw-sub");
 
-  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const bin = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const result = spawnSync(
     process.execPath,
     [bin, "init", "--wizard", "--dry-run", "--non-interactive", "--providers", "claude"],
@@ -519,7 +521,7 @@ test("CLI --wizard --dry-run: does not write files, exits 0, stubs authenticated
         ...process.env,
         HOME: homeDir,
         CLAWSUB_STATE_DIR: stateDir,
-        PATH: binDir + ":" + process.env.PATH,
+        PATH: binDir + path.delimiter + process.env.PATH,
       },
     }
   );
@@ -530,12 +532,13 @@ test("CLI --wizard --dry-run: does not write files, exits 0, stubs authenticated
 });
 
 test("CLI --wizard --dry-run: expired credential stubs auth failure, writes no files", () => {
+  if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome("cli-dryrun-expired");
   const binDir = makeFakeBin(homeDir, "claude", "#!/bin/sh\necho 'unauthorized: not logged in' >&2\nexit 1\n");
   fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
   const stateDir = path.join(homeDir, ".openclaw-sub");
 
-  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const bin = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const result = spawnSync(
     process.execPath,
     [bin, "init", "--wizard", "--dry-run", "--non-interactive", "--providers", "claude"],
@@ -546,7 +549,7 @@ test("CLI --wizard --dry-run: expired credential stubs auth failure, writes no f
         ...process.env,
         HOME: homeDir,
         CLAWSUB_STATE_DIR: stateDir,
-        PATH: binDir + ":" + process.env.PATH,
+        PATH: binDir + path.delimiter + process.env.PATH,
       },
     }
   );
@@ -560,7 +563,7 @@ test("CLI --wizard --json: probe error produces structured JSON on failure", () 
   // No provider dirs — all providers will fail auth
   const stateDir = path.join(homeDir, ".openclaw-sub");
 
-  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const bin = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const result = spawnSync(
     process.execPath,
     [bin, "init", "--wizard", "--json", "--non-interactive", "--providers", "claude"],
@@ -738,19 +741,20 @@ function makeFakeBin(dir, name, script) {
 }
 
 test("CLI --wizard --json: emits preview JSON line before success JSON line", () => {
+  if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome("cli-json-preview");
   const binDir = makeFakeBin(homeDir, "claude", "#!/bin/sh\nexit 0\n");
   fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
   const stateDir = path.join(homeDir, ".openclaw-sub");
 
-  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const bin = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const result = spawnSync(
     process.execPath,
     [bin, "init", "--wizard", "--json", "--non-interactive", "--providers", "claude"],
     {
       encoding: "utf8",
       timeout: 10000,
-      env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir, PATH: binDir + ":" + process.env.PATH },
+      env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir, PATH: binDir + path.delimiter + process.env.PATH },
     }
   );
 
@@ -766,14 +770,15 @@ test("CLI --wizard --json: emits preview JSON line before success JSON line", ()
 });
 
 test("CLI --wizard: valid credentials succeed and exit 0", () => {
+  if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome("cli-valid-creds");
   const binDir = makeFakeBin(homeDir, "claude", "#!/bin/sh\nexit 0\n");
   const stateDir = path.join(homeDir, ".openclaw-sub");
-  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const bin = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const result = spawnSync(
     process.execPath,
     [bin, "init", "--wizard", "--json", "--non-interactive", "--dry-run", "--providers", "claude"],
-    { encoding: "utf8", timeout: 10000, env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir, PATH: binDir + ":" + process.env.PATH } }
+    { encoding: "utf8", timeout: 10000, env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir, PATH: binDir + path.delimiter + process.env.PATH } }
   );
   assert.equal(result.status, 0, "expected exit 0 for valid creds; stderr: " + result.stderr);
   const lines = result.stdout.trim().split("\n").filter(Boolean);
@@ -782,14 +787,15 @@ test("CLI --wizard: valid credentials succeed and exit 0", () => {
 });
 
 test("CLI --wizard: expired credentials exit non-zero", () => {
+  if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome("cli-expired-creds");
   const binDir = makeFakeBin(homeDir, "claude", "#!/bin/sh\necho \"authentication failed\" >&2\nexit 1\n");
   const stateDir = path.join(homeDir, ".openclaw-sub");
-  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const bin = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const result = spawnSync(
     process.execPath,
     [bin, "init", "--wizard", "--json", "--non-interactive", "--providers", "claude"],
-    { encoding: "utf8", timeout: 10000, env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir, PATH: binDir + ":" + process.env.PATH } }
+    { encoding: "utf8", timeout: 10000, env: { ...process.env, HOME: homeDir, CLAWSUB_STATE_DIR: stateDir, PATH: binDir + path.delimiter + process.env.PATH } }
   );
   assert.notEqual(result.status, 0, "expired creds should produce non-zero exit");
   const lines = result.stdout.trim().split("\n").filter(Boolean);
@@ -921,7 +927,7 @@ test("CLI --wizard --non-interactive: boolean --workspace does not throw", () =>
   fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
   const stateDir = path.join(homeDir, ".openclaw-sub");
 
-  const bin = path.resolve(new URL(".", import.meta.url).pathname, "../bin/clawsub.mjs");
+  const bin = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   // Pass --workspace without a value — flag parser yields boolean true
   const result = spawnSync(
     process.execPath,
@@ -987,4 +993,88 @@ test("sanitizeTask: target URL with credential query param has query string stri
     assert.ok(!task.target.url.includes("token=abc123secret"), "credential query param must be stripped from URL");
   }
   fs.rmSync(homeDir, { recursive: true, force: true });
+});
+
+// ── CS-81: wizard non-interactive subprocess probes all PROVIDERS by default ──
+// Uses `clawsub init --wizard` which routes to cmdInitWizard and outputs
+// "Probing N provider(s): claude, codex, ..." before running each probe.
+
+test("CS-81: non-interactive wizard probes all providers by default, PATH-isolated, completes successfully", () => {
+  if (process.platform === "win32") { return; }
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-probe-"));
+  const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-fakebin-"));
+  try {
+    // Install fake claude AND codex stubs that write invocation markers so we can prove both were actually executed
+    for (const name of ["claude", "codex"]) {
+      const markerFile = path.join(fakeBinDir, `${name}.invoked`);
+      const fakeScript = `#!/bin/sh\n> "${markerFile}"\necho '${name}-fake 1.0.0'\nexit 0\n`;
+      const fakePath = path.join(fakeBinDir, name);
+      fs.writeFileSync(fakePath, fakeScript);
+      fs.chmodSync(fakePath, 0o755);
+    }
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(
+      process.execPath,
+      [binPath, "init", "--wizard", "--non-interactive", "--dry-run"],
+      {
+        encoding: "utf8",
+        timeout: 30000,
+        env: { ...process.env, HOME: tmpHome, CLAWSUB_HOME: tmpHome, PATH: fakeBinDir },
+      }
+    );
+    assert.equal(result.status, 0, `wizard must exit 0 in dry-run with installed fake provider\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
+    // Verify stubs were actually executed (not just announced) by checking invocation markers
+    assert.ok(fs.existsSync(path.join(fakeBinDir, "claude.invoked")), "claude stub must be actually invoked during scan");
+    assert.ok(fs.existsSync(path.join(fakeBinDir, "codex.invoked")), "codex stub must be actually invoked (scan must not stop after claude)");
+    const out = result.stdout + result.stderr;
+    const probingLine = out.split("\n").find((l) => l.includes("Probing")) ?? "";
+    assert.ok(probingLine.includes("claude"), "probing line must list claude");
+    assert.ok(probingLine.includes("codex"), "probing line must list codex (scan must not stop after claude)");
+    assert.ok(probingLine.includes("ollama"), "probing line must include ollama (all PROVIDERS keys)");
+    assert.ok(out.includes("codex"), "codex must appear in probe results");
+    assert.ok(out.includes("ollama"), "ollama must appear in probe results");
+  } finally {
+    fs.rmSync(fakeBinDir, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("CS-81: wizard --providers filters scan to only the specified provider, PATH-isolated, completes successfully", () => {
+  if (process.platform === "win32") { return; }
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-filter-"));
+  const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-fakebin2-"));
+  try {
+    // Install fake claude AND codex stubs so we can prove --providers filtering excludes codex
+    for (const name of ["claude", "codex"]) {
+      const markerFile = path.join(fakeBinDir, `${name}.invoked`);
+      const fakeScript = `#!/bin/sh\n> "${markerFile}"\necho '${name}-fake 1.0.0'\nexit 0\n`;
+      const fakePath = path.join(fakeBinDir, name);
+      fs.writeFileSync(fakePath, fakeScript);
+      fs.chmodSync(fakePath, 0o755);
+    }
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(
+      process.execPath,
+      [binPath, "init", "--wizard", "--non-interactive", "--dry-run", "--providers", "claude"],
+      {
+        encoding: "utf8",
+        timeout: 30000,
+        env: { ...process.env, HOME: tmpHome, CLAWSUB_HOME: tmpHome, PATH: fakeBinDir },
+      }
+    );
+    assert.equal(result.status, 0, `wizard must exit 0 when only claude specified and installed\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
+    // Verify filtering: claude stub invoked, codex stub NOT invoked
+    assert.ok(fs.existsSync(path.join(fakeBinDir, "claude.invoked")), "claude stub must be invoked when --providers claude");
+    assert.ok(!fs.existsSync(path.join(fakeBinDir, "codex.invoked")), "codex stub must NOT be invoked when --providers claude");
+    const out = result.stdout + result.stderr;
+    const probingLine = out.split("\n").find((l) => l.includes("Probing")) ?? "";
+    assert.ok(probingLine.includes("claude"), "probing line must include claude when --providers claude");
+    assert.ok(!probingLine.includes("codex"), "probing line must NOT include codex when --providers claude");
+    assert.ok(probingLine.includes("1 provider"), "probing line must report exactly 1 provider");
+    assert.ok(out.indexOf("claude") !== out.lastIndexOf("claude"),
+      "claude must appear more than once — both in announcement and in probe result");
+  } finally {
+    fs.rmSync(fakeBinDir, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
 });

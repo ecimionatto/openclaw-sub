@@ -83,8 +83,10 @@ test("createBackup sets restrictive permissions on archive", () => {
 
   createBackup({ stateDir, workspace, outputPath, homeDir });
 
-  const stat = fs.statSync(outputPath);
-  assert.strictEqual(stat.mode & 0o777, 0o600, "archive should have mode 0600");
+  if (process.platform !== "win32") {
+    const stat = fs.statSync(outputPath);
+    assert.strictEqual(stat.mode & 0o777, 0o600, "archive should have mode 0600");
+  }
 });
 
 test("createBackup sets 0600 on archive even when file already exists at output path", () => {
@@ -96,8 +98,10 @@ test("createBackup sets 0600 on archive even when file already exists at output 
 
   createBackup({ stateDir, workspace, outputPath, homeDir });
 
-  const stat = fs.statSync(outputPath);
-  assert.strictEqual(stat.mode & 0o777, 0o600, "archive should have mode 0600 even when replacing existing file");
+  if (process.platform !== "win32") {
+    const stat = fs.statSync(outputPath);
+    assert.strictEqual(stat.mode & 0o777, 0o600, "archive should have mode 0600 even when replacing existing file");
+  }
 });
 
 test("createBackup redacts secrets by default", () => {
@@ -556,7 +560,9 @@ test("CLI backup creates archive in stateDir when no --output is given", () => {
   assert.strictEqual(result.status, 0, `CLI backup failed:\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
   const archives = fs.readdirSync(stateDir).filter((f) => f.startsWith("clawsub-backup-") && f.endsWith(".tar.gz"));
   assert.ok(archives.length > 0, "should create a backup archive in stateDir");
-  assert.strictEqual(fs.statSync(path.join(stateDir, archives[0])).mode & 0o777, 0o600, "archive must have mode 0600");
+  if (process.platform !== "win32") {
+    assert.strictEqual(fs.statSync(path.join(stateDir, archives[0])).mode & 0o777, 0o600, "archive must have mode 0600");
+  }
 
   const archivePath = path.join(stateDir, archives[0]);
   const contents = listBackupContents({ archivePath });
@@ -701,6 +707,7 @@ test("createBackup excludes hard links into provider cred dirs even with --inclu
 });
 
 test("createBackup 0600 on archive under permissive umask", () => {
+  if (process.platform === "win32") return;
   const tmp = tmpDir();
   const { stateDir, workspace, homeDir } = makeFixture(tmp);
   const outputPath = path.join(tmp, "backup-umask.tar.gz");
@@ -1302,6 +1309,7 @@ test("planRestore allows workspace under top-level OS symlink (macOS /tmp)", () 
   const tmp = tmpDir();
   const { stateDir, homeDir } = makeFixture(tmp);
 
+  if (process.platform === "win32") { return; }
   const workspaceBase = fs.mkdtempSync(path.join("/tmp", "clawsub-macos-"));
   const workspace = path.join(workspaceBase, "workspace");
   fs.mkdirSync(workspace, { recursive: true });
@@ -1577,6 +1585,7 @@ test("listManagedBackups skips directories and symlinks", () => {
 });
 
 test("pruneBackups surfaces removal errors and reports accurate counts", () => {
+  if (process.platform === "win32") { return; }
   if (process.getuid && process.getuid() === 0) return; // root bypasses chmod; skip
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-prune-err-"));
   const now = Date.now();

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { fileURLToPath } from "node:url";
 import { normalizeChain, KNOWN_PROVIDERS, loadConfig } from "../src/state.mjs";
 
 test("KNOWN_PROVIDERS contains expected provider ids", () => {
@@ -246,7 +247,7 @@ test("cmdInit --chain saves full entry objects and reloads without error", () =>
   try {
     execFileSync(
       process.execPath,
-      [new URL("../bin/clawsub.mjs", import.meta.url).pathname, "init", "--chain", "claude:opus,codex,agy?"],
+      [fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url)), "init", "--chain", "claude:opus,codex,agy?"],
       { env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir }, encoding: "utf8", cwd: tmpDir }
     );
     const saved = JSON.parse(fs.readFileSync(path.join(tmpDir, "clawsub.json"), "utf8"));
@@ -269,7 +270,7 @@ test("cmdInit --chain claude:opus,claude:sonnet saves distinct entries and reloa
   try {
     execFileSync(
       process.execPath,
-      [new URL("../bin/clawsub.mjs", import.meta.url).pathname, "init", "--chain", "claude:opus,claude:sonnet"],
+      [fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url)), "init", "--chain", "claude:opus,claude:sonnet"],
       { env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir }, encoding: "utf8", cwd: tmpDir }
     );
     const saved = JSON.parse(fs.readFileSync(path.join(tmpDir, "clawsub.json"), "utf8"));
@@ -288,7 +289,7 @@ test("cmdInit --chain with --no-failover saves failover=false and reloads correc
   try {
     execFileSync(
       process.execPath,
-      [new URL("../bin/clawsub.mjs", import.meta.url).pathname, "init", "--chain", "claude,codex", "--no-failover"],
+      [fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url)), "init", "--chain", "claude,codex", "--no-failover"],
       { env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir }, encoding: "utf8", cwd: tmpDir }
     );
     const saved = JSON.parse(fs.readFileSync(path.join(tmpDir, "clawsub.json"), "utf8"));
@@ -319,7 +320,7 @@ test("cmdInit --chain claude:opus,claude:sonnet --probe does not throw Duplicate
   try {
     execFileSync(
       process.execPath,
-      [new URL("../bin/clawsub.mjs", import.meta.url).pathname, "init", "--chain", "claude:opus,claude:sonnet", "--probe"],
+      [fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url)), "init", "--chain", "claude:opus,claude:sonnet", "--probe"],
       { env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir }, encoding: "utf8", stdio: "pipe", cwd: tmpDir }
     );
   } catch (err) {
@@ -335,7 +336,7 @@ test("cmdInit --chain claude:opus,claude:sonnet --probe does not throw Duplicate
 test("cmdInit without --chain preserves full chain entries from previous init", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-init-test-"));
   try {
-    const clawsubPath = new URL("../bin/clawsub.mjs", import.meta.url).pathname;
+    const clawsubPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
     const opts = { env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir }, encoding: "utf8", cwd: tmpDir };
     execFileSync(process.execPath, [clawsubPath, "init", "--chain", "claude:opus,claude:sonnet?"], opts);
     execFileSync(process.execPath, [clawsubPath, "init"], opts);
@@ -357,7 +358,7 @@ test("cmdInit without --chain preserves full chain entries from previous init", 
 test("cmdStatus shows chainEntries-based chain line and JSON output with key/model/optional/failover", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-status-test-"));
   try {
-    const clawsubPath = new URL("../bin/clawsub.mjs", import.meta.url).pathname;
+    const clawsubPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
     const opts = { env: { ...process.env, CLAWSUB_HOME: tmpDir, HOME: tmpDir }, encoding: "utf8", cwd: tmpDir };
     execFileSync(process.execPath, [clawsubPath, "init", "--chain", "claude:opus,claude:sonnet?", "--no-failover"], opts);
 

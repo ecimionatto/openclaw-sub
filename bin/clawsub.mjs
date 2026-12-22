@@ -61,7 +61,7 @@ Usage:
   clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
   clawsub doctor [--json] [--probe]
   clawsub models [--json] [--probe] [--model <id>] [provider...]
-  clawsub savings [--json]
+  clawsub savings [--json] [--no-cost]
   clawsub eval [--cases <file>] [--models <list>] [--apply] [--dry-run] [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
   clawsub eval replay --task <id> [--tasks-dir <dir>] [--json] --dry-run
@@ -82,10 +82,13 @@ Examples:
   clawsub version
   clawsub status
   clawsub doctor
+  clawsub savings                   # full report with estimated API-equivalent cost
+  clawsub savings --no-cost         # usage-only: turns, tokens, roles — no dollar figures
+  clawsub savings --no-cost --json  # machine-readable usage-only output
 `);
 }
 
-const BOOLEAN_FLAGS = new Set(["background"]);
+const BOOLEAN_FLAGS = new Set(["background", "no-cost"]);
 
 function parseFlags(argv) {
   const positional = [];
@@ -194,7 +197,7 @@ function cmdInitWizard(flags) {
   const VALID_PROVIDER_KEYS = new Set(Object.keys(PROVIDERS));
   const rawIds = flags.providers
     ? String(flags.providers).split(",").map((s) => s.trim()).filter((s) => s.length > 0)
-    : ["claude", "codex", "agy"];
+    : Object.keys(PROVIDERS);
   const unknownIds = rawIds.filter((id) => !VALID_PROVIDER_KEYS.has(id));
   const providerList = [...new Set(rawIds.filter((id) => VALID_PROVIDER_KEYS.has(id)))];
 
@@ -1096,7 +1099,8 @@ function cmdReset(targetProvider) {
 function cmdSavings(flags) {
   const stateDir = getDefaultStateDir();
   const state = loadState(stateDir);
-  const result = computeSavings(state.savings);
+  const noCost = !!flags["no-cost"];
+  const result = computeSavings(state.savings, { noCost });
 
   if (flags.json) {
     console.log(JSON.stringify(result, null, 2));
@@ -1110,29 +1114,29 @@ function cmdSavings(flags) {
   }
   console.log(`Total Turns Routed:  ${result.turnsTracked}`);
   console.log(`Days Tracked:        ${result.daysTracked}`);
-  const pricedCount = result.byProvider.filter((p) => p.pricingKnown).length;
-  const unpricedCount = result.byProvider.filter((p) => !p.pricingKnown).length;
-  if (pricedCount === 0) {
-    console.log(`Est. API-Equiv. Cost: unavailable (no pricing data for tracked providers)`);
-  } else if (unpricedCount > 0) {
-    console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (priced providers only; subscription fees & cache overhead excluded)`);
-  } else {
-    console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (subscription fees & cache overhead excluded)`);
-  }
-  if (pricedCount === 0) {
-    console.log(`Daily Average:        unavailable`);
-    console.log(`Monthly Projection:   unavailable\n`);
-  } else {
-    console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
-    console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
+  if (!noCost) {
+    const pricedCount = result.byProvider.filter((p) => p.pricingKnown).length;
+    const unpricedCount = result.byProvider.filter((p) => !p.pricingKnown).length;
+    if (pricedCount === 0) {
+      console.log(`Est. API-Equiv. Cost: unavailable (no pricing data for tracked providers)`);
+    } else if (unpricedCount > 0) {
+      console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (priced providers only; subscription fees & cache overhead excluded)`);
+    } else {
+      console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (subscription fees & cache overhead excluded)`);
+    }
+    if (pricedCount === 0) {
+      console.log(`Daily Average:        unavailable`);
+      console.log(`Monthly Projection:   unavailable\n`);
+    } else {
+      console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
+      console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
+    }
   }
   console.log("By Provider:");
   for (const p of result.byProvider) {
-    const savedStr = p.savedUsd !== null ? `$${p.savedUsd.toFixed(4)} est. API-equiv.` : "pricing unknown";
-    console.log(
-      `  • ${p.provider.padEnd(8)} (${p.label}): ${p.turnCount} turns, ` +
-        `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens → ${savedStr}`
-    );
+    const usageStr = `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens`;
+    const costStr = noCost ? "" : ` → ${p.savedUsd !== null ? `$${p.savedUsd.toFixed(4)} est. API-equiv.` : "pricing unknown"}`;
+    console.log(`  • ${p.provider.padEnd(8)} (${p.label}): ${p.turnCount} turns, ${usageStr}${costStr}`);
   }
   if (flags["by-role"]) {
     console.log("\nBy Role:");
