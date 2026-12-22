@@ -7907,8 +7907,19 @@ test("computeSavings noCost: default (no flag) still returns monetary fields", (
 
 function makeSavingsStateDir(providers = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs87-cli-"));
+  const cleanProviders = {};
+  const byRole = Object.create(null);
+  for (const [id, { roles, ...providerStats }] of Object.entries(providers)) {
+    cleanProviders[id] = providerStats;
+    if (roles) {
+      for (const [roleName, turnCount] of Object.entries(roles)) {
+        byRole[roleName] = { turnCount, promptChars: 0, responseChars: 0 };
+      }
+    }
+  }
   const savings = {
-    providers,
+    providers: cleanProviders,
+    ...(Object.keys(byRole).length > 0 ? { byRole } : {}),
     firstRecordedAt: new Date(Date.now() - 2 * 86_400_000).toISOString(),
     lastRecordedAt: new Date().toISOString(),
   };
@@ -7986,8 +7997,10 @@ test("CLI: clawsub savings --no-cost --by-role retains provider and role counts"
     });
     assert.equal(result.status, 0, `exit code must be 0; stderr: ${result.stderr}`);
     assert.ok(!result.stdout.includes("$"), "no dollar signs with --no-cost --by-role");
-    assert.ok(result.stdout.includes("7"), "provider turn count retained");
     assert.ok(result.stdout.includes("By Role"), "by-role section present");
+    assert.match(result.stdout, /coder\D+4/, "coder role appears with count 4");
+    assert.match(result.stdout, /reviewer\D+3/, "reviewer role appears with count 3");
+    assert.match(result.stdout, /claude\D+7/, "provider row reports 7 turns");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
