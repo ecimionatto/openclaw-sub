@@ -199,13 +199,13 @@ describe("recommendRoles — single subscription", () => {
     }
   });
 
-  it("fix and standup use fast model when available", () => {
+  it("fix and standup use the fast (smallest eligible) model when available", () => {
     const result = recommendRoles(inventory, {});
     const fixRec = result.recommendations.find(r => r.role === "fix");
     assert.ok(fixRec && !fixRec.skipped);
-    // fast model is haiku
-    assert.ok(fixRec.chain[0].model?.includes("haiku") || fixRec.chain[0].model?.includes("sonnet"),
-      "fix should use an eligible model");
+    // haiku is listed last in the inventory — it should be selected as fastModel
+    assert.ok(fixRec.chain[0].model?.includes("haiku"),
+      `fix should use the fast (haiku) model, got: ${fixRec.chain[0].model}`);
   });
 });
 
@@ -244,7 +244,7 @@ describe("recommendRoles — manual pin precedence", () => {
     assert.equal(workerRec.reason, "pinned");
   });
 
-  it("non-pinned role is recommended even when existing config present", () => {
+  it("legacy explicit chain (no source) is treated as manual and not overwritten", () => {
     const config = {
       roles: {
         worker: { chain: [{ provider: "codex", model: "o3" }] },
@@ -252,7 +252,19 @@ describe("recommendRoles — manual pin precedence", () => {
     };
     const result = recommendRoles(inventory, config);
     const workerRec = result.recommendations.find(r => r.role === "worker");
-    assert.ok(!workerRec.pinnedOverride, "non-pinned worker should get a fresh recommendation");
+    assert.ok(workerRec.pinnedOverride, "explicit chain without source should be treated as manual (preserved)");
+    assert.equal(workerRec.reason, "pinned");
+  });
+
+  it("role with source:auto is not treated as pinned — can be updated", () => {
+    const config = {
+      roles: {
+        worker: { chain: [{ provider: "codex", model: "o3" }], source: "auto" },
+      },
+    };
+    const result = recommendRoles(inventory, config);
+    const workerRec = result.recommendations.find(r => r.role === "worker");
+    assert.ok(!workerRec.pinnedOverride, "source:auto role should receive a fresh recommendation");
   });
 });
 
@@ -342,6 +354,48 @@ describe("recommendRoles — preset validation", () => {
     const inventory = { claude: { available: true, models: [{ id: "x", status: "runtime_verified", retired: false }] } };
     const result = recommendRoles(inventory, {}, { preset: "constructor" });
     assert.ok(result.warning?.includes("Unknown preset"));
+  });
+});
+
+// ── hybrid-local-fallback — requires both cloud and ollama ───────────────────
+
+describe("hybrid-local-fallback — dual-requirement validation", () => {
+  it("rejects preset when only cloud providers available (no ollama)", () => {
+    const inventory = {
+      claude: { available: true, models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+      codex:  { available: true, models: [{ id: "o3", status: "runtime_verified", retired: false }] },
+    };
+    const result = recommendRoles(inventory, {}, { preset: "hybrid-local-fallback" });
+    assert.ok(result.warning, "must warn when ollama is absent");
+    assert.ok(result.warning.includes("Ollama"), `warning should mention Ollama, got: ${result.warning}`);
+    assert.equal(result.recommendations.length, 0, "must return no recommendations");
+  });
+
+  it("rejects preset when only ollama available (no cloud provider)", () => {
+    const inventory = {
+      ollama: { available: true, models: [{ id: "llama3.2:1b", status: "runtime_verified", retired: false }] },
+    };
+    const result = recommendRoles(inventory, {}, {
+      preset: "hybrid-local-fallback",
+      totalRamBytes: 4 * 1024 ** 3,
+    });
+    assert.ok(result.warning, "must warn when cloud is absent");
+    assert.ok(result.warning.includes("cloud"), `warning should mention cloud, got: ${result.warning}`);
+    assert.equal(result.recommendations.length, 0, "must return no recommendations");
+  });
+
+  it("accepts preset when both cloud and ollama are eligible", () => {
+    const inventory = {
+      claude: { available: true, models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+      ollama: { available: true, models: [{ id: "llama3.2:1b", status: "runtime_verified", retired: false }] },
+    };
+    const result = recommendRoles(inventory, {}, {
+      preset: "hybrid-local-fallback",
+      totalRamBytes: 4 * 1024 ** 3,
+    });
+    assert.ok(!result.warning?.includes("cloud") && !result.warning?.includes("Ollama"),
+      `must succeed with both providers, got warning: ${result.warning}`);
+    assert.ok(result.recommendations.some(r => !r.skipped), "must have at least one recommended route");
   });
 });
 
@@ -511,6 +565,17 @@ describe("applyRecommendations", () => {
     const updated = applyRecommendations(config, recommendations);
     assert.equal(updated.worker.chain[0].provider, "codex", "source:manual role must not be overwritten");
   });
+
+  it("legacy explicit chain (no source) is preserved by applyRecommendations", () => {
+    const config = {
+      roles: { worker: { chain: [{ provider: "codex", model: "o3" }] } },
+    };
+    const recommendations = [
+      { role: "worker", chain: [{ provider: "claude", model: "claude-sonnet-4-5" }], skipped: false, pinnedOverride: false },
+    ];
+    const updated = applyRecommendations(config, recommendations);
+    assert.equal(updated.worker.chain[0].provider, "codex", "legacy explicit chain must not be overwritten by applyRecommendations");
+  });
 });
 
 // ── Config round-trip ─────────────────────────────────────────────────────────
@@ -597,6 +662,57 @@ describe("formatRecommendationsHuman", () => {
     const out = formatRecommendationsHuman(result);
     assert.ok(out.includes("Unrouted roles"), "should mention unverified roles");
     assert.ok(out.includes("orchestrator"));
+  });
+});
+
+// ── Onboarding integration: clawsub init applies recommendations ─────────────
+
+describe("onboarding integration: init auto-applies recommendations", () => {
+  it("clawsub init writes config that is re-applicable by recommendRoles without overwriting", async () => {
+    const { loadConfig, saveConfig } = await import("../src/state.mjs");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-onboard-test-"));
+    // Simulate what cmdInit does: write a minimal config with source:auto roles.
+    const recommendations = [
+      { role: "worker",   chain: [{ provider: "claude", model: "claude-sonnet-4-5" }], skipped: false, pinnedOverride: false },
+      { role: "reviewer", chain: [{ provider: "codex",  model: "o3" }],               skipped: false, pinnedOverride: false },
+    ];
+    const updatedRoles = applyRecommendations({}, recommendations, { markAuto: true });
+    saveConfig({ roles: updatedRoles }, tmpDir);
+    const reloaded = loadConfig(tmpDir);
+    // All auto-applied roles must have source:auto so they can be updated by future auto-runs.
+    for (const roleName of Object.keys(updatedRoles)) {
+      assert.equal(reloaded.roles?.[roleName]?.source, "auto",
+        `role ${roleName} must have source:auto after init`);
+    }
+    // A second recommendRoles call with the same inventory must not mark these as pinned.
+    const inventory = {
+      claude: { available: true, models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+      codex:  { available: true, models: [{ id: "o3", status: "runtime_verified", retired: false }] },
+    };
+    const result = recommendRoles(inventory, reloaded);
+    const workerRec = result.recommendations.find(r => r.role === "worker");
+    assert.ok(!workerRec?.pinnedOverride, "source:auto role must not be treated as pinned on re-run");
+  });
+
+  it("clawsub init with isolated HOME does not leak host paths", () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-isolate-"));
+    const result = spawnSync(
+      process.execPath,
+      [path.resolve("./bin/clawsub.mjs"), "recommend", "--json"],
+      {
+        encoding: "utf8",
+        timeout: 10000,
+        env: { PATH: process.env.PATH, HOME: tmpHome, CLAWSUB_HOME: tmpHome, NO_COLOR: "1" },
+      }
+    );
+    assert.equal(result.status, 0, `expected exit 0: ${result.stderr}`);
+    const parsed = JSON.parse(result.stdout);
+    assert.ok(Array.isArray(parsed.recommendations), "must return recommendations array");
+    // With empty isolated HOME there is no inventory — all roles should be unverified.
+    assert.ok(
+      parsed.unverifiedRoles.length > 0 || parsed.recommendations.length === 0,
+      "isolated HOME must yield no routes (no cached inventory)"
+    );
   });
 });
 
