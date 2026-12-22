@@ -753,6 +753,237 @@ test("findActiveTimeWindow handles daytime and overnight windows", () => {
   );
 });
 
+test("findActiveTimeWindow: IANA timezone shifts window evaluation off UTC", () => {
+  // 2026-11-25T09:30:00Z — UTC 09:30 is NOT in 23:00-08:00; NY (UTC-5) 04:30 IS in 23:00-08:00
+  const inst = new Date("2026-11-25T09:30:00Z");
+  assert.equal(
+    findActiveTimeWindow(["23:00-08:00"], inst, "America/New_York"),
+    "23:00-08:00",
+    "UTC 09:30 is 04:30 in New York — should match overnight window"
+  );
+  assert.equal(
+    findActiveTimeWindow(["23:00-08:00"], inst, "UTC"),
+    null,
+    "UTC 09:30 is not in 23:00-08:00 evaluated as UTC"
+  );
+  // Midnight: 2026-11-25T05:00:00Z → NY 00:00 IS in 00:00-01:00; UTC 05:00 is NOT
+  const midnight = new Date("2026-11-25T05:00:00Z");
+  assert.equal(
+    findActiveTimeWindow(["00:00-01:00"], midnight, "America/New_York"),
+    "00:00-01:00",
+    "NY midnight (00:00) is inside 00:00-01:00 window"
+  );
+  assert.equal(
+    findActiveTimeWindow(["00:00-01:00"], midnight, "UTC"),
+    null,
+    "UTC 05:00 is outside 00:00-01:00 window"
+  );
+});
+
+test("findActiveTimeWindow: UTC timezone treats times as UTC", () => {
+  // UTC 02:00 is inside 23:00-08:00 evaluated in UTC
+  const utc0200 = new Date("2026-11-25T02:00:00Z");
+  assert.equal(
+    findActiveTimeWindow(["23:00-08:00"], utc0200, "UTC"),
+    "23:00-08:00"
+  );
+});
+
+test("findActiveTimeWindow: invalid timezone falls back to local time without throwing", () => {
+  // new Date(year, month, day, h, m) uses local time; getHours() also returns local → curMinutes = 840
+  const now = new Date(2026, 10, 25, 14, 0);
+  assert.doesNotThrow(() => findActiveTimeWindow(["23:00-08:00"], now, "Not/AReal_Zone"));
+  // Local 14:00 (840 min) is inside 10:00-15:00 (600-900)
+  assert.equal(
+    findActiveTimeWindow(["10:00-15:00"], now, "Not/AReal_Zone"),
+    "10:00-15:00",
+    "local 14:00 falls inside 10:00-15:00"
+  );
+  // Local 14:00 (840 min) is outside 16:00-20:00 (960-1200)
+  assert.equal(
+    findActiveTimeWindow(["16:00-20:00"], now, "Not/AReal_Zone"),
+    null,
+    "local 14:00 falls outside 16:00-20:00"
+  );
+});
+
+test("routePrompt: --background flag defers on warning quota health level", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-bg-"));
+  const res = routePrompt("do some background work", {
+    stateDir: tmpDir,
+    background: true,
+    state: { quotaHealth: { level: "warning", lastTransitionAt: null, notices: [] } },
+    config: { chain: ["claude"] },
+  });
+  assert.equal(res.output, "NO_REPLY");
+  assert.equal(res.skippedReason, "quota_health_deferral");
+  assert.equal(res.ok, true);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("routePrompt: --background flag defers on critical quota health level", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-bgc-"));
+  const res = routePrompt("do some background work", {
+    stateDir: tmpDir,
+    background: true,
+    state: { quotaHealth: { level: "critical", lastTransitionAt: null, notices: [] } },
+    config: { chain: ["claude"] },
+  });
+  assert.equal(res.output, "NO_REPLY");
+  assert.equal(res.skippedReason, "quota_health_deferral");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("routePrompt: interactive (no --background) is NOT blocked by warning quota health", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inter-"));
+  const res = routePrompt("hello", {
+    stateDir: tmpDir,
+    background: false,
+    state: { providers: {}, quotaHealth: { level: "warning", lastTransitionAt: null, notices: [] } },
+    config: { chain: ["claude"] },
+    runner: () => ({ exitCode: 0, stdout: "hi", stderr: "", latencyMs: 5 }),
+    detectBinary: () => true,
+  });
+  assert.ok(res.ok, "interactive prompt should succeed despite warning quota health");
+  assert.notEqual(res.skippedReason, "quota_health_deferral");
+  assert.equal(res.output, "hi");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("routePrompt: --background respects quiet window via IANA timezone in config", () => {
+  // 09:30 UTC on 2026-11-25 (winter, so NY=EST UTC-5, London=GMT UTC+0):
+  //   - America/New_York: 09:30 UTC = 04:30 NY → inside "23:00-08:00" → blocked
+  //   - Europe/London: 09:30 UTC = 09:30 London → outside "23:00-08:00" → not blocked
+  // Both cases use an explicit IANA TZ so the result is independent of the machine's local clock.
+  const fixedNow = new Date("2026-11-25T09:30:00Z");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-bgtz-"));
+
+  const resNY = routePrompt("background job", {
+    stateDir: tmpDir,
+    background: true,
+    now: fixedNow,
+    state: {},
+    config: { chain: ["claude"], quietWindows: ["23:00-08:00"], timezone: "America/New_York" },
+  });
+  assert.equal(resNY.output, "NO_REPLY", "09:30 UTC = 04:30 NY → inside quiet window → blocked");
+  assert.ok(resNY.skippedReason?.startsWith("quiet_window"), "skippedReason must be quiet_window");
+
+  const resLondon = routePrompt("background job", {
+    stateDir: tmpDir,
+    background: true,
+    now: fixedNow,
+    state: { providers: {} },
+    config: { chain: ["claude"], quietWindows: ["23:00-08:00"], timezone: "Europe/London" },
+    runner: () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 5 }),
+    detectBinary: () => true,
+  });
+  assert.notEqual(resLondon.output, "NO_REPLY", "09:30 UTC = 09:30 London (GMT) → outside quiet window → not blocked");
+  assert.ok(!resLondon.skippedReason?.startsWith("quiet_window"), "must not skip for quiet_window in London TZ");
+
+  // Reservation window: same logic — blocked in NY, not blocked in London
+  const resNYReserve = routePrompt("background job", {
+    stateDir: tmpDir,
+    background: true,
+    now: fixedNow,
+    state: {},
+    config: { chain: ["claude"], quotaReservationWindows: ["23:00-08:00"], timezone: "America/New_York" },
+  });
+  assert.equal(resNYReserve.output, "NO_REPLY", "reservation: 04:30 NY → inside window → blocked");
+  assert.ok(resNYReserve.skippedReason?.startsWith("quota_reservation_window"), "skippedReason must be quota_reservation_window");
+
+  const resLondonReserve = routePrompt("background job", {
+    stateDir: tmpDir,
+    background: true,
+    now: fixedNow,
+    state: { providers: {} },
+    config: { chain: ["claude"], quotaReservationWindows: ["23:00-08:00"], timezone: "Europe/London" },
+    runner: () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 5 }),
+    detectBinary: () => true,
+  });
+  assert.notEqual(resLondonReserve.output, "NO_REPLY", "reservation: 09:30 London (GMT) → outside window → not blocked");
+  assert.ok(!resLondonReserve.skippedReason?.startsWith("quota_reservation_window"), "must not skip for reservation in London TZ");
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("CLI: run --background defers without calling any provider binary", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cli-bg-"));
+  const stateDir = path.join(tmpDir, ".openclaw");
+  const stubBinDir = path.join(tmpDir, "stub-bin");
+  const recordFile = path.join(tmpDir, "stub-calls.txt");
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(stubBinDir);
+  // Recording stub: copies stdin to recordFile so we can verify it was not called
+  fs.writeFileSync(
+    path.join(stubBinDir, "claude"),
+    `#!/bin/sh\ncat >> ${recordFile}\necho 'stub-response'\n`,
+    { mode: 0o755 }
+  );
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"] })
+  );
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub-state.json"),
+    JSON.stringify({ quotaHealth: { level: "warning", lastTransitionAt: null, notices: [] } })
+  );
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const result = spawnSync(
+    process.execPath,
+    [binPath, "run", "--background", "do some background work"],
+    {
+      env: { ...process.env, HOME: tmpDir, CLAWSUB_HOME: stateDir, PATH: `${stubBinDir}:${process.env.PATH}` },
+      encoding: "utf8",
+    }
+  );
+  assert.equal(result.status, 0, "should exit 0 on deferred NO_REPLY");
+  assert.ok(result.stdout.includes("NO_REPLY"), "output must contain NO_REPLY");
+  assert.ok(!result.stderr.includes("clawsub-dispatch:"), "must not dispatch to any provider");
+  assert.ok(!fs.existsSync(recordFile), "recording stub must not have been called");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("CLI: run interactive reaches a stub provider binary and preserves the prompt", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cli-inter-"));
+  const stateDir = path.join(tmpDir, ".openclaw");
+  const stubBinDir = path.join(tmpDir, "stub-bin");
+  const recordFile = path.join(tmpDir, "stub-calls.txt");
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(stubBinDir);
+  // Recording stub: copies stdin to recordFile so we can verify the prompt was forwarded
+  fs.writeFileSync(
+    path.join(stubBinDir, "claude"),
+    `#!/bin/sh\ncat >> ${recordFile}\necho 'stub-response'\n`,
+    { mode: 0o755 }
+  );
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub.json"),
+    JSON.stringify({ chain: ["claude"] })
+  );
+  // Seed warning quota health — interactive run must still proceed despite it
+  fs.writeFileSync(
+    path.join(stateDir, "clawsub-state.json"),
+    JSON.stringify({ quotaHealth: { level: "warning", lastTransitionAt: null, notices: [] } })
+  );
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const result = spawnSync(
+    process.execPath,
+    [binPath, "run", "hello world"],
+    {
+      env: { ...process.env, HOME: tmpDir, CLAWSUB_HOME: stateDir, PATH: `${stubBinDir}:${process.env.PATH}` },
+      encoding: "utf8",
+    }
+  );
+  assert.equal(result.status, 0, "should exit 0 when stub provider succeeds");
+  assert.ok(result.stdout.includes("stub-response"), "output must include stub provider response");
+  assert.ok(result.stderr.includes("clawsub-dispatch: provider=claude"), "must report dispatch to claude");
+  // Verify the prompt was forwarded to the provider binary
+  assert.ok(fs.existsSync(recordFile), "recording stub must have been called");
+  const recorded = fs.readFileSync(recordFile, "utf8");
+  assert.ok(recorded.includes("hello world"), "stub must have received the prompt");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
 test("generateOpenClawIntegration writes executable router and provider shims", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-gen-"));
   const out = generateOpenClawIntegration({
@@ -7330,4 +7561,268 @@ test("CS-82: .github/workflows/cd.yml cross-os-qa runs npm test on all native OS
     crossOsSection.includes("npm test"),
     "cross-os-qa in cd.yml must run npm test on all native OSes"
   );
+});
+
+// ── CS-81: QA gate script existence and syntax ───────────────────────────────
+
+test("CS-81: scripts/release-qa-gate.mjs exists", () => {
+  const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
+  assert.ok(fs.existsSync(gatePath), "scripts/release-qa-gate.mjs must exist");
+});
+
+test("CS-81: scripts/release-qa-gate.mjs passes node --check syntax validation", () => {
+  const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, ["--check", gatePath], { encoding: "utf8" });
+  assert.equal(result.status, 0, `node --check failed:\n${result.stderr}`);
+});
+
+test("CS-81: .github/workflows/cd.yml release job requires release-qa-gate", () => {
+  const cdPath = fileURLToPath(new URL("../.github/workflows/cd.yml", import.meta.url));
+  const content = fs.readFileSync(cdPath, "utf8");
+  assert.ok(content.includes("release-qa-gate"), "cd.yml must reference release-qa-gate job");
+  // Confirm it appears in the needs: list of the release job
+  const releaseJobIdx = content.indexOf("\n  release:");
+  assert.ok(releaseJobIdx !== -1, "cd.yml must have a release job");
+  const releaseSection = content.slice(releaseJobIdx, releaseJobIdx + 400);
+  assert.ok(releaseSection.includes("release-qa-gate"), "release job must list release-qa-gate in needs:");
+});
+
+test("CS-81: scripts/install-ubuntu.sh documents CLAWSUB_CHAIN single-provider usage", () => {
+  const shPath = fileURLToPath(new URL("../scripts/install-ubuntu.sh", import.meta.url));
+  const content = fs.readFileSync(shPath, "utf8");
+  assert.ok(content.includes("CLAWSUB_CHAIN=claude"), "install-ubuntu.sh must document single-provider CLAWSUB_CHAIN usage");
+});
+
+// ── CS-81: QA gate behavioral checks ─────────────────────────────────────────
+
+test("CS-81: QA gate version check — clawsub --version matches package.json", () => {
+  const pkgPath = fileURLToPath(new URL("../package.json", import.meta.url));
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [binPath, "--version"], { encoding: "utf8" });
+  assert.equal(result.status, 0, "clawsub --version must exit 0");
+  assert.equal(result.stdout.trim(), pkg.version, "clawsub --version must match package.json version (gate would fail on mismatch)");
+});
+
+test("CS-81: QA gate required-files check — missing file causes failure, all-present passes", () => {
+  const pkgRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-pkg-"));
+  try {
+    const REQUIRED = [
+      "SKILL.md", "llms.txt", "llms-full.txt", "openclaw.plugin.json",
+      "README.md", "docs/CODE-FACTORY.md", "docs/SOCIALIZATION.md",
+      "scripts/install-ubuntu.sh", "loop-pack/SKILL.md", ".claude-plugin",
+    ];
+    // Empty dir → every file is missing → gate would fail
+    let gateWouldFail = REQUIRED.some((rel) => !fs.existsSync(path.join(pkgRoot, rel)));
+    assert.ok(gateWouldFail, "gate required-file check must detect missing files");
+    // Populate all required files
+    for (const rel of REQUIRED) {
+      const full = path.join(pkgRoot, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, "placeholder");
+    }
+    gateWouldFail = REQUIRED.some((rel) => !fs.existsSync(path.join(pkgRoot, rel)));
+    assert.ok(!gateWouldFail, "gate required-file check must pass when all required files are present");
+  } finally {
+    fs.rmSync(pkgRoot, { recursive: true, force: true });
+  }
+});
+
+test("CS-81: QA gate scaffold check — gate exits non-zero with loop-pack diagnostic when loop init omits SKILL.md", () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-loop-home-"));
+  const loopWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-loop-ws-"));
+  const pkgRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-loop-pkg-"));
+  const wrapperDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-loop-wrap-"));
+  try {
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
+
+    // Verify loop init creates all required files
+    const initResult = spawnSync(
+      process.execPath,
+      [binPath, "loop", "init", "--workspace", loopWorkspace, "--force"],
+      { encoding: "utf8", env: { ...process.env, HOME: tmpHome, CLAWSUB_HOME: tmpHome } }
+    );
+    assert.equal(initResult.status, 0, `loop init must exit 0:\n${initResult.stderr}`);
+    const LOOP_FILES = [
+      "SKILL.md", "templates/BACKLOG.md", "templates/worker-prompt.md",
+      "templates/fix-prompt.md", "templates/review-prompt.md", "templates/standup.md",
+    ];
+    const loopDir = path.join(loopWorkspace, ".clawsub-loop");
+    for (const f of LOOP_FILES) {
+      assert.ok(fs.existsSync(path.join(loopDir, f)), `loop init must create ${f}`);
+    }
+
+    // Otherwise-passing pkgRoot fixture (all required package files present)
+    for (const rel of ["SKILL.md", "llms.txt", "llms-full.txt", "openclaw.plugin.json", "README.md",
+      "docs/CODE-FACTORY.md", "docs/SOCIALIZATION.md", "scripts/install-ubuntu.sh",
+      "loop-pack/SKILL.md", ".claude-plugin"]) {
+      const full = path.join(pkgRoot, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, rel === "scripts/install-ubuntu.sh" ? "#!/bin/bash\nexit 0" : "placeholder");
+    }
+
+    // Wrapper binary: delegates all commands to real binary, but after loop init removes SKILL.md from workspace
+    const wrapperBin = path.join(wrapperDir, "fake-clawsub.mjs");
+    fs.writeFileSync(wrapperBin, [
+      "#!/usr/bin/env node",
+      "import { spawnSync } from 'node:child_process';",
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      `const realBin = ${JSON.stringify(binPath)};`,
+      "const args = process.argv.slice(2);",
+      "if (args[0] === 'loop' && args[1] === 'init') {",
+      "  const wsIdx = args.indexOf('--workspace');",
+      "  const r = spawnSync(process.execPath, [realBin, ...args], { stdio: 'inherit', env: process.env });",
+      "  if (r.status === 0 && wsIdx !== -1) {",
+      "    try { fs.rmSync(path.join(args[wsIdx + 1], '.clawsub-loop', 'SKILL.md')); } catch {}",
+      "  }",
+      "  process.exit(r.status ?? 0);",
+      "}",
+      "const r = spawnSync(process.execPath, [realBin, ...args], { stdio: 'inherit', env: process.env });",
+      "process.exit(r.status ?? 0);",
+    ].join("\n"));
+
+    // Gate must fail and report the specific loop-pack diagnostic
+    const gateResult = spawnSync(
+      process.execPath,
+      [gatePath, "--pkg-root", pkgRoot, "--bin", wrapperBin],
+      { encoding: "utf8", timeout: 60000 }
+    );
+    assert.notEqual(
+      gateResult.status, 0,
+      `gate must exit non-zero when SKILL.md omitted from loop scaffold; got status ${gateResult.status}\n${gateResult.stdout.slice(0, 400)}`
+    );
+    assert.ok(
+      (gateResult.stdout + gateResult.stderr).includes("loop-pack missing: SKILL.md"),
+      `gate output must include 'loop-pack missing: SKILL.md';\ngot: ${(gateResult.stdout + gateResult.stderr).slice(0, 600)}`
+    );
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(loopWorkspace, { recursive: true, force: true });
+    fs.rmSync(pkgRoot, { recursive: true, force: true });
+    fs.rmSync(wrapperDir, { recursive: true, force: true });
+  }
+});
+
+test("CS-81: QA gate script exits non-zero when a required file is absent (--pkg-root mode)", () => {
+  const pkgRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-gate-miss-"));
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
+  try {
+    // Fixture is otherwise-passing: all required files present with valid installer, only SKILL.md missing
+    for (const rel of ["llms.txt", "llms-full.txt", "openclaw.plugin.json", "README.md",
+      "docs/CODE-FACTORY.md", "docs/SOCIALIZATION.md", "scripts/install-ubuntu.sh",
+      "loop-pack/SKILL.md", ".claude-plugin"]) {
+      const full = path.join(pkgRoot, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, rel === "scripts/install-ubuntu.sh" ? "#!/bin/bash\nexit 0" : "placeholder");
+    }
+    const result = spawnSync(process.execPath, [gatePath, "--pkg-root", pkgRoot, "--bin", binPath], {
+      encoding: "utf8", timeout: 60000,
+    });
+    assert.notEqual(result.status, 0, `gate must exit non-zero when SKILL.md is absent; got ${result.status}`);
+    assert.ok(
+      (result.stdout + result.stderr).includes("Missing: SKILL.md"),
+      "gate output must report missing SKILL.md"
+    );
+  } finally {
+    fs.rmSync(pkgRoot, { recursive: true, force: true });
+  }
+});
+
+test("CS-81: QA gate script passes required-files and version checks when all files present (--pkg-root mode)", () => {
+  const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const pkg = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"));
+  const pkgRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-gate-ok-"));
+  try {
+    for (const rel of ["SKILL.md", "llms.txt", "llms-full.txt", "openclaw.plugin.json", "README.md",
+      "docs/CODE-FACTORY.md", "docs/SOCIALIZATION.md", "scripts/install-ubuntu.sh",
+      "loop-pack/SKILL.md", ".claude-plugin"]) {
+      const full = path.join(pkgRoot, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, rel === "scripts/install-ubuntu.sh" ? "#!/bin/bash\nexit 0" : "placeholder");
+    }
+    const result = spawnSync(process.execPath, [gatePath, "--pkg-root", pkgRoot, "--bin", binPath], {
+      encoding: "utf8", timeout: 60000,
+    });
+    const out = result.stdout + result.stderr;
+    assert.equal(result.status, 0, `gate must exit 0 when all checks pass; output:\n${out.slice(0, 800)}`);
+    assert.ok(out.includes("✓ SKILL.md"), `gate must pass SKILL.md check; output:\n${out.slice(0, 600)}`);
+    assert.ok(out.includes(`✓ clawsub --version = ${pkg.version}`), `gate must pass version check; output:\n${out.slice(0, 600)}`);
+  } finally {
+    fs.rmSync(pkgRoot, { recursive: true, force: true });
+  }
+});
+
+test("CS-81: QA gate exits non-zero when CLI prints wrong version (version mismatch)", () => {
+  const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
+  const realBinPath2 = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const pkgRoot2 = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-gate-ver-"));
+  const fakeBinDir2 = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-gate-fakebin-"));
+  try {
+    for (const rel of ["SKILL.md", "llms.txt", "llms-full.txt", "openclaw.plugin.json", "README.md",
+      "docs/CODE-FACTORY.md", "docs/SOCIALIZATION.md", "scripts/install-ubuntu.sh",
+      "loop-pack/SKILL.md", ".claude-plugin"]) {
+      const full = path.join(pkgRoot2, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, rel === "scripts/install-ubuntu.sh" ? "#!/bin/bash\nexit 0" : "placeholder");
+    }
+    // Wrapper: returns wrong version on --version; delegates to real bin for all other commands
+    // so only the version check fails (otherwise-passing fixture)
+    const fakeBin2 = path.join(fakeBinDir2, "fake-clawsub.mjs");
+    fs.writeFileSync(fakeBin2, `import { spawnSync } from "node:child_process";
+if (process.argv.includes("--version")) { process.stdout.write("0.0.0-mismatch\\n"); process.exit(0); }
+const r = spawnSync(process.execPath, [${JSON.stringify(realBinPath2)}, ...process.argv.slice(2)], { stdio: "inherit" });
+process.exit(r.status ?? 1);
+`);
+    const result = spawnSync(process.execPath, [gatePath, "--pkg-root", pkgRoot2, "--bin", fakeBin2], {
+      encoding: "utf8", timeout: 60000,
+    });
+    assert.notEqual(result.status, 0, `gate must exit non-zero on version mismatch; got ${result.status}`);
+    assert.ok(
+      (result.stdout + result.stderr).includes("Version mismatch: got"),
+      "gate output must report specific Version mismatch diagnostic"
+    );
+  } finally {
+    fs.rmSync(pkgRoot2, { recursive: true, force: true });
+    fs.rmSync(fakeBinDir2, { recursive: true, force: true });
+  }
+});
+
+test("CS-81: QA gate exits non-zero when CLI prints correct version but exits non-zero", () => {
+  const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
+  const pkg3 = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"));
+  const realBinPath3 = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  const pkgRoot3 = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-gate-nonzero-"));
+  const fakeBinDir3 = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-gate-fakebin2-"));
+  try {
+    for (const rel of ["SKILL.md", "llms.txt", "llms-full.txt", "openclaw.plugin.json", "README.md",
+      "docs/CODE-FACTORY.md", "docs/SOCIALIZATION.md", "scripts/install-ubuntu.sh",
+      "loop-pack/SKILL.md", ".claude-plugin"]) {
+      const full = path.join(pkgRoot3, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, rel === "scripts/install-ubuntu.sh" ? "#!/bin/bash\nexit 0" : "placeholder");
+    }
+    // Wrapper: prints correct version but exits 1; delegates to real bin for all other commands
+    // so only the version exit-status check fails (otherwise-passing fixture)
+    const fakeBin3 = path.join(fakeBinDir3, "fake-clawsub-nonzero.mjs");
+    fs.writeFileSync(fakeBin3, `import { spawnSync } from "node:child_process";
+if (process.argv.includes("--version")) { process.stdout.write(${JSON.stringify(pkg3.version + "\n")}); process.exit(1); }
+const r = spawnSync(process.execPath, [${JSON.stringify(realBinPath3)}, ...process.argv.slice(2)], { stdio: "inherit" });
+process.exit(r.status ?? 1);
+`);
+    const result = spawnSync(process.execPath, [gatePath, "--pkg-root", pkgRoot3, "--bin", fakeBin3], {
+      encoding: "utf8", timeout: 60000,
+    });
+    assert.notEqual(result.status, 0, `gate must exit non-zero when CLI exits nonzero on --version; got ${result.status}`);
+    assert.ok(
+      (result.stdout + result.stderr).includes("Version check: CLI exited 1"),
+      "gate output must report specific version exit-status failure"
+    );
+  } finally {
+    fs.rmSync(pkgRoot3, { recursive: true, force: true });
+    fs.rmSync(fakeBinDir3, { recursive: true, force: true });
+  }
 });

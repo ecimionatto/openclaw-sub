@@ -9,31 +9,27 @@
 
 ---
 
-## The Problem: Your Agent Loses Its Mind When a Subscription Hits Its Limit
+## Run 24/7 AI agents — and an optional solo Code Factory — on the flat-rate AI subscriptions you already pay for. $0 extra API bills.
 
-You are running a 24/7 personal AI agent. It is halfway through a code review — three files
-edited, two decisions made — when Claude Pro hits its 5-hour usage limit. Your agent fails over
-to Codex. Codex knows nothing. The context is gone. The task starts over.
+**The Problem:**
 
-**`openclaw-sub` solves this with a Cross-Model Session Pass-Down Baton** (`src/baton.mjs`).
-Before switching CLIs, `clawsub` packages the conversation context — decisions made, files
-edited, what to do next — into a structured handoff document. The incoming CLI picks it up and
-continues from where the last one stopped. **Context survives the switch.**
+You are paying $20–$200/mo for Claude Pro, Codex, or Gemini. But running agents 24/7 on them is broken:
+- Overnight drain silently burns your 5-hour allowance while you sleep
+- Raw subscription CLIs hang in headless/CI — waiting for a TTY permission prompt that never arrives
+- When one CLI hits its limit, your agent hard-stops and loses all context
+- Single-model autonomy means one provider's failure takes down your entire pipeline
 
-> **What the baton provides:** a bounded text recap of the most recent turns across providers,
-> injected as a system prompt. It does **not** restore native tool state (open files, shell
-> history, IDE context); that depends on the receiving provider's own session mechanism. Use
-> `clawsub` worktree snapshots and mid-turn handoffs (`--capture-worktree`) to preserve
-> file-level state across switches.
+You end up paying $100–$500+/mo in metered API bills just to keep agents reliably running around the clock.
 
-It also fixes three other 24/7 failure modes:
+**The Solution:**
 
-- **0ms quota failover** — reads the CLI's exact reset timestamp and skips it instantly; no
-  30-second probe on every turn
-- **Headless permission guardrails** — no interactive TUI prompts that hang a Telegram/Discord
-  turn until timeout
-- **Overnight drain prevention** — quiet windows pause heartbeats so your 5-hour allowance is
-  there when you need it, not silently burned while you sleep
+`openclaw-sub` works with **any 1+ subscription** (Claude OR Codex OR Gemini OR Ollama) and adds:
+- **Quota/overnight protection** — quiet windows pause heartbeats; your allowance is there when you need it
+- **0ms failover + context baton** — reads the CLI's exact reset timestamp, switches instantly, hands off context so the next CLI picks up mid-task
+- **Headless guardrails + live probes** — no TUI prompts hanging a Telegram/Discord turn
+- **Optional Code Factory Mode** (`loop-pack`) — task queue → PR → blind review → auto-merge → OIDC release
+
+> **Adding a 2nd subscription unlocks cross-provider failover and cross-family review** (e.g. Claude worker + Codex reviewer). But 1 is enough to start.
 
 ---
 
@@ -46,10 +42,29 @@ npx openclaw-sub
 # Already configured → live status + next-action hint.
 ```
 
-**Fresh VPS? One-liner bootstrap** (installs Node, OpenClaw, and all CLIs):
+### Install by Platform
+
+**Linux (Ubuntu/Debian) — full VPS bootstrap:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh | bash
+# Installs Node.js 22 LTS, OpenClaw, and your chosen subscription CLI(s), then configures clawsub.
+# 1 subscription is enough — set CLAWSUB_CHAIN to whichever you have:
+CLAWSUB_CHAIN=claude bash <(curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh)
+# or CLAWSUB_CHAIN=codex / CLAWSUB_CHAIN=agy / CLAWSUB_CHAIN=claude,codex (for failover)
+```
+
+**macOS:**
+
+```bash
+# Requires Node >=18 (brew install node) and your subscription CLI(s) already installed.
+npx openclaw-sub   # wizard runs on first launch
+```
+
+**Windows (WSL2):**
+
+```bash
+# Inside your WSL2 Ubuntu shell — same as Linux:
+CLAWSUB_CHAIN=claude bash <(curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh)
 ```
 
 **Zero terminal?** Tell your OpenClaw bot to install the clawsub skill — see [SKILL.md](SKILL.md) for the one-line bot command.
@@ -101,6 +116,16 @@ flowchart TD
     CS -->|4. Optional offline fallback| P4["ollama CLI (Local Hardware)"]
     CS -->|All in cooldown| PAUSE["Auto-Pause Heartbeats (NO_REPLY) + Exact Reset Notice"]
 ```
+
+---
+
+## Context Baton
+
+**What the context baton provides:** a bounded text recap of the most recent turns across providers,
+injected as a system prompt on every failover. It does **not** restore native tool state (open files,
+shell history, IDE context); that depends on the receiving provider's own session mechanism. Use
+`clawsub` worktree snapshots and mid-turn handoffs (`--capture-worktree`) to preserve
+file-level state across switches.
 
 ---
 

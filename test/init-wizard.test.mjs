@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -987,4 +988,86 @@ test("sanitizeTask: target URL with credential query param has query string stri
     assert.ok(!task.target.url.includes("token=abc123secret"), "credential query param must be stripped from URL");
   }
   fs.rmSync(homeDir, { recursive: true, force: true });
+});
+
+// ── CS-81: wizard non-interactive subprocess probes all PROVIDERS by default ──
+// Uses `clawsub init --wizard` which routes to cmdInitWizard and outputs
+// "Probing N provider(s): claude, codex, ..." before running each probe.
+
+test("CS-81: non-interactive wizard probes all providers by default, PATH-isolated, completes successfully", () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-probe-"));
+  const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-fakebin-"));
+  try {
+    // Install fake claude AND codex stubs that write invocation markers so we can prove both were actually executed
+    for (const name of ["claude", "codex"]) {
+      const markerFile = path.join(fakeBinDir, `${name}.invoked`);
+      const fakeScript = `#!/bin/sh\n> "${markerFile}"\necho '${name}-fake 1.0.0'\nexit 0\n`;
+      const fakePath = path.join(fakeBinDir, name);
+      fs.writeFileSync(fakePath, fakeScript);
+      fs.chmodSync(fakePath, 0o755);
+    }
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(
+      process.execPath,
+      [binPath, "init", "--wizard", "--non-interactive", "--dry-run"],
+      {
+        encoding: "utf8",
+        timeout: 30000,
+        env: { ...process.env, HOME: tmpHome, CLAWSUB_HOME: tmpHome, PATH: fakeBinDir },
+      }
+    );
+    assert.equal(result.status, 0, `wizard must exit 0 in dry-run with installed fake provider\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
+    // Verify stubs were actually executed (not just announced) by checking invocation markers
+    assert.ok(fs.existsSync(path.join(fakeBinDir, "claude.invoked")), "claude stub must be actually invoked during scan");
+    assert.ok(fs.existsSync(path.join(fakeBinDir, "codex.invoked")), "codex stub must be actually invoked (scan must not stop after claude)");
+    const out = result.stdout + result.stderr;
+    const probingLine = out.split("\n").find((l) => l.includes("Probing")) ?? "";
+    assert.ok(probingLine.includes("claude"), "probing line must list claude");
+    assert.ok(probingLine.includes("codex"), "probing line must list codex (scan must not stop after claude)");
+    assert.ok(probingLine.includes("ollama"), "probing line must include ollama (all PROVIDERS keys)");
+    assert.ok(out.includes("codex"), "codex must appear in probe results");
+    assert.ok(out.includes("ollama"), "ollama must appear in probe results");
+  } finally {
+    fs.rmSync(fakeBinDir, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("CS-81: wizard --providers filters scan to only the specified provider, PATH-isolated, completes successfully", () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-filter-"));
+  const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-wizard-fakebin2-"));
+  try {
+    // Install fake claude AND codex stubs so we can prove --providers filtering excludes codex
+    for (const name of ["claude", "codex"]) {
+      const markerFile = path.join(fakeBinDir, `${name}.invoked`);
+      const fakeScript = `#!/bin/sh\n> "${markerFile}"\necho '${name}-fake 1.0.0'\nexit 0\n`;
+      const fakePath = path.join(fakeBinDir, name);
+      fs.writeFileSync(fakePath, fakeScript);
+      fs.chmodSync(fakePath, 0o755);
+    }
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(
+      process.execPath,
+      [binPath, "init", "--wizard", "--non-interactive", "--dry-run", "--providers", "claude"],
+      {
+        encoding: "utf8",
+        timeout: 30000,
+        env: { ...process.env, HOME: tmpHome, CLAWSUB_HOME: tmpHome, PATH: fakeBinDir },
+      }
+    );
+    assert.equal(result.status, 0, `wizard must exit 0 when only claude specified and installed\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
+    // Verify filtering: claude stub invoked, codex stub NOT invoked
+    assert.ok(fs.existsSync(path.join(fakeBinDir, "claude.invoked")), "claude stub must be invoked when --providers claude");
+    assert.ok(!fs.existsSync(path.join(fakeBinDir, "codex.invoked")), "codex stub must NOT be invoked when --providers claude");
+    const out = result.stdout + result.stderr;
+    const probingLine = out.split("\n").find((l) => l.includes("Probing")) ?? "";
+    assert.ok(probingLine.includes("claude"), "probing line must include claude when --providers claude");
+    assert.ok(!probingLine.includes("codex"), "probing line must NOT include codex when --providers claude");
+    assert.ok(probingLine.includes("1 provider"), "probing line must report exactly 1 provider");
+    assert.ok(out.indexOf("claude") !== out.lastIndexOf("claude"),
+      "claude must appear more than once — both in announcement and in probe result");
+  } finally {
+    fs.rmSync(fakeBinDir, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
 });

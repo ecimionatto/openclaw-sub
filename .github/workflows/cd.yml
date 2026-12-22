@@ -81,10 +81,21 @@ jobs:
       - name: Test packed tarball in clean-room Docker containers
         run: bash scripts/linux-containers-qa.sh "${{ matrix.image }}"
 
-  # ── 4. Release: tag + GitHub Release + npm publish --tag next ─────────────
+  # ── 4. Gate: pre-release QA (tarball smoke + clean-room install) ─────────────
+  release-qa-gate:
+    name: Pre-release QA gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "^22.14.0"
+      - run: node scripts/release-qa-gate.mjs
+
+  # ── 5. Release: tag + GitHub Release + npm publish --tag next ─────────────
   release:
     name: Tag & Release
-    needs: [unit, docker-e2e, eval, cross-os-qa, linux-containers-qa]
+    needs: [unit, docker-e2e, eval, cross-os-qa, linux-containers-qa, release-qa-gate]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -210,7 +221,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: bash scripts/npm-publish.sh "${{ steps.version.outputs.version }}"
 
-  # ── 5. Promote: dist-tag latest (gated by production environment) ─────────
+  # ── 6. Promote: dist-tag latest (gated by production environment) ─────────
   promote:
     name: Promote to latest
     needs: release
