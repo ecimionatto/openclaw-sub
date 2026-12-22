@@ -299,6 +299,49 @@ describe("recommendRoles — reviewer diversity", () => {
   });
 });
 
+// ── recommendRoles — model selection ordering-independence ───────────────────
+
+describe("recommendRoles — model capability ordering-independence", () => {
+  it("selects haiku as fast model even if listed before sonnet in inventory", () => {
+    // Inventory has haiku listed FIRST (before sonnet), but fast model must still be haiku.
+    const inventory = {
+      claude: {
+        available: true,
+        models: [
+          { id: "claude-haiku-4-5",  status: "runtime_verified", retired: false },
+          { id: "claude-sonnet-4-5", status: "runtime_verified", retired: false },
+        ],
+      },
+    };
+    const result = recommendRoles(inventory, {});
+    const fixRec = result.recommendations.find(r => r.role === "fix");
+    assert.ok(fixRec && !fixRec.skipped, "fix must be recommended");
+    assert.ok(fixRec.chain[0].model?.includes("haiku"),
+      `fix must use haiku (fast) even when haiku is listed first, got: ${fixRec.chain[0].model}`);
+    const workerRec = result.recommendations.find(r => r.role === "worker");
+    assert.ok(workerRec.chain[0].model?.includes("sonnet"),
+      `worker must use sonnet (strong) even when sonnet is listed second, got: ${workerRec.chain[0].model}`);
+  });
+
+  it("reviewer diversity uses effective pinned worker provider, not hypothetical", () => {
+    // Worker is pinned to codex; reviewer should avoid codex even though claude would be the auto worker.
+    const inventory = {
+      claude: { available: true, models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+      codex:  { available: true, models: [{ id: "o3",               status: "runtime_verified", retired: false }] },
+    };
+    const config = {
+      roles: {
+        worker: { chain: [{ provider: "codex", model: "o3" }], pinned: true },
+      },
+    };
+    const result = recommendRoles(inventory, config);
+    const reviewerRec = result.recommendations.find(r => r.role === "reviewer");
+    assert.ok(reviewerRec && !reviewerRec.skipped, "reviewer must be recommended");
+    assert.notEqual(reviewerRec.chain?.[0]?.provider, "codex",
+      "reviewer must avoid pinned worker's provider (codex) for diversity");
+  });
+});
+
 // ── recommendRoles — unknown preset ──────────────────────────────────────────
 
 describe("recommendRoles — preset validation", () => {
@@ -468,10 +511,33 @@ describe("recommendRoles — Ollama local resource exclusion", () => {
     };
     // 24GB host: RAM allows big models, but only llama3.2:1b is installed
     const result = recommendRoles(inventory, {}, { totalRamBytes: 24 * 1024 ** 3 });
+    assert.ok(result.recommendations.some(r => !r.skipped), "24GB host with installed tiny model must have at least one route");
     for (const rec of result.recommendations.filter(r => r.chain)) {
       for (const entry of rec.chain) {
         if (entry.provider === "ollama") {
           assert.equal(entry.model, "llama3.2:1b", "must recommend only the installed model");
+        }
+      }
+    }
+  });
+
+  it("Ollama excludes retired or non-runtime_verified models from candidates", () => {
+    const inventory = {
+      ollama: {
+        available: true,
+        models: [
+          { id: "llama3.2:1b", status: "runtime_verified", retired: false },
+          { id: "llama3.1:70b", status: "runtime_verified", retired: true },
+          { id: "gemma2:2b",    status: "advertised",       retired: false },
+        ],
+      },
+    };
+    // Only llama3.2:1b is both non-retired and runtime_verified
+    const result = recommendRoles(inventory, {}, { totalRamBytes: 4 * 1024 ** 3 });
+    for (const rec of result.recommendations.filter(r => r.chain)) {
+      for (const entry of rec.chain) {
+        if (entry.provider === "ollama") {
+          assert.equal(entry.model, "llama3.2:1b", "retired/advertised models must not be recommended");
         }
       }
     }
@@ -575,6 +641,27 @@ describe("applyRecommendations", () => {
     ];
     const updated = applyRecommendations(config, recommendations);
     assert.equal(updated.worker.chain[0].provider, "codex", "legacy explicit chain must not be overwritten by applyRecommendations");
+  });
+
+  it("applyRecommendations preserves systemPrompt and failover when updating chain", () => {
+    const config = {
+      roles: {
+        worker: {
+          chain: [{ provider: "codex", model: "o3" }],
+          source: "auto",
+          systemPrompt: "You are a code expert.",
+          failover: { retryOnTimeout: true },
+        },
+      },
+    };
+    const recommendations = [
+      { role: "worker", chain: [{ provider: "claude", model: "claude-sonnet-4-5" }], skipped: false, pinnedOverride: false },
+    ];
+    const updated = applyRecommendations(config, recommendations, { markAuto: true });
+    assert.equal(updated.worker.chain[0].provider, "claude", "chain must be updated");
+    assert.equal(updated.worker.systemPrompt, "You are a code expert.", "systemPrompt must be preserved");
+    assert.deepEqual(updated.worker.failover, { retryOnTimeout: true }, "failover must be preserved");
+    assert.equal(updated.worker.source, "auto", "source must be set by applyRecommendations");
   });
 });
 

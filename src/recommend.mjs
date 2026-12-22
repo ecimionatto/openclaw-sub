@@ -140,6 +140,15 @@ export function pickInstalledOllamaModel(installedIds, ramGb, tier = "strong") {
   return null;
 }
 
+// Scores a model ID by capability tier — ordering-independent (CS-62 policy).
+// Higher = stronger/slower; lower = faster/smaller.
+function capabilityScore(modelId) {
+  const id = (modelId ?? "").toLowerCase();
+  if (/haiku|mini|flash|nano|:1b|:2b|small/.test(id)) return 1;
+  if (/sonnet|opus|o3|pro|gemini-2\.[05]-pro|qwen3|llama3\.1:70b|gemma4:26b/.test(id)) return 3;
+  return 2;
+}
+
 // Derives a provider descriptor from an inventory entry for use in preset buildRoles().
 function inventoryToProviderDescriptor(id, inventoryEntry, ramGb) {
   if (!inventoryEntry) return null;
@@ -147,17 +156,20 @@ function inventoryToProviderDescriptor(id, inventoryEntry, ramGb) {
   const isOllama = id === "ollama";
   let strongModel, fastModel;
   if (isOllama) {
-    const installedIds = models.map(m => m.id);
+    // Only consider runtime_verified, non-retired installed models (excludes advertised/retired).
+    const installedIds = models
+      .filter(m => !m.retired && m.status === "runtime_verified")
+      .map(m => m.id);
     strongModel = pickInstalledOllamaModel(installedIds, ramGb, "strong");
     fastModel = pickInstalledOllamaModel(installedIds, ramGb, "fast");
   } else {
-    // Strong: highest-capability eligible model (first in the ordered list).
-    // Fast: lowest-latency eligible model (last in the ordered list, typically the smallest).
     const eligible = models.filter(m =>
       ["runtime_verified", "account_entitled"].includes(m.status) && !m.retired
     );
-    strongModel = eligible.length > 0 ? eligible[0].id : null;
-    fastModel = eligible.length > 0 ? eligible[eligible.length - 1].id : null;
+    // Rank by capability tier rather than inventory position (CS-62 policy, ordering-independent).
+    const ranked = [...eligible].sort((a, b) => capabilityScore(b.id) - capabilityScore(a.id));
+    strongModel = ranked[0]?.id ?? null;
+    fastModel = ranked[ranked.length - 1]?.id ?? null;
   }
   return { id, strongModel, fastModel, available: inventoryEntry.available !== false };
 }
@@ -314,10 +326,22 @@ export function recommendRoles(inventory, config, opts = {}) {
   };
 
   const workerProvider = pickProvider("strong");
+  // Determine effective worker provider ID — if worker is pinned, use its actual provider
+  // so reviewer diversity is based on real routing, not hypothetical assignment.
+  const pinnedWorkerEntry = isRolePinned(existingRoles.worker)
+    ? (existingRoles.worker?.chainEntries?.[0] ?? null)
+    : null;
+  const pinnedWorkerProviderId = pinnedWorkerEntry
+    ? pinnedWorkerEntry.provider
+    : (typeof existingRoles.worker?.chain?.[0] === "string"
+      ? existingRoles.worker?.chain?.[0]
+      : existingRoles.worker?.chain?.[0]?.provider ?? null);
+  const effectiveWorkerProviderId = isRolePinned(existingRoles.worker)
+    ? (pinnedWorkerProviderId ?? workerProvider?.id)
+    : workerProvider?.id;
   const reviewerProvider = (() => {
     if (cloudProviders.length <= 1) return workerProvider;
-    const alternative = pickProvider("strong", new Set([workerProvider?.id].filter(Boolean)));
-    // Only use alternative if it has an eligible model; otherwise fall back to same as worker.
+    const alternative = pickProvider("strong", new Set([effectiveWorkerProviderId].filter(Boolean)));
     return (alternative && alternative.strongModel != null) ? alternative : workerProvider;
   })();
 
@@ -336,7 +360,7 @@ export function recommendRoles(inventory, config, opts = {}) {
     if (role === "reviewer" && reviewerProvider) {
       provider = reviewerProvider;
       model = tier === "strong" ? provider.strongModel : provider.fastModel ?? provider.strongModel;
-      const sameAccount = provider.id === workerProvider?.id;
+      const sameAccount = provider.id === effectiveWorkerProviderId;
       evidence = sameAccount
         ? `Reviewer assigned to ${provider.id} (same account as worker — not quota-independent).`
         : `Reviewer assigned to ${provider.id} to reduce quota contention with worker.`;
@@ -405,7 +429,10 @@ export function applyRecommendations(config, recommendations, opts = {}) {
     if (rec.skipped || rec.pinnedOverride || !rec.chain) continue;
     const existing = updatedRoles[rec.role];
     if (isRolePinned(existing)) continue;
+    // Preserve non-route settings (systemPrompt, failover, etc.) when updating a role's chain.
+    const { chain: _c, chainEntries: _ce, source: _s, ...preservedFields } = existing ?? {};
     updatedRoles[rec.role] = {
+      ...preservedFields,
       chain: rec.chain,
       ...(markAuto ? { source: "auto" } : {}),
     };
