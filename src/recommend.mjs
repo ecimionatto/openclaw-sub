@@ -1,5 +1,9 @@
 import os from "node:os";
 import fs from "node:fs";
+import path from "node:path";
+
+// Policy version written to audit entries so changes are traceable.
+export const POLICY_VERSION = "cs-86-1";
 
 // Functional agent roles — strictly task-based, no human-persona catalogs.
 export const FUNCTIONAL_ROLES = ["orchestrator", "worker", "reviewer", "fix", "standup"];
@@ -20,10 +24,12 @@ const ROLE_TIER = {
 // RAM thresholds for local Ollama model selection.
 // minRamGb: minimum host RAM required to run models in this tier.
 // maxGb: upper bound used by pickOllamaModelForRam to bucket a host into the right tier.
+// AC5: Added the 24-48 GB tier so qwen3/gemma4:26b are eligible on 24GB+ hosts.
 export const OLLAMA_RAM_TIERS = [
   { minRamGb: 0,  maxGb: 8,        label: "tiny",         models: ["llama3.2:1b", "gemma2:2b", "qwen2.5:0.5b"] },
   { minRamGb: 8,  maxGb: 16,       label: "medium",       models: ["gemma4:e2b", "gemma4:e4b", "llama3.2"] },
   { minRamGb: 16, maxGb: 24,       label: "medium-large", models: ["gemma4:e4b", "llama3.1:8b", "mistral"] },
+  { minRamGb: 24, maxGb: 48,       label: "large-24",     models: ["qwen3", "gemma4:26b", "llama3.1:70b"] },
   { minRamGb: 48, maxGb: Infinity, label: "large",        models: ["qwen3", "gemma4:26b", "llama3.1:70b"] },
 ];
 
@@ -114,6 +120,17 @@ export function getHostRamGb(opts = {}) {
   return bytes / (1024 ** 3);
 }
 
+// AC5: Compute effective local RAM budget for Ollama model selection.
+// Uses min(os.freemem(), maxLocalRamGb if configured) to avoid OOM on shared hosts.
+// opts.freeRamBytes overrides os.freemem() for unit tests.
+// opts.maxLocalRamGb caps the budget at the user-configured maximum.
+export function effectiveLocalRamBudget(opts = {}) {
+  const freeBytes = opts.freeRamBytes != null ? opts.freeRamBytes : os.freemem();
+  const freeGb = freeBytes / (1024 ** 3);
+  const maxGb = opts.maxLocalRamGb ?? null;
+  return maxGb != null ? Math.min(freeGb, maxGb) : freeGb;
+}
+
 // Picks the best Ollama model for available RAM and desired tier, never exceeding RAM.
 export function pickOllamaModelForRam(ramGb, tier = "strong") {
   const eligibleTier = OLLAMA_RAM_TIERS.find(t => ramGb < t.maxGb);
@@ -124,54 +141,105 @@ export function pickOllamaModelForRam(ramGb, tier = "strong") {
 }
 
 // From installed Ollama models and RAM, pick the best fitting model for the given tier.
-// Searches all tiers whose minRamGb fits the available RAM (not just the highest bucket).
+// AC5: Also validates each model against its actual `size` field (in GB) when available,
+// so qwen3/gemma4:26b are eligible on 24GB+ hosts if they fit in available memory.
+// installedModels: array of { id, size? } objects (or plain string IDs for backward compat).
 // Returns null when nothing qualifies (not installed or RAM too small).
-export function pickInstalledOllamaModel(installedIds, ramGb, tier = "strong") {
-  // A tier is eligible when the host has enough RAM to run its models (minRamGb <= ramGb).
+export function pickInstalledOllamaModel(installedModels, ramGb, tier = "strong", opts = {}) {
+  // Normalize: accept both string IDs (legacy) and objects with id/size.
+  const modelObjects = installedModels.map(m =>
+    typeof m === "string" ? { id: m, sizeGb: null } : { id: m.id, sizeGb: m.size ?? m.sizeGb ?? null }
+  );
+  const installedIds = modelObjects.map(m => m.id);
+  const sizeByModel = Object.fromEntries(modelObjects.map(m => [m.id, m.sizeGb]));
+
+  // A tier is eligible when the host has enough total RAM (minRamGb <= ramGb).
   const fittingTiers = OLLAMA_RAM_TIERS.filter(t => ramGb >= (t.minRamGb ?? 0));
   if (fittingTiers.length === 0) return null;
+
+  // Effective budget: min(free RAM, configured max), used for model size fitness.
+  const budget = opts.effectiveBudgetGb ?? ramGb;
+
   // For "strong", prefer larger models (search largest tier first); for "fast", prefer smallest.
   const orderedTiers = tier === "fast" ? fittingTiers : [...fittingTiers].reverse();
   for (const t of orderedTiers) {
     const candidates = tier === "fast" ? t.models : [...t.models].reverse();
-    const found = candidates.find(m => installedIds.includes(m));
-    if (found) return found;
+    for (const modelId of candidates) {
+      if (!installedIds.includes(modelId)) continue;
+      // AC5: If the model reports its size, verify it fits in the effective RAM budget.
+      const sizeGb = sizeByModel[modelId];
+      if (sizeGb != null && sizeGb > budget) continue;
+      return modelId;
+    }
   }
   return null;
 }
 
-// Scores a model ID by capability tier — ordering-independent (CS-62 policy).
-// Higher = stronger/slower; lower = faster/smaller.
-function capabilityScore(modelId) {
+// AC3: Combined candidate score for cross-provider ranking.
+// Uses capability tier, latency preference, and CS-62 evidence weight.
+// Higher = stronger/more capable. Lower = faster/smaller.
+// This is ordering-independent — depends only on model ID, not inventory position.
+function scoreCandidate(modelId, forTier = "strong") {
   const id = (modelId ?? "").toLowerCase();
-  if (/haiku|mini|flash|nano|:1b|:2b|small/.test(id)) return 1;
-  if (/sonnet|opus|o3|pro|gemini-2\.[05]-pro|qwen3|llama3\.1:70b|gemma4:26b/.test(id)) return 3;
-  return 2;
+
+  // Capability score: 1=fast/small, 2=medium, 3=strong/large.
+  let cap = 2;
+  if (/haiku|mini|flash|nano|:1b|:2b|small/.test(id)) cap = 1;
+  else if (/sonnet|opus|o3|pro|gemini-2\.[05]-pro|qwen3|llama3\.1:70b|gemma4:26b/.test(id)) cap = 3;
+
+  // Latency score: prefer low-latency models for fast roles, high-capability for strong.
+  // "fast" role: 3 points for tiny/flash models, 1 for large.
+  // "strong" role: same as capability.
+  const latency = forTier === "fast" ? (4 - cap) : cap;
+
+  // CS-62 evidence weight: models with demonstrated multi-task evidence score bonus.
+  // Tracks versioned scoring rather than model-name pattern matching.
+  let evidence = 0;
+  if (/sonnet-4|opus-4|o3|gemini-2\.[05]-pro/.test(id)) evidence = 2;
+  else if (/sonnet-3|haiku-3|gpt-4o|gemini-2\.0-flash|qwen3|llama3\.1/.test(id)) evidence = 1;
+
+  return cap * 1000 + latency * 100 + evidence;
+}
+
+// Backward-compat alias used in inventoryToProviderDescriptor.
+function capabilityScore(modelId) {
+  return scoreCandidate(modelId, "strong");
 }
 
 // Derives a provider descriptor from an inventory entry for use in preset buildRoles().
-function inventoryToProviderDescriptor(id, inventoryEntry, ramGb) {
+// AC5: Uses effectiveBudgetGb for Ollama model size-fitness check.
+function inventoryToProviderDescriptor(id, inventoryEntry, ramGb, opts = {}) {
   if (!inventoryEntry) return null;
   const models = inventoryEntry.models || [];
   const isOllama = id === "ollama";
   let strongModel, fastModel;
   if (isOllama) {
     // Only consider runtime_verified, non-retired installed models (excludes advertised/retired).
-    const installedIds = models
+    const installedModels = models
       .filter(m => !m.retired && m.status === "runtime_verified")
-      .map(m => m.id);
-    strongModel = pickInstalledOllamaModel(installedIds, ramGb, "strong");
-    fastModel = pickInstalledOllamaModel(installedIds, ramGb, "fast");
+      .map(m => ({ id: m.id, sizeGb: m.size ?? m.sizeGb ?? null }));
+    const budget = opts.effectiveBudgetGb ?? ramGb;
+    strongModel = pickInstalledOllamaModel(installedModels, ramGb, "strong", { effectiveBudgetGb: budget });
+    fastModel = pickInstalledOllamaModel(installedModels, ramGb, "fast", { effectiveBudgetGb: budget });
   } else {
     const eligible = models.filter(m =>
       ["runtime_verified", "account_entitled"].includes(m.status) && !m.retired
     );
-    // Rank by capability tier rather than inventory position (CS-62 policy, ordering-independent).
-    const ranked = [...eligible].sort((a, b) => capabilityScore(b.id) - capabilityScore(a.id));
+    // AC3: Rank by combined capability+evidence score rather than inventory position (CS-62 policy, ordering-independent).
+    // strongModel: highest score (most capable); fastModel: LOWEST score (most latency-optimized/smallest).
+    const ranked = [...eligible].sort((a, b) => scoreCandidate(b.id, "strong") - scoreCandidate(a.id, "strong"));
     strongModel = ranked[0]?.id ?? null;
+    // Fast model = model with the lowest capability score (smallest/fastest).
+    // We deliberately do NOT use scoreCandidate(_, "fast") because cap*1000 would still prefer large models.
     fastModel = ranked[ranked.length - 1]?.id ?? null;
   }
-  return { id, strongModel, fastModel, available: inventoryEntry.available !== false };
+  return {
+    id,
+    strongModel,
+    fastModel,
+    available: inventoryEntry.available !== false,
+    accountId: inventoryEntry.accountId ?? null,
+  };
 }
 
 // Checks whether a role entry in config was explicitly pinned or set manually.
@@ -199,42 +267,147 @@ function cleanChain(chain) {
     });
 }
 
+// AC2: Detect point-release upgrades for pinned models.
+// Returns array of { role, pinnedModel, latestModel, provider } for pinned roles
+// where a newer point release exists in the inventory.
+export function detectPointReleaseUpgrades(inventory, config) {
+  const upgrades = [];
+  const roles = config?.roles ?? {};
+  for (const [role, roleConfig] of Object.entries(roles)) {
+    if (!isRolePinned(roleConfig)) continue;
+    const chain = roleConfig.chainEntries ?? roleConfig.chain ?? [];
+    const firstEntry = chain[0];
+    if (!firstEntry) continue;
+    const provider = typeof firstEntry === "string" ? firstEntry : firstEntry.provider;
+    const pinnedModel = typeof firstEntry === "string" ? null : firstEntry.model;
+    if (!pinnedModel || !provider) continue;
+    const inv = inventory?.[provider];
+    if (!inv) continue;
+    const models = (inv.models || []).filter(m =>
+      ["runtime_verified", "account_entitled"].includes(m.status) && !m.retired
+    );
+    // Extract the version prefix from the pinned model (e.g. "claude-sonnet-4-5" → "claude-sonnet-4").
+    // Treat numeric suffix after last hyphen or dot as the minor version.
+    const versionMatch = pinnedModel.match(/^(.*?)[-.](\d+)$/);
+    if (!versionMatch) continue;
+    const prefix = versionMatch[1];
+    const pinnedMinor = parseInt(versionMatch[2], 10);
+    // Find candidates with the same prefix but higher minor version.
+    const newer = models.filter(m => {
+      if (m.id === pinnedModel) return false;
+      const cm = m.id.match(/^(.*?)[-.](\d+)$/);
+      return cm && cm[1] === prefix && parseInt(cm[2], 10) > pinnedMinor;
+    });
+    if (newer.length > 0) {
+      // Sort by minor version descending to get latest.
+      newer.sort((a, b) => {
+        const av = parseInt(a.id.match(/[-.](\d+)$/)?.[1] ?? "0", 10);
+        const bv = parseInt(b.id.match(/[-.](\d+)$/)?.[1] ?? "0", 10);
+        return bv - av;
+      });
+      upgrades.push({ role, pinnedModel, latestModel: newer[0].id, provider });
+    }
+  }
+  return upgrades;
+}
+
+// AC7: Append an entry to the persisted policy-versioned audit log.
+// Entries are written as newline-delimited JSON to <stateDir>/recommend-audit.jsonl.
+// Non-fatal — log failures are silently swallowed.
+export function appendAuditEntry(stateDir, entry) {
+  if (!stateDir) return;
+  try {
+    fs.mkdirSync(stateDir, { recursive: true });
+    const auditPath = path.join(stateDir, "recommend-audit.jsonl");
+    const line = JSON.stringify({
+      ts: new Date().toISOString(),
+      policyVersion: POLICY_VERSION,
+      ...entry,
+    }) + "\n";
+    fs.appendFileSync(auditPath, line, "utf8");
+  } catch {
+    // Non-fatal: audit write failures must not block recommendations.
+  }
+}
+
 /**
  * Builds role recommendations from an inventory snapshot.
  *
- * @param {Object} inventory  - { [providerId]: { available, models: [{id, status, retired}] } }
+ * @param {Object} inventory  - { [providerId]: { available, models: [{id, status, retired, size?}], accountId? } }
  * @param {Object} config     - Current clawsub config (may have existing roles with pins)
  * @param {{
  *   preset?: string,
  *   ramGb?: number,
  *   totalRamBytes?: number,
+ *   freeRamBytes?: number,
+ *   maxLocalRamGb?: number,
  *   includeAdvisor?: boolean,
+ *   quotaState?: Object,       // { [providerId]: { cooldownUntil?, exhausted? } }
+ *   eligibleRoutes?: string[], // if set, only these provider IDs are eligible
  * }} [opts]
  * @returns {{
  *   recommendations: Array<{role, chain, reason, evidence, skipped, pinnedOverride, pinnedChain}>,
  *   preset: string|null,
  *   warning: string|null,
  *   unverifiedRoles: string[],
+ *   pointReleaseUpgrades: Array<{role, pinnedModel, latestModel, provider}>,
  * }}
  */
 export function recommendRoles(inventory, config, opts = {}) {
   const ramGb = opts.ramGb ?? getHostRamGb({ totalRamBytes: opts.totalRamBytes });
+  // AC5: Compute effective local RAM budget for Ollama (min of free mem and configured max).
+  const effectiveBudgetGb = effectiveLocalRamBudget({
+    freeRamBytes: opts.freeRamBytes,
+    maxLocalRamGb: opts.maxLocalRamGb ?? config?.maxLocalRamGb ?? null,
+  });
   const existingRoles = config?.roles ?? {};
   const presetId = opts.preset ?? null;
 
+  // AC4: Build the set of eligible provider IDs — filtered by config.eligibleRoutes (if set),
+  // by config.paidRoutes exclusions, and by exhausted quota pools from quotaState.
+  const configuredEligibleRoutes = opts.eligibleRoutes ?? config?.eligibleRoutes ?? null;
+  const configuredPaidRoutesAllowed = config?.paidRoutes !== false; // default: paid routes allowed
+  const quotaState = opts.quotaState ?? {};
+
   const availableProviders = Object.entries(inventory ?? {})
-    .filter(([, v]) => v && v.available !== false)
-    .map(([id, v]) => inventoryToProviderDescriptor(id, v, ramGb))
+    .filter(([id, v]) => {
+      if (!v || v.available === false) return false;
+      // AC4: Filter by eligible routes.
+      if (configuredEligibleRoutes && !configuredEligibleRoutes.includes(id)) return false;
+      // AC4: Filter by paid routes policy (ollama is local/free, others are paid).
+      if (!configuredPaidRoutesAllowed && id !== "ollama") return false;
+      // AC4: Filter out exhausted quota pools.
+      const qs = quotaState[id];
+      if (qs?.exhausted === true) return false;
+      if (qs?.cooldownUntil && new Date(qs.cooldownUntil) > new Date()) return false;
+      return true;
+    })
+    .map(([id, v]) => inventoryToProviderDescriptor(id, v, ramGb, { effectiveBudgetGb }))
     .filter(Boolean);
 
   const rolesToRecommend = opts.includeAdvisor ? ALL_ROLES : FUNCTIONAL_ROLES;
 
+  // AC2: Always compute point-release upgrades, included in returned result.
+  const pointReleaseUpgrades = detectPointReleaseUpgrades(inventory, config);
+
   if (availableProviders.length === 0) {
+    // AC4: Distinguish between no-route and exhausted-quota states.
+    const exhaustedProviders = Object.entries(inventory ?? {})
+      .filter(([, v]) => v?.available !== false)
+      .filter(([id]) => {
+        const qs = quotaState[id];
+        return (qs?.exhausted === true) || (qs?.cooldownUntil && new Date(qs.cooldownUntil) > new Date());
+      })
+      .map(([id]) => id);
+    const warningMsg = exhaustedProviders.length > 0
+      ? `All available providers have exhausted quota pools (${exhaustedProviders.join(", ")}). Wait for quota reset or add another provider.`
+      : "No available providers found in inventory. Run `clawsub doctor --probe` to refresh.";
     return {
       recommendations: [],
       preset: presetId,
-      warning: "No available providers found in inventory. Run `clawsub doctor --probe` to refresh.",
+      warning: warningMsg,
       unverifiedRoles: rolesToRecommend,
+      pointReleaseUpgrades,
     };
   }
 
@@ -245,6 +418,7 @@ export function recommendRoles(inventory, config, opts = {}) {
       preset: presetId,
       warning: `Unknown preset "${presetId}". Valid presets: ${Object.keys(PRESETS).join(", ")}.`,
       unverifiedRoles: rolesToRecommend,
+      pointReleaseUpgrades,
     };
   }
   const recommendations = [];
@@ -267,15 +441,28 @@ export function recommendRoles(inventory, config, opts = {}) {
         preset: presetId,
         warning: `Preset "${presetId}" requires at least ${preset.minProviders} provider(s) with eligible models from [${preset.supportedProviders.join(", ")}]; only ${eligibleProviders.length} available.`,
         unverifiedRoles: rolesToRecommend,
+        pointReleaseUpgrades,
       };
     }
     // Run preset-specific validation (e.g. hybrid-local-fallback requires both cloud and local).
     if (preset.validate) {
       const validErr = preset.validate(eligibleProviders);
       if (validErr) {
-        return { recommendations: [], preset: presetId, warning: validErr, unverifiedRoles: rolesToRecommend };
+        return { recommendations: [], preset: presetId, warning: validErr, unverifiedRoles: rolesToRecommend, pointReleaseUpgrades };
       }
     }
+    // AC6: Check if multi-sub-failover providers actually have independent account pools.
+    // If two providers share the same accountId, the preset's quota independence claim is false.
+    let resolvedIndependentPools = preset.independentQuotaPools;
+    if (preset.name === "multi-sub-failover" && eligibleProviders.length >= 2) {
+      const accountIds = eligibleProviders.map(p => p.accountId).filter(Boolean);
+      const uniqueAccountIds = new Set(accountIds);
+      if (accountIds.length >= 2 && uniqueAccountIds.size < accountIds.length) {
+        resolvedIndependentPools = false;
+        warning = "multi-sub-failover: some providers share the same account/subscription pool — quota independence is not guaranteed.";
+      }
+    }
+
     // Use the inventory-validated Ollama model (not raw RAM pick) so we only recommend installed models.
     const ollamaDescriptor = eligibleProviders.find(p => p.id === "ollama");
     const ollamaModel = ollamaDescriptor?.strongModel ?? null;
@@ -294,31 +481,42 @@ export function recommendRoles(inventory, config, opts = {}) {
           unverifiedRoles.push(role);
           recommendations.push({ role, chain: null, reason: "no_eligible_model", evidence: `Preset "${presetId}" route for "${role}" has no eligible model after inventory validation.`, skipped: true, pinnedOverride: false });
         } else {
+          const evidenceText = resolvedIndependentPools !== preset.independentQuotaPools
+            ? `${preset.description} (Note: providers share account pools — not fully quota-independent.)`
+            : preset.description;
           recommendations.push({
             role,
             chain,
             reason: `preset:${presetId}`,
-            evidence: preset.description,
+            evidence: evidenceText,
             skipped: false,
             pinnedOverride: false,
           });
         }
       }
     }
-    return { recommendations, preset: presetId, warning, unverifiedRoles };
+    return { recommendations, preset: presetId, warning, unverifiedRoles, pointReleaseUpgrades };
   }
 
   // Auto-recommendation: assign providers to roles by capability tier.
+  // AC3: Providers are ranked by combined capability+evidence score (ordering-independent).
   // Roles needing "strong" get the strongest available; "fast" get the fastest available.
-  // Reviewer is intentionally placed on a different provider than worker when possible
-  // — but this is NOT advertised as quota independence since they may share an account.
+  // AC6: Reviewer is placed on a different provider than worker ONLY when the alternative
+  // provider has a different accountId (genuinely independent quota pool).
   const cloudProviders = availableProviders.filter(p => p.id !== "ollama");
   const ollamaProvider = availableProviders.find(p => p.id === "ollama");
 
+  // AC3: Sort cloud providers by combined evidence+capability score (descending = strongest first).
+  const rankedCloud = [...cloudProviders].sort((a, b) => {
+    const sa = scoreCandidate(a.strongModel ?? "", "strong");
+    const sb = scoreCandidate(b.strongModel ?? "", "strong");
+    return sb - sa;
+  });
+
   const pickProvider = (tier, excludeIds = new Set()) => {
-    const pool = (cloudProviders.length > 0 ? cloudProviders : availableProviders)
+    const pool = (rankedCloud.length > 0 ? rankedCloud : availableProviders)
       .filter(p => !excludeIds.has(p.id));
-    if (pool.length === 0) return cloudProviders[0] ?? availableProviders[0] ?? null;
+    if (pool.length === 0) return rankedCloud[0] ?? availableProviders[0] ?? null;
     if (tier === "strong") {
       return pool.find(p => p.strongModel != null) ?? pool[0];
     }
@@ -339,10 +537,20 @@ export function recommendRoles(inventory, config, opts = {}) {
   const effectiveWorkerProviderId = isRolePinned(existingRoles.worker)
     ? (pinnedWorkerProviderId ?? workerProvider?.id)
     : workerProvider?.id;
+
+  // AC6: Only assign reviewer to a different provider if it has a different accountId.
+  // If the same account backs both providers, there's no actual quota independence.
   const reviewerProvider = (() => {
     if (cloudProviders.length <= 1) return workerProvider;
+    const workerProv = availableProviders.find(p => p.id === effectiveWorkerProviderId) ?? workerProvider;
+    const workerAccountId = workerProv?.accountId ?? null;
+    // Try to find an alternative with a truly different account pool.
     const alternative = pickProvider("strong", new Set([effectiveWorkerProviderId].filter(Boolean)));
-    return (alternative && alternative.strongModel != null) ? alternative : workerProvider;
+    if (!alternative || alternative.strongModel == null) return workerProvider;
+    // AC6: If both providers share an accountId, don't claim diversity — use the best provider.
+    const alternativeAccountId = alternative.accountId ?? null;
+    const hasIndependentPool = !workerAccountId || !alternativeAccountId || workerAccountId !== alternativeAccountId;
+    return hasIndependentPool ? alternative : workerProvider;
   })();
 
   for (const role of rolesToRecommend) {
@@ -361,12 +569,18 @@ export function recommendRoles(inventory, config, opts = {}) {
       provider = reviewerProvider;
       model = tier === "strong" ? provider.strongModel : provider.fastModel ?? provider.strongModel;
       const sameAccount = provider.id === effectiveWorkerProviderId;
-      evidence = sameAccount
+      const sharedPool = sameAccount || (
+        reviewerProvider.accountId != null &&
+        (availableProviders.find(p => p.id === effectiveWorkerProviderId)?.accountId === reviewerProvider.accountId)
+      );
+      evidence = sharedPool
         ? `Reviewer assigned to ${provider.id} (same account as worker — not quota-independent).`
-        : `Reviewer assigned to ${provider.id} to reduce quota contention with worker.`;
+        : `Reviewer assigned to ${provider.id} to reduce quota contention with worker (independent account pool).`;
     } else if (role === "advisor") {
-      // Advisor gets the strongest available model across all providers.
-      const all = [...availableProviders];
+      // Advisor gets the strongest available model across all providers (by combined score).
+      const all = [...availableProviders].sort((a, b) =>
+        scoreCandidate(b.strongModel ?? "", "strong") - scoreCandidate(a.strongModel ?? "", "strong")
+      );
       provider = all.find(p => p.strongModel) ?? all[0];
       model = provider?.strongModel;
       evidence = `Advisor uses strongest available model (${model ?? "unknown"}) for escalation-only tasks.`;
@@ -374,11 +588,13 @@ export function recommendRoles(inventory, config, opts = {}) {
       // For fast roles, prefer local Ollama to save cloud quota.
       provider = ollamaProvider;
       model = ollamaProvider.fastModel;
-      evidence = `Local Ollama model (${model}, RAM tier: ${OLLAMA_RAM_TIERS.find(t => ramGb < t.maxGb)?.label ?? "large"}) used for fast role to conserve cloud quota.`;
+      const ramLabel = OLLAMA_RAM_TIERS.slice().reverse().find(t => effectiveBudgetGb >= t.minRamGb)?.label ?? "unknown";
+      evidence = `Local Ollama model (${model}, RAM budget: ${effectiveBudgetGb.toFixed(1)}GB, tier: ${ramLabel}) used for fast role to conserve cloud quota.`;
     } else {
       provider = tier === "strong" ? (workerProvider ?? availableProviders[0]) : pickProvider("fast");
       model = tier === "strong" ? provider?.strongModel : (provider?.fastModel ?? provider?.strongModel);
-      evidence = `${provider?.id ?? "unknown"} selected by capability tier (${tier}) for role "${role}".`;
+      const score = scoreCandidate(model ?? "", tier);
+      evidence = `${provider?.id ?? "unknown"} selected by CS-62 evidence score (${score}) for role "${role}" (tier: ${tier}).`;
     }
 
     if (!provider || !model) {
@@ -404,7 +620,7 @@ export function recommendRoles(inventory, config, opts = {}) {
     });
   }
 
-  return { recommendations, preset: null, warning, unverifiedRoles };
+  return { recommendations, preset: null, warning, unverifiedRoles, pointReleaseUpgrades };
 }
 
 /**
@@ -443,6 +659,7 @@ export function applyRecommendations(config, recommendations, opts = {}) {
 
 /**
  * Formats recommendation output for human-readable display.
+ * AC2: Includes point-release upgrade hints when present.
  */
 export function formatRecommendationsHuman(result, opts = {}) {
   const lines = [];
@@ -465,6 +682,15 @@ export function formatRecommendationsHuman(result, opts = {}) {
     }
     lines.push(`  ${rec.role.padEnd(14)} ${status.padEnd(16)} ${chainStr}`);
     if (!opts.brief) lines.push(`                   ${rec.evidence}`);
+  }
+
+  // AC2: Surface point-release upgrade hints.
+  if (result.pointReleaseUpgrades && result.pointReleaseUpgrades.length > 0) {
+    lines.push("");
+    lines.push("Point-release upgrades available (pins preserved — use --reset-to-recommended to adopt):");
+    for (const u of result.pointReleaseUpgrades) {
+      lines.push(`  ${u.role.padEnd(14)} ${u.pinnedModel} -> ${u.latestModel} (${u.provider})`);
+    }
   }
 
   if (result.unverifiedRoles.length > 0) {

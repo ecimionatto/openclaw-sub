@@ -243,6 +243,13 @@ The `.claude-plugin/plugin.json` manifest (included in the npm package) register
 | `clawsub version` | Installed versions of clawsub, OpenClaw, and all CLIs |
 | `clawsub reset [provider]` | Clear all or one provider's cooldown state |
 | `clawsub uninstall` | Restore original `openclaw.json`; remove clawsub shims |
+| `clawsub recommend` | Show evidence-based role recommendations from cached inventory |
+| `clawsub recommend --apply` | Apply recommendations (skips explicit pins) |
+| `clawsub recommend --mode auto` | Apply automatically (same as `--apply`) |
+| `clawsub recommend --reset-to-recommended` | Re-apply recommendations, resetting auto-assigned roles (pins kept) |
+| `clawsub recommend --max-local-ram <GB>` | Cap Ollama model selection to this RAM budget (persisted in config) |
+| `clawsub recommend --preset <name>` | Apply a named preset (`single-sub-tiered`, `multi-sub-failover`, `hybrid-local-fallback`) |
+| `clawsub recommend --json` | JSON output including effective config and "why each choice won" evidence |
 
 ### `clawsub status` example output
 

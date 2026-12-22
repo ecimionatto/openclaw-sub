@@ -106,6 +106,47 @@ If you are evaluating Code Factory Mode and wondering *"won't unsupervised overn
 
 The result: interactive builders can audit every PR independently, roll back any single cycle without affecting others, and add or tighten scope constraints in `BACKLOG.md` at any time.
 
+## Role Recommendations (`clawsub recommend`)
+
+`clawsub recommend` selects the best model for each agent role using inventory evidence, provider capability scores, and account-pool isolation checks.
+
+```bash
+# Show recommendations from cached inventory (dry-run, no changes)
+clawsub recommend
+
+# Apply immediately
+clawsub recommend --apply
+
+# Automatically apply on each inventory refresh
+clawsub recommend --mode auto
+
+# Reset auto-assigned roles to current recommended defaults (preserves manual pins)
+clawsub recommend --reset-to-recommended
+
+# Cap local Ollama selection to 16 GB RAM budget (useful on shared hosts)
+clawsub recommend --max-local-ram 16
+
+# Apply a named preset
+clawsub recommend --preset single-sub-tiered
+
+# JSON output: recommendations + "why each choice won" evidence
+clawsub recommend --json
+```
+
+**Automatic defaults on fresh init:** `clawsub init` auto-applies recommended role defaults from cached inventory without requiring a separate `recommend --apply`. Explicit pins are always preserved.
+
+**Point-release upgrade hints:** When a pinned model has a newer point release in inventory (e.g. `claude-sonnet-4-5` → `claude-sonnet-4-6`), `recommend` surfaces an advisory notice without touching the pin.
+
+**Audit log:** Every automatic role change is appended to `~/.clawsub/recommend-audit.jsonl` with a policy version, timestamp, and "why" evidence for each role.
+
+**Config fields:**
+| Field | Description |
+| :--- | :--- |
+| `maxLocalRamGb` | RAM cap (GB) for Ollama model selection — set via `--max-local-ram` |
+| `eligibleRoutes` | Array of provider IDs to consider (e.g. `["claude","ollama"]`) |
+| `roles.<role>.pinned` | Set `true` to prevent `recommend` from ever overwriting a role |
+| `roles.<role>.source` | `"auto"` = set by recommend; `"manual"` = never overwritten |
+
 ## See Also
 
 - [Technical Architecture & Failover Internals](ARCHITECTURE.md)

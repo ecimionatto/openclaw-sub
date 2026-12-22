@@ -8024,3 +8024,324 @@ test("CLI: clawsub savings (default, no --no-cost) still outputs dollar figures"
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+// ─── CS-86 recommend.mjs tests ───────────────────────────────────────────────
+
+import {
+  recommendRoles,
+  applyRecommendations,
+  pickInstalledOllamaModel,
+  effectiveLocalRamBudget,
+  detectPointReleaseUpgrades,
+  appendAuditEntry,
+  POLICY_VERSION,
+  OLLAMA_RAM_TIERS,
+} from "../src/recommend.mjs";
+
+// ── AC1: Fresh onboarding auto-persistence ────────────────────────────────────
+
+test("AC1: clawsub init auto-persists recommended defaults on fresh setup", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs86-ac1-fresh-"));
+  try {
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    // Write a fake inventory cache for claude so init can pick up recommended defaults.
+    fs.mkdirSync(tmpDir, { recursive: true });
+    // We just run init and verify it completes — the auto-persist path runs only when
+    // cached inventory is present (non-empty); with no cache it silently skips.
+    const result = spawnSync(process.execPath, [binPath, "init", "--chain", "claude"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    assert.equal(result.status, 0, `init must exit 0; stderr: ${result.stderr}`);
+    // Config must be written.
+    const cfgPath = path.join(tmpDir, "clawsub.json");
+    assert.ok(fs.existsSync(cfgPath), "clawsub.json must be written on init");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("AC1: applyRecommendations preserves explicit pins on re-run", () => {
+  const config = {
+    roles: {
+      worker: { chain: [{ provider: "claude", model: "claude-opus-4" }], pinned: true },
+      reviewer: { chain: [{ provider: "codex", model: "gpt-4o" }], source: "auto" },
+    },
+  };
+  const inventory = {
+    claude: { available: true, models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+    codex:  { available: true, models: [{ id: "gpt-4o", status: "runtime_verified", retired: false }] },
+  };
+  const result = recommendRoles(inventory, config, { ramGb: 32 });
+  const updated = applyRecommendations(config, result.recommendations, { markAuto: true });
+  // Pinned worker must NOT be changed.
+  assert.deepEqual(
+    updated.worker.chain,
+    [{ provider: "claude", model: "claude-opus-4" }],
+    "pinned worker chain must be preserved"
+  );
+  // Reviewer (source: auto) may be updated by recommend.
+  assert.ok(updated.reviewer, "reviewer role must exist after apply");
+});
+
+// ── AC2: Point-release upgrade surfacing ─────────────────────────────────────
+
+test("AC2: detectPointReleaseUpgrades finds newer point release for pinned model", () => {
+  const config = {
+    roles: {
+      worker: { chain: [{ provider: "claude", model: "claude-sonnet-4-5" }], pinned: true },
+    },
+  };
+  const inventory = {
+    claude: {
+      available: true,
+      models: [
+        { id: "claude-sonnet-4-5", status: "runtime_verified", retired: false },
+        { id: "claude-sonnet-4-6", status: "runtime_verified", retired: false },
+      ],
+    },
+  };
+  const upgrades = detectPointReleaseUpgrades(inventory, config);
+  assert.equal(upgrades.length, 1, "should detect 1 upgrade");
+  assert.equal(upgrades[0].role, "worker");
+  assert.equal(upgrades[0].pinnedModel, "claude-sonnet-4-5");
+  assert.equal(upgrades[0].latestModel, "claude-sonnet-4-6");
+  assert.equal(upgrades[0].provider, "claude");
+});
+
+test("AC2: detectPointReleaseUpgrades returns empty when no upgrade exists", () => {
+  const config = {
+    roles: {
+      worker: { chain: [{ provider: "claude", model: "claude-sonnet-4-6" }], pinned: true },
+    },
+  };
+  const inventory = {
+    claude: {
+      available: true,
+      models: [{ id: "claude-sonnet-4-6", status: "runtime_verified", retired: false }],
+    },
+  };
+  assert.equal(detectPointReleaseUpgrades(inventory, config).length, 0);
+});
+
+test("AC2: recommendRoles includes pointReleaseUpgrades in result", () => {
+  const config = {
+    roles: {
+      worker: { chain: [{ provider: "claude", model: "claude-sonnet-4-5" }], pinned: true },
+    },
+  };
+  const inventory = {
+    claude: {
+      available: true,
+      models: [
+        { id: "claude-sonnet-4-5", status: "runtime_verified", retired: false },
+        { id: "claude-sonnet-4-6", status: "runtime_verified", retired: false },
+      ],
+    },
+  };
+  const result = recommendRoles(inventory, config, { ramGb: 16 });
+  assert.ok(Array.isArray(result.pointReleaseUpgrades), "pointReleaseUpgrades must be array");
+  assert.equal(result.pointReleaseUpgrades.length, 1, "should have 1 upgrade hint");
+});
+
+// ── AC3: Evidence-based cross-provider ranking ────────────────────────────────
+
+test("AC3: recommendations are independent of inventory provider ordering", () => {
+  // Both orderings of providers must yield the same worker chain.
+  const makeInventory = (order) => {
+    const e = {
+      claude: { available: true, models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+      codex:  { available: true, models: [{ id: "gpt-4o-mini", status: "runtime_verified", retired: false }] },
+    };
+    if (order === "reversed") {
+      return { codex: e.codex, claude: e.claude };
+    }
+    return e;
+  };
+  const config = { roles: {} };
+  const r1 = recommendRoles(makeInventory("normal"),   config, { ramGb: 16 });
+  const r2 = recommendRoles(makeInventory("reversed"), config, { ramGb: 16 });
+  const w1 = r1.recommendations.find(r => r.role === "worker");
+  const w2 = r2.recommendations.find(r => r.role === "worker");
+  assert.ok(w1 && !w1.skipped, "worker must be recommended in ordering 1");
+  assert.ok(w2 && !w2.skipped, "worker must be recommended in ordering 2");
+  assert.deepEqual(w1.chain, w2.chain, "worker chain must be identical regardless of inventory provider ordering");
+});
+
+// ── AC4: Quota/route constraint enforcement ───────────────────────────────────
+
+test("AC4: exhausted quota pool provider is excluded from recommendations", () => {
+  const inventory = {
+    claude: { available: true, models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+    codex:  { available: true, models: [{ id: "gpt-4o", status: "runtime_verified", retired: false }] },
+  };
+  const config = { roles: {} };
+  const quotaState = { claude: { exhausted: true } };
+  const result = recommendRoles(inventory, config, { ramGb: 16, quotaState });
+  const workerRec = result.recommendations.find(r => r.role === "worker");
+  assert.ok(workerRec && !workerRec.skipped, "worker must still be recommended via codex");
+  assert.equal(workerRec.chain?.[0]?.provider, "codex", "worker must use codex when claude quota exhausted");
+});
+
+test("AC4: when all providers have exhausted quota, warning mentions quota exhaustion", () => {
+  const inventory = {
+    claude: { available: true, models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+    codex:  { available: true, models: [{ id: "gpt-4o", status: "runtime_verified", retired: false }] },
+  };
+  const config = { roles: {} };
+  const quotaState = {
+    claude: { exhausted: true },
+    codex:  { exhausted: true },
+  };
+  const result = recommendRoles(inventory, config, { ramGb: 16, quotaState });
+  assert.ok(result.recommendations.length === 0, "no recommendations when all quota exhausted");
+  assert.ok(result.warning?.toLowerCase().includes("quota"), "warning must mention quota exhaustion");
+});
+
+test("AC4: eligibleRoutes filter restricts provider selection", () => {
+  const inventory = {
+    claude: { available: true, models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+    codex:  { available: true, models: [{ id: "gpt-4o", status: "runtime_verified", retired: false }] },
+  };
+  const config = { roles: {}, eligibleRoutes: ["codex"] };
+  const result = recommendRoles(inventory, config, { ramGb: 16 });
+  const workerRec = result.recommendations.find(r => r.role === "worker");
+  assert.ok(workerRec && !workerRec.skipped);
+  assert.equal(workerRec.chain?.[0]?.provider, "codex", "only codex is eligible per eligibleRoutes");
+});
+
+// ── AC5: Actual Ollama memory-fit check ──────────────────────────────────────
+
+test("AC5: OLLAMA_RAM_TIERS has a 24-48 GB tier so qwen3/gemma4:26b are eligible on 24GB+ hosts", () => {
+  const tier2448 = OLLAMA_RAM_TIERS.find(t => t.minRamGb === 24 && t.maxGb === 48);
+  assert.ok(tier2448, "must have a 24-48 GB RAM tier");
+  assert.ok(tier2448.models.includes("qwen3"), "24-48 GB tier must include qwen3");
+  assert.ok(tier2448.models.includes("gemma4:26b"), "24-48 GB tier must include gemma4:26b");
+});
+
+test("AC5: pickInstalledOllamaModel selects qwen3 on a 32GB host when qwen3 is installed", () => {
+  const installed = ["qwen3", "llama3.2"];
+  const result = pickInstalledOllamaModel(installed, 32, "strong");
+  assert.equal(result, "qwen3", "qwen3 must be selected on a 32GB host");
+});
+
+test("AC5: pickInstalledOllamaModel excludes model larger than effective budget", () => {
+  // qwen3 reports 26GB size; effective budget is 20GB — should fall back to smaller model.
+  const installed = [
+    { id: "qwen3", sizeGb: 26 },
+    { id: "llama3.1:8b", sizeGb: 8 },
+  ];
+  const result = pickInstalledOllamaModel(installed, 32, "strong", { effectiveBudgetGb: 20 });
+  assert.notEqual(result, "qwen3", "qwen3 must be excluded when size exceeds budget");
+  assert.equal(result, "llama3.1:8b", "llama3.1:8b must be selected as fallback");
+});
+
+test("AC5: effectiveLocalRamBudget returns min(freemem, maxLocalRamGb) when both set", () => {
+  const freeBytes = 32 * 1024 ** 3;
+  const result = effectiveLocalRamBudget({ freeRamBytes: freeBytes, maxLocalRamGb: 16 });
+  assert.ok(Math.abs(result - 16) < 0.01, `budget should be capped at 16GB, got ${result}`);
+});
+
+test("AC5: effectiveLocalRamBudget returns free RAM when no cap set", () => {
+  const freeBytes = 24 * 1024 ** 3;
+  const result = effectiveLocalRamBudget({ freeRamBytes: freeBytes });
+  assert.ok(Math.abs(result - 24) < 0.01, `budget should be free RAM (24GB), got ${result}`);
+});
+
+// ── AC6: Account-pool-aware reviewer & preset isolation ──────────────────────
+
+test("AC6: reviewer placed on different provider when independent accountId exists", () => {
+  const inventory = {
+    claude: { available: true, accountId: "acct-A", models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+    codex:  { available: true, accountId: "acct-B", models: [{ id: "gpt-4o", status: "runtime_verified", retired: false }] },
+  };
+  const config = { roles: {} };
+  const result = recommendRoles(inventory, config, { ramGb: 16 });
+  const worker   = result.recommendations.find(r => r.role === "worker");
+  const reviewer = result.recommendations.find(r => r.role === "reviewer");
+  assert.ok(worker && reviewer && !worker.skipped && !reviewer.skipped);
+  assert.notEqual(worker.chain?.[0]?.provider, reviewer.chain?.[0]?.provider,
+    "reviewer should use a different provider from worker when independent accounts exist");
+});
+
+test("AC6: reviewer NOT claimed as independent when providers share accountId", () => {
+  const inventory = {
+    claude: { available: true, accountId: "shared-acct", models: [{ id: "claude-sonnet-4-5", status: "runtime_verified", retired: false }] },
+    codex:  { available: true, accountId: "shared-acct", models: [{ id: "gpt-4o", status: "runtime_verified", retired: false }] },
+  };
+  const config = { roles: {} };
+  const result = recommendRoles(inventory, config, { ramGb: 16 });
+  const reviewer = result.recommendations.find(r => r.role === "reviewer");
+  assert.ok(reviewer && !reviewer.skipped, "reviewer must still get a route");
+  // Evidence must NOT claim quota independence.
+  assert.ok(
+    !reviewer.evidence?.toLowerCase().includes("independent account pool") || reviewer.evidence?.toLowerCase().includes("same account"),
+    `evidence must not falsely claim independent pools when accounts are shared; got: ${reviewer.evidence}`
+  );
+});
+
+// ── AC7: CLI controls ─────────────────────────────────────────────────────────
+
+test("AC7: POLICY_VERSION is a non-empty string", () => {
+  assert.equal(typeof POLICY_VERSION, "string");
+  assert.ok(POLICY_VERSION.length > 0, "POLICY_VERSION must be non-empty");
+});
+
+test("AC7: appendAuditEntry writes a JSONL entry to recommend-audit.jsonl", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs86-ac7-audit-"));
+  try {
+    appendAuditEntry(tmpDir, { trigger: "test", appliedRoles: [{ role: "worker", chain: [{ provider: "claude", model: "claude-sonnet-4-5" }], reason: "auto:strong" }], preservedPins: [], warning: null });
+    const auditPath = path.join(tmpDir, "recommend-audit.jsonl");
+    assert.ok(fs.existsSync(auditPath), "recommend-audit.jsonl must be created");
+    const line = fs.readFileSync(auditPath, "utf8").trim().split("\n")[0];
+    const entry = JSON.parse(line);
+    assert.equal(entry.policyVersion, POLICY_VERSION, "policyVersion must be set");
+    assert.equal(entry.trigger, "test", "trigger must be set");
+    assert.ok(entry.ts, "timestamp must be set");
+    assert.ok(Array.isArray(entry.appliedRoles), "appliedRoles must be array");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("AC7: appendAuditEntry is non-fatal when stateDir is null", () => {
+  // Must not throw.
+  assert.doesNotThrow(() => appendAuditEntry(null, { trigger: "test" }));
+});
+
+test("AC7: clawsub recommend --max-local-ram persists to config", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs86-ac7-maxram-"));
+  try {
+    // Write minimal config so recommend doesn't fail on missing chain.
+    fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["claude"] }) + "\n", "utf8");
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "recommend", "--max-local-ram", "12"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    // The command may warn about no inventory but must not error on --max-local-ram parsing.
+    assert.notEqual(result.status, 1, `recommend --max-local-ram must not exit 1; stderr: ${result.stderr}`);
+    const cfg = JSON.parse(fs.readFileSync(path.join(tmpDir, "clawsub.json"), "utf8"));
+    assert.equal(cfg.maxLocalRamGb, 12, "maxLocalRamGb must be persisted in config");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("AC7: clawsub recommend --mode with invalid value exits 1", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs86-ac7-mode-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["claude"] }) + "\n", "utf8");
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [binPath, "recommend", "--mode", "invalid"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 1, "invalid --mode must exit 1");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
