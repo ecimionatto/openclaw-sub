@@ -7827,3 +7827,78 @@ process.exit(r.status ?? 1);
     fs.rmSync(fakeBinDir3, { recursive: true, force: true });
   }
 });
+
+// ── savings --no-cost ────────────────────────────────────────────────────────
+
+test("computeSavings noCost: omits monetary fields for known provider", () => {
+  const stats = {
+    providers: { claude: { turnCount: 5, promptChars: 4000, responseChars: 2000 } },
+    firstRecordedAt: new Date(Date.now() - 86_400_000).toISOString(),
+    lastRecordedAt: new Date().toISOString(),
+  };
+  const result = computeSavings(stats, { noCost: true });
+  assert.equal(result.totalSavedUsd, undefined, "totalSavedUsd must be absent");
+  assert.equal(result.dailyAvgUsd, undefined, "dailyAvgUsd must be absent");
+  assert.equal(result.monthlyProjectionUsd, undefined, "monthlyProjectionUsd must be absent");
+  assert.equal(result.byProvider[0].savedUsd, undefined, "per-provider savedUsd must be absent");
+  assert.equal(result.provenance.pricingRates, undefined, "pricingRates must be absent");
+  assert.ok(result.turnsTracked > 0, "turnsTracked must be retained");
+  assert.ok(result.daysTracked > 0, "daysTracked must be retained");
+  assert.equal(result.byProvider[0].turnCount, 5, "turnCount must be retained");
+  assert.ok(result.byProvider[0].inputTokens > 0, "inputTokens must be retained");
+  assert.ok(result.byProvider[0].outputTokens > 0, "outputTokens must be retained");
+  assert.ok(result.provenance.tokenHeuristic, "tokenHeuristic must be retained");
+  assert.equal(result.provenance.charsPerToken, 4, "charsPerToken must be retained");
+  assert.ok(result.byProvider[0].pricingKnown === true, "pricingKnown flag must be retained");
+});
+
+test("computeSavings noCost: unknown provider retains counts, omits savedUsd", () => {
+  const stats = {
+    providers: { mymodel: { turnCount: 3, promptChars: 8000, responseChars: 2000 } },
+    firstRecordedAt: new Date(Date.now() - 86_400_000).toISOString(),
+    lastRecordedAt: new Date().toISOString(),
+  };
+  const result = computeSavings(stats, { noCost: true });
+  assert.equal(result.totalSavedUsd, undefined);
+  assert.equal(result.byProvider[0].savedUsd, undefined);
+  assert.equal(result.byProvider[0].pricingKnown, false, "pricingKnown=false must be retained for unknown provider");
+  assert.equal(result.byProvider[0].turnCount, 3);
+});
+
+test("computeSavings noCost: local/ollama provider retains counts, omits savedUsd", () => {
+  const stats = {
+    providers: { ollama: { turnCount: 20, promptChars: 100000, responseChars: 50000 } },
+    firstRecordedAt: new Date(Date.now() - 86_400_000).toISOString(),
+    lastRecordedAt: new Date().toISOString(),
+  };
+  const result = computeSavings(stats, { noCost: true });
+  assert.equal(result.totalSavedUsd, undefined);
+  assert.equal(result.byProvider[0].savedUsd, undefined);
+  assert.equal(result.byProvider[0].turnCount, 20);
+  assert.ok(result.byProvider[0].inputTokens > 0);
+});
+
+test("computeSavings noCost: empty history returns no monetary fields", () => {
+  const result = computeSavings({ providers: {}, firstRecordedAt: null, lastRecordedAt: null }, { noCost: true });
+  assert.equal(result.totalSavedUsd, undefined);
+  assert.equal(result.dailyAvgUsd, undefined);
+  assert.equal(result.monthlyProjectionUsd, undefined);
+  assert.equal(result.turnsTracked, 0);
+  assert.deepEqual(result.byProvider, []);
+  assert.ok(result.provenance.tokenHeuristic);
+  assert.equal(result.provenance.pricingRates, undefined);
+});
+
+test("computeSavings noCost: default (no flag) still returns monetary fields", () => {
+  const stats = {
+    providers: { claude: { turnCount: 1, promptChars: 4000, responseChars: 1000 } },
+    firstRecordedAt: new Date(Date.now() - 86_400_000).toISOString(),
+    lastRecordedAt: new Date().toISOString(),
+  };
+  const result = computeSavings(stats);
+  assert.ok(result.totalSavedUsd !== undefined, "totalSavedUsd present by default");
+  assert.ok(result.dailyAvgUsd !== undefined, "dailyAvgUsd present by default");
+  assert.ok(result.monthlyProjectionUsd !== undefined, "monthlyProjectionUsd present by default");
+  assert.ok(result.byProvider[0].savedUsd !== undefined, "per-provider savedUsd present by default");
+  assert.ok(result.provenance.pricingRates !== undefined, "pricingRates present by default");
+});
