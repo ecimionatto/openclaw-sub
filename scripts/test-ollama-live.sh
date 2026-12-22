@@ -110,7 +110,8 @@ DOCTOR_EXIT=$?
 log "doctor --probe output: $DOCTOR_OUTPUT"
 echo "$DOCTOR_OUTPUT" | grep -iq "ollama" || fail "Expected 'ollama' in doctor --probe output"
 # Verify the ollama probe itself was verified (not just that ollama was mentioned)
-echo "$DOCTOR_OUTPUT" | grep -i "ollama" | grep -iq "authenticated\|verified" || fail "Expected ollama probe to show authenticated/verified in doctor output"
+# doctor --probe outputs "auth OK" on success (not "authenticated"/"verified")
+echo "$DOCTOR_OUTPUT" | grep -i "ollama" | grep -iq "auth OK\|authenticated\|verified" || fail "Expected ollama probe to show auth OK/authenticated/verified in doctor output"
 if [ $DOCTOR_EXIT -ne 0 ]; then
   # In CI, 'openclaw' is not installed; that is the only expected non-zero cause.
   # Fail if any ✗ line is NOT about openclaw/OpenClaw.
