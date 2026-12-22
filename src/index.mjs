@@ -10,3 +10,4 @@ export * from "./ubuntu-systemd.mjs";
 export * from "./loop.mjs";
 export * from "./loop-pack.mjs";
 export * from "./uninstall.mjs";
+export * from "./inventory.mjs";

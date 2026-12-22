@@ -12,6 +12,7 @@ import {
 import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
 import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard, TIERED_PROVIDER_MODELS } from "../src/onboarding.mjs";
 import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation } from "../src/providers.mjs";
+import { buildAllInventory, buildProviderInventory, formatInventoryHuman, loadInventoryCache, saveInventoryCache, getCacheKey, getAuthSignature, getResolvedBinarySignature, isCacheStale } from "../src/inventory.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import {
@@ -59,6 +60,7 @@ Usage:
   clawsub status [--short] [--json]
   clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
   clawsub doctor [--json] [--probe]
+  clawsub models [--json] [--probe] [--model <id>] [provider...]
   clawsub savings [--json] [--no-cost]
   clawsub eval [--cases <file>] [--models <list>] [--apply] [--dry-run] [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
@@ -1644,6 +1646,77 @@ function main() {
     const res = routePrompt(prompt, { onlyProvider: providerId, sessionKey });
     console.log(res.output);
     process.exit(res.ok ? 0 : 1);
+  }
+
+  if (subcmd === "models") {
+    const stateDir = getDefaultStateDir();
+    const config = loadConfig(stateDir);
+    const rawIds = positional.slice(1).length > 0 ? positional.slice(1) : Object.keys(PROVIDERS);
+    const requestedIds = [...new Set(rawIds)];
+    const explicitModel = typeof flags.model === "string" ? flags.model : undefined;
+
+    const cache = loadInventoryCache(stateDir);
+    const inventory = {};
+
+    for (const id of requestedIds) {
+      const binary = PROVIDERS[id]?.binary ?? id;
+      const homeDir = os.homedir();
+      const authSig = getAuthSignature(id, homeDir);
+      const binSig = getResolvedBinarySignature(binary);
+      const cacheKey = getCacheKey(id, homeDir, `${binary}:${binSig}`, authSig);
+      const cached = cache[cacheKey];
+      // Skip cache when probing (probe results must always be fresh) or when cache is stale.
+      const useCached = cached && !isCacheStale(cached) && !flags.probe;
+      if (useCached) {
+        // Apply current CLI/config selection to cached results without mutating the cache.
+        const currentExplicitModels = explicitModel
+          ? [explicitModel]
+          : (config.model ? [config.model] : []);
+        const currentExplicitSet = new Set(currentExplicitModels);
+        const baseModels = cached.models.map(({ explicitly_configured: _, ...rest }) => rest);
+        const knownIds = new Set(baseModels.map(m => m.id));
+        const selectedModels = baseModels.map(m =>
+          currentExplicitSet.has(m.id) ? { ...m, explicitly_configured: true } : m
+        );
+        for (const modelId of currentExplicitSet) {
+          if (!knownIds.has(modelId)) {
+            selectedModels.push({
+              id: modelId,
+              status: "unknown",
+              source: "explicit_config",
+              checkedAt: cached.checkedAt,
+              expiry: cached.expiry,
+              explicitly_configured: true,
+            });
+          }
+        }
+        inventory[id] = { ...cached, models: selectedModels };
+      } else {
+        const opts = {
+          homeDir,
+          explicitModels: explicitModel ? [explicitModel] : (config.model ? [config.model] : []),
+          probe: Boolean(flags.probe),
+        };
+        inventory[id] = buildProviderInventory(id, opts);
+        if (!flags.probe) {
+          cache[cacheKey] = {
+            ...inventory[id],
+            models: (inventory[id].models || [])
+              .filter(m => m.source !== "explicit_config")
+              .map(({ explicitly_configured: _, ...rest }) => rest),
+          };
+        }
+      }
+    }
+
+    try { saveInventoryCache(stateDir, cache); } catch { /* non-fatal */ }
+
+    if (flags.json) {
+      console.log(JSON.stringify(inventory, null, 2));
+      process.exit(0);
+    }
+    console.log(formatInventoryHuman(inventory));
+    process.exit(0);
   }
 
   console.error(`Unknown command: ${subcmd}`);
