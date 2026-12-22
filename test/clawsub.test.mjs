@@ -7227,12 +7227,13 @@ test("CS-81: QA gate script exits non-zero when a required file is absent (--pkg
   const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
   try {
+    // Fixture is otherwise-passing: all required files present with valid installer, only SKILL.md missing
     for (const rel of ["llms.txt", "llms-full.txt", "openclaw.plugin.json", "README.md",
       "docs/CODE-FACTORY.md", "docs/SOCIALIZATION.md", "scripts/install-ubuntu.sh",
       "loop-pack/SKILL.md", ".claude-plugin"]) {
       const full = path.join(pkgRoot, rel);
       fs.mkdirSync(path.dirname(full), { recursive: true });
-      fs.writeFileSync(full, "placeholder");
+      fs.writeFileSync(full, rel === "scripts/install-ubuntu.sh" ? "#!/bin/bash\nexit 0" : "placeholder");
     }
     const result = spawnSync(process.execPath, [gatePath, "--pkg-root", pkgRoot, "--bin", binPath], {
       encoding: "utf8", timeout: 60000,
@@ -7274,6 +7275,7 @@ test("CS-81: QA gate script passes required-files and version checks when all fi
 
 test("CS-81: QA gate exits non-zero when CLI prints wrong version (version mismatch)", () => {
   const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
+  const realBinPath2 = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const pkgRoot2 = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-gate-ver-"));
   const fakeBinDir2 = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-gate-fakebin-"));
   try {
@@ -7284,18 +7286,21 @@ test("CS-81: QA gate exits non-zero when CLI prints wrong version (version misma
       fs.mkdirSync(path.dirname(full), { recursive: true });
       fs.writeFileSync(full, rel === "scripts/install-ubuntu.sh" ? "#!/bin/bash\nexit 0" : "placeholder");
     }
+    // Wrapper: returns wrong version on --version; delegates to real bin for all other commands
+    // so only the version check fails (otherwise-passing fixture)
     const fakeBin2 = path.join(fakeBinDir2, "fake-clawsub.mjs");
-    fs.writeFileSync(fakeBin2, `#!/usr/bin/env node
+    fs.writeFileSync(fakeBin2, `import { spawnSync } from "node:child_process";
 if (process.argv.includes("--version")) { process.stdout.write("0.0.0-mismatch\\n"); process.exit(0); }
-process.exit(0);
+const r = spawnSync(process.execPath, [${JSON.stringify(realBinPath2)}, ...process.argv.slice(2)], { stdio: "inherit" });
+process.exit(r.status ?? 1);
 `);
     const result = spawnSync(process.execPath, [gatePath, "--pkg-root", pkgRoot2, "--bin", fakeBin2], {
       encoding: "utf8", timeout: 60000,
     });
     assert.notEqual(result.status, 0, `gate must exit non-zero on version mismatch; got ${result.status}`);
     assert.ok(
-      (result.stdout + result.stderr).includes("Version mismatch"),
-      "gate output must report Version mismatch"
+      (result.stdout + result.stderr).includes("Version mismatch: got"),
+      "gate output must report specific Version mismatch diagnostic"
     );
   } finally {
     fs.rmSync(pkgRoot2, { recursive: true, force: true });
@@ -7306,6 +7311,7 @@ process.exit(0);
 test("CS-81: QA gate exits non-zero when CLI prints correct version but exits non-zero", () => {
   const gatePath = fileURLToPath(new URL("../scripts/release-qa-gate.mjs", import.meta.url));
   const pkg3 = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"));
+  const realBinPath3 = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const pkgRoot3 = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-gate-nonzero-"));
   const fakeBinDir3 = fs.mkdtempSync(path.join(os.tmpdir(), "cs81-qa-gate-fakebin2-"));
   try {
@@ -7316,18 +7322,21 @@ test("CS-81: QA gate exits non-zero when CLI prints correct version but exits no
       fs.mkdirSync(path.dirname(full), { recursive: true });
       fs.writeFileSync(full, rel === "scripts/install-ubuntu.sh" ? "#!/bin/bash\nexit 0" : "placeholder");
     }
+    // Wrapper: prints correct version but exits 1; delegates to real bin for all other commands
+    // so only the version exit-status check fails (otherwise-passing fixture)
     const fakeBin3 = path.join(fakeBinDir3, "fake-clawsub-nonzero.mjs");
-    fs.writeFileSync(fakeBin3, `#!/usr/bin/env node
+    fs.writeFileSync(fakeBin3, `import { spawnSync } from "node:child_process";
 if (process.argv.includes("--version")) { process.stdout.write(${JSON.stringify(pkg3.version + "\n")}); process.exit(1); }
-process.exit(0);
+const r = spawnSync(process.execPath, [${JSON.stringify(realBinPath3)}, ...process.argv.slice(2)], { stdio: "inherit" });
+process.exit(r.status ?? 1);
 `);
     const result = spawnSync(process.execPath, [gatePath, "--pkg-root", pkgRoot3, "--bin", fakeBin3], {
       encoding: "utf8", timeout: 60000,
     });
     assert.notEqual(result.status, 0, `gate must exit non-zero when CLI exits nonzero on --version; got ${result.status}`);
     assert.ok(
-      (result.stdout + result.stderr).includes("Version check"),
-      "gate output must report Version check failure"
+      (result.stdout + result.stderr).includes("Version check: CLI exited 1"),
+      "gate output must report specific version exit-status failure"
     );
   } finally {
     fs.rmSync(pkgRoot3, { recursive: true, force: true });
