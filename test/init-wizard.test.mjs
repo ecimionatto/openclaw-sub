@@ -12,6 +12,7 @@ import {
   redactSecrets,
   runWizard,
 } from "../src/onboarding.mjs";
+import { loadConfig } from "../src/state.mjs";
 import { routePrompt } from "../src/router.mjs";
 
 function makeTmpHome(label = "wizard") {
@@ -336,6 +337,29 @@ test("runWizard: non dry-run writes config to stateDir", () => {
   assert.ok(Array.isArray(config.chain));
   assert.ok(config.roles, "roles must be persisted");
   assert.ok(config.harnessContext, "harnessContext must be persisted");
+});
+
+test("runWizard: written config round-trips through loadConfig with valid roles", () => {
+  const homeDir = makeTmpHome("wiz-loadconfig");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  const result = runWizard({
+    homeDir,
+    workspaceDir: null,
+    stateDir,
+    dryRun: false,
+    providers: ["claude"],
+    probeResults: [{ id: "claude", ok: true, model: undefined }],
+    interactive: false,
+  });
+  assert.equal(result.ok, true);
+  const loaded = loadConfig(stateDir);
+  assert.ok(loaded.roles, "loadConfig must return roles");
+  const roleKeys = Object.keys(loaded.roles);
+  assert.ok(roleKeys.length > 0, "loadConfig must return at least one role");
+  for (const [key, role] of Object.entries(loaded.roles)) {
+    assert.ok(Array.isArray(role.chain), `role ${key} must have array chain`);
+    assert.ok(role.chain.length > 0, `role ${key} chain must not be empty`);
+  }
 });
 
 test("runWizard: existing config gets timestamped backup before overwrite", () => {

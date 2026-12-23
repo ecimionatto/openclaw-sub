@@ -11,6 +11,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { runWizard } from "../src/onboarding.mjs";
+import { loadConfig } from "../src/state.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
@@ -243,75 +245,72 @@ if (isLinux) {
 }
 
 // ── CS-90: Wizard config round-trip ──────────────────────────────────────────
-section("Wizard config round-trip (init --wizard --non-interactive)");
+section("Wizard config round-trip (programmatic)");
 const wizardHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-qa-wizard-"));
-const wizardResult = spawnSync(
-  "node",
-  [clawsubBin, "init", "--wizard", "--non-interactive", "--skip-auth", "--providers", "claude"],
-  {
-    encoding: "utf8",
-    env: { ...process.env, CLAWSUB_HOME: wizardHome },
-    timeout: 30_000,
-  }
-);
-if (wizardResult.status !== 0) {
-  fail(`init --wizard --non-interactive exited ${wizardResult.status}\n${wizardResult.stderr}`);
+const wizRound = runWizard({
+  homeDir: wizardHome,
+  workspaceDir: null,
+  stateDir: wizardHome,
+  dryRun: false,
+  providers: ["claude"],
+  probeResults: [{ id: "claude", ok: true, model: undefined }],
+  interactive: false,
+});
+if (!wizRound.ok) {
+  fail(`programmatic runWizard failed: ${wizRound.error}`);
 } else {
-  pass("init --wizard --non-interactive exits 0");
-  const wizardConfig = (() => {
-    try {
-      const cfgPath = path.join(wizardHome, "clawsub.json");
-      return JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-    } catch {
-      return null;
-    }
-  })();
-  if (!wizardConfig) {
-    fail("wizard did not write clawsub.json");
+  pass("programmatic runWizard writes config");
+  const loaded = loadConfig(wizardHome);
+  const roles = loaded.roles;
+  if (!roles || Object.keys(roles).length === 0) {
+    fail("loadConfig returned missing or empty roles after wizard round-trip");
   } else {
-    const badRoles = Object.entries(wizardConfig.roles ?? {}).filter(
+    const badRoles = Object.entries(roles).filter(
       ([, r]) => !Array.isArray(r?.chain) || r.chain.length === 0
     );
     if (badRoles.length > 0) {
-      fail(`wizard wrote invalid roles (missing chain array): ${badRoles.map(([k]) => k).join(", ")}`);
+      fail(`wizard wrote invalid roles (missing chain): ${badRoles.map(([k]) => k).join(", ")}`);
     } else {
-      pass("all wizard roles have valid chain arrays");
+      pass("loadConfig round-trip: all roles have valid chain arrays");
     }
+  }
 
-    for (const sub of ["models --json", "recommend --json"]) {
-      const subArgs = sub.split(" ");
-      const subResult = spawnSync("node", [clawsubBin, ...subArgs], {
-        encoding: "utf8",
-        env: { ...process.env, CLAWSUB_HOME: wizardHome },
-        timeout: 15_000,
-      });
-      if (subResult.status !== 0) {
-        fail(`clawsub ${sub} failed after wizard init (exit ${subResult.status})\n${subResult.stderr}`);
-      } else {
-        try {
-          JSON.parse(subResult.stdout.trim());
-          pass(`clawsub ${sub} succeeds after wizard init`);
-        } catch {
-          fail(`clawsub ${sub} did not emit valid JSON\n${subResult.stdout.slice(0, 200)}`);
-        }
-      }
-    }
-    // doctor may exit non-zero when providers are not installed (expected in CI);
-    // verify it still emits valid JSON rather than crashing
-    const doctorResult = spawnSync("node", [clawsubBin, "doctor", "--capabilities", "--json"], {
+  for (const sub of ["models --json", "recommend --json"]) {
+    const subArgs = sub.split(" ");
+    const subResult = spawnSync("node", [clawsubBin, ...subArgs], {
       encoding: "utf8",
       env: { ...process.env, CLAWSUB_HOME: wizardHome },
       timeout: 15_000,
     });
-    if (doctorResult.error) {
-      fail(`clawsub doctor --capabilities --json crashed: ${doctorResult.error.message}`);
+    if (subResult.status !== 0) {
+      fail(`clawsub ${sub} failed after wizard init (exit ${subResult.status})\n${subResult.stderr}`);
     } else {
       try {
-        JSON.parse(doctorResult.stdout.trim());
-        pass(`clawsub doctor --capabilities --json emits valid JSON (exit ${doctorResult.status})`);
+        JSON.parse(subResult.stdout.trim());
+        pass(`clawsub ${sub} succeeds after wizard init`);
       } catch {
-        fail(`clawsub doctor --capabilities --json did not emit valid JSON\n${doctorResult.stdout.slice(0, 200)}`);
+        fail(`clawsub ${sub} did not emit valid JSON\n${subResult.stdout.slice(0, 200)}`);
       }
+    }
+  }
+
+  const doctorResult = spawnSync("node", [clawsubBin, "doctor", "--capabilities", "--json"], {
+    encoding: "utf8",
+    env: { ...process.env, CLAWSUB_HOME: wizardHome },
+    timeout: 15_000,
+  });
+  if (doctorResult.error) {
+    fail(`clawsub doctor --capabilities --json crashed: ${doctorResult.error.message}`);
+  } else {
+    try {
+      const doc = JSON.parse(doctorResult.stdout.trim());
+      if (!Object.prototype.hasOwnProperty.call(doc, "codexCapabilities")) {
+        fail(`doctor --capabilities --json missing codexCapabilities key (exit ${doctorResult.status})\n${doctorResult.stdout.slice(0, 200)}`);
+      } else {
+        pass(`doctor --capabilities --json returns capabilities response (exit ${doctorResult.status})`);
+      }
+    } catch {
+      fail(`doctor --capabilities --json did not emit valid JSON (exit ${doctorResult.status})\n${doctorResult.stdout.slice(0, 200)}`);
     }
   }
 }

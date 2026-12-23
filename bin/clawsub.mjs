@@ -203,7 +203,6 @@ function cmdInitWizard(flags) {
   const dryRun = !!flags["dry-run"];
   const json = !!flags.json;
   const interactive = !flags["non-interactive"] && process.stdin.isTTY;
-  const skipAuth = !!flags["skip-auth"];
 
   // Validate and deduplicate providers against known registry — prevents prototype-inherited names and dupes
   const VALID_PROVIDER_KEYS = new Set(Object.keys(PROVIDERS));
@@ -229,47 +228,7 @@ function cmdInitWizard(flags) {
       console.warn(`Warning: ${unknownIds.length} unknown provider(s) ignored`);
     }
     console.log(`🦞 clawsub v${CLAWSUB_VERSION} — Guided Onboarding Wizard\n`);
-    if (skipAuth) {
-      console.log(`Skipping auth probe for ${providerList.length} provider(s): ${providerList.join(", ")}`);
-    } else {
-      console.log(`Probing ${providerList.length} provider(s): ${providerList.join(", ")}`);
-    }
-  }
-
-  if (skipAuth) {
-    const probeResults = providerList.map((id) => ({ id, ok: true, error: null, model: null, verifiedModels: null, _status: "skip" }));
-    const plan = planWizard({ homeDir, workspaceDir, probeResults });
-    if (!plan.ok) {
-      if (json) {
-        console.log(JSON.stringify({ ok: false, error: plan.error }));
-      } else {
-        console.error(`\nError: ${plan.error}`);
-      }
-      process.exit(1);
-    }
-    if (!json) {
-      console.log("\n" + formatWizardPreview({ matrix: plan.matrix, harnessContext: plan.harnessContext, dryRun }));
-    } else {
-      console.log(JSON.stringify({ ok: true, preview: true, dryRun, matrix: plan.matrix, harnessContext: plan.harnessContext }));
-    }
-    if (!dryRun) {
-      const result = runWizard({ homeDir, workspaceDir, stateDir, dryRun: false, providers: providerList, probeResults, interactive, plan });
-      if (!result.ok) {
-        if (json) {
-          console.log(JSON.stringify({ ok: false, error: result.error }));
-        } else {
-          console.error(`\nError: ${result.error}`);
-        }
-        process.exit(1);
-      }
-      if (!json) {
-        console.log(`\n✓ Config written to: ${stateDir}/clawsub.json`);
-        if (result.backupPath) console.log(`✓ Backup: ${result.backupPath}`);
-      } else {
-        console.log(JSON.stringify({ ok: true, dryRun: false, matrix: result.matrix, harnessContext: result.harnessContext, backupPath: result.backupPath ?? null }));
-      }
-    }
-    return;
+    console.log(`Probing ${providerList.length} provider(s): ${providerList.join(", ")}`);
   }
 
   // Both dry-run and live mode run an authenticated probe; dry-run uses a shorter timeout.
