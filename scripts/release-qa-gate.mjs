@@ -242,6 +242,64 @@ if (isLinux) {
   pass(`install-ubuntu.sh (skipped on non-Linux: ${process.platform} — darwin/win32)`);
 }
 
+// ── CS-90: Wizard config round-trip ──────────────────────────────────────────
+section("Wizard config round-trip (init --wizard --non-interactive)");
+const wizardHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-qa-wizard-"));
+const wizardResult = spawnSync(
+  "node",
+  [clawsubBin, "init", "--wizard", "--non-interactive", "--providers", "claude"],
+  {
+    encoding: "utf8",
+    env: { ...process.env, CLAWSUB_HOME: wizardHome },
+    timeout: 30_000,
+  }
+);
+if (wizardResult.status !== 0) {
+  fail(`init --wizard --non-interactive exited ${wizardResult.status}\n${wizardResult.stderr}`);
+} else {
+  pass("init --wizard --non-interactive exits 0");
+  const wizardConfig = (() => {
+    try {
+      const cfgPath = path.join(wizardHome, "clawsub.json");
+      return JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    } catch {
+      return null;
+    }
+  })();
+  if (!wizardConfig) {
+    fail("wizard did not write clawsub.json");
+  } else {
+    const badRoles = Object.entries(wizardConfig.roles ?? {}).filter(
+      ([, r]) => !Array.isArray(r?.chain) || r.chain.length === 0
+    );
+    if (badRoles.length > 0) {
+      fail(`wizard wrote invalid roles (missing chain array): ${badRoles.map(([k]) => k).join(", ")}`);
+    } else {
+      pass("all wizard roles have valid chain arrays");
+    }
+
+    for (const sub of ["models --json", "recommend --json", "doctor --capabilities --json"]) {
+      const subArgs = sub.split(" ");
+      const subResult = spawnSync("node", [clawsubBin, ...subArgs], {
+        encoding: "utf8",
+        env: { ...process.env, CLAWSUB_HOME: wizardHome },
+        timeout: 15_000,
+      });
+      if (subResult.status !== 0) {
+        fail(`clawsub ${sub} failed after wizard init (exit ${subResult.status})\n${subResult.stderr}`);
+      } else {
+        try {
+          JSON.parse(subResult.stdout.trim());
+          pass(`clawsub ${sub} succeeds after wizard init`);
+        } catch {
+          fail(`clawsub ${sub} did not emit valid JSON\n${subResult.stdout.slice(0, 200)}`);
+        }
+      }
+    }
+  }
+}
+try { fs.rmSync(wizardHome, { recursive: true, force: true }); } catch { /* ignore */ }
+
 // ── Cleanup ───────────────────────────────────────────────────────────────────
 for (const dir of [packDir, prefix, tmpHome, configuredHome, loopWorkspace, backupHome].filter(Boolean)) {
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }

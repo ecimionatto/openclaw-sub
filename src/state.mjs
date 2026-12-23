@@ -92,7 +92,11 @@ export function normalizeRoles(rolesRaw) {
   const result = Object.create(null);
   for (const [name, raw] of Object.entries(rolesRaw)) {
     if (!raw || typeof raw !== "object") throw new Error(`role "${name}" must be an object`);
-    const normalized = normalizeChain({ chain: raw.chain || [], failover: raw.failover });
+    // Accept shorthand { provider, model? } written by wizard <= 0.5.20
+    const chain = raw.chain ?? (typeof raw.provider === "string"
+      ? [{ provider: raw.provider, ...(raw.model ? { model: raw.model } : {}) }]
+      : []);
+    const normalized = normalizeChain({ chain, failover: raw.failover });
     result[name] = {
       chainEntries: normalized.chain,
       chain: normalized.chain.map((e) => e.provider),

@@ -9151,3 +9151,40 @@ test("clawsub doctor --capabilities --json reports codex capability states", () 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+// CS-90: normalizeRoles shorthand { provider, model? } compatibility
+import { normalizeRoles } from "../src/state.mjs";
+
+test("normalizeRoles: shorthand { provider } normalizes to chain array", () => {
+  const result = normalizeRoles({ worker: { provider: "claude" } });
+  assert.deepEqual(result.worker.chain, ["claude"]);
+  assert.equal(result.worker.chainEntries[0].provider, "claude");
+});
+
+test("normalizeRoles: shorthand { provider, model } preserves model", () => {
+  const result = normalizeRoles({ worker: { provider: "claude", model: "claude-opus-4-5" } });
+  assert.deepEqual(result.worker.chain, ["claude"]);
+  assert.equal(result.worker.chainEntries[0].model, "claude-opus-4-5");
+});
+
+test("normalizeRoles: shorthand does not throw 'chain must not be empty'", () => {
+  assert.doesNotThrow(() =>
+    normalizeRoles({
+      worker: { provider: "claude", model: "claude-sonnet-4-5" },
+      reviewer: { provider: "codex" },
+      pm: { provider: "agy" },
+    })
+  );
+});
+
+test("normalizeRoles: preserves source/pinned fields from shorthand", () => {
+  const result = normalizeRoles({ worker: { provider: "claude", source: "wizard", pinned: true } });
+  assert.equal(result.worker.source, "wizard");
+  assert.equal(result.worker.pinned, true);
+});
+
+test("normalizeRoles: canonical chain: [...] form still works", () => {
+  const result = normalizeRoles({ worker: { chain: [{ provider: "claude", model: "claude-opus-4-5" }] } });
+  assert.deepEqual(result.worker.chain, ["claude"]);
+  assert.equal(result.worker.chainEntries[0].model, "claude-opus-4-5");
+});
