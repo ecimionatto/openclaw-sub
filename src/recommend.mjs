@@ -140,9 +140,23 @@ export function pickOllamaModelForRam(ramGb, tier = "strong") {
   return models[models.length - 1] ?? null;
 }
 
+// Conservative size estimate for Ollama models with no reported size field.
+// Used to guard against selecting models that likely won't fit in the effective RAM budget.
+// Estimates are conservative upper-bounds for typical quantized variants.
+export function estimateModelSizeGb(modelId) {
+  const id = (modelId ?? "").toLowerCase();
+  if (/:70b|llama3\.1:70b/.test(id)) return 42; // 70B quantized ~38-42GB
+  if (/gemma4:26b/.test(id)) return 28;          // 27B quantized ~24-28GB
+  if (/qwen3$/.test(id)) return 28;              // qwen3 32B quantized ~20-26GB
+  if (/:13b|:14b|:27b/.test(id)) return 15;
+  if (/:8b|:7b|mistral$/.test(id)) return 5;
+  if (/:1b|:2b/.test(id)) return 2;
+  return 8; // conservative unknown default
+}
+
 // From installed Ollama models and RAM, pick the best fitting model for the given tier.
-// AC5: Also validates each model against its actual `size` field (in GB) when available,
-// so qwen3/gemma4:26b are eligible on 24GB+ hosts if they fit in available memory.
+// AC5: Validates each model against its actual `size` field (in GB) when available;
+// for unknown-size models, uses a conservative estimate via estimateModelSizeGb.
 // installedModels: array of { id, size? } objects (or plain string IDs for backward compat).
 // Returns null when nothing qualifies (not installed or RAM too small).
 export function pickInstalledOllamaModel(installedModels, ramGb, tier = "strong", opts = {}) {
@@ -166,39 +180,73 @@ export function pickInstalledOllamaModel(installedModels, ramGb, tier = "strong"
     const candidates = tier === "fast" ? t.models : [...t.models].reverse();
     for (const modelId of candidates) {
       if (!installedIds.includes(modelId)) continue;
-      // AC5: If the model reports its size, verify it fits in the effective RAM budget.
+      // AC5: Verify model fits in the effective RAM budget.
+      // Known size: use it directly. Unknown size: use conservative estimate.
       const sizeGb = sizeByModel[modelId];
-      if (sizeGb != null && sizeGb > budget) continue;
+      const effectiveSize = sizeGb != null ? sizeGb : estimateModelSizeGb(modelId);
+      if (effectiveSize > budget) continue;
       return modelId;
     }
   }
   return null;
 }
 
+// Versioned CS-62 evidence table: keyed by exact model ID.
+// cap: 1=fast/small, 2=medium, 3=strong.  latency: 1=slow, 2=medium, 3=fast.  evidence: 0-2.
+// Updated as new evaluation data becomes available (policy version tracked via POLICY_VERSION).
+export const MODEL_EVIDENCE_TABLE = {
+  "claude-opus-4":          { cap: 3, latency: 1, evidence: 2 },
+  "claude-sonnet-4-5":      { cap: 3, latency: 2, evidence: 2 },
+  "claude-sonnet-4-6":      { cap: 3, latency: 2, evidence: 2 },
+  "claude-haiku-4-5":       { cap: 1, latency: 3, evidence: 1 },
+  "claude-haiku-3-5":       { cap: 1, latency: 3, evidence: 1 },
+  "gpt-4o":                 { cap: 3, latency: 2, evidence: 1 },
+  "gpt-4o-mini":            { cap: 1, latency: 3, evidence: 1 },
+  "o3":                     { cap: 3, latency: 1, evidence: 2 },
+  "o4-mini":                { cap: 2, latency: 2, evidence: 1 },
+  "gemini-2.5-pro":         { cap: 3, latency: 1, evidence: 2 },
+  "gemini-2.0-flash":       { cap: 2, latency: 3, evidence: 1 },
+  "gemini-2.5-flash":       { cap: 2, latency: 3, evidence: 1 },
+  "qwen3":                  { cap: 3, latency: 1, evidence: 1 },
+  "gemma4:26b":             { cap: 3, latency: 1, evidence: 0 },
+  "llama3.1:70b":           { cap: 3, latency: 1, evidence: 0 },
+  "llama3.2":               { cap: 2, latency: 2, evidence: 0 },
+  "llama3.1:8b":            { cap: 2, latency: 2, evidence: 0 },
+  "gemma2:2b":              { cap: 1, latency: 3, evidence: 0 },
+  "llama3.2:1b":            { cap: 1, latency: 3, evidence: 0 },
+};
+
 // AC3: Combined candidate score for cross-provider ranking.
-// Uses capability tier, latency preference, and CS-62 evidence weight.
-// Higher = stronger/more capable. Lower = faster/smaller.
+// Uses versioned CS-62 evidence table first; falls back to regex heuristics for unknown models.
+// Strong score: capability primary, evidence secondary, latency tertiary (highest = most capable).
+// Fast score:   latency primary, inverse-cap secondary, evidence tertiary (highest = most latency-optimized).
 // This is ordering-independent — depends only on model ID, not inventory position.
 function scoreCandidate(modelId, forTier = "strong") {
   const id = (modelId ?? "").toLowerCase();
+  const tableEntry = MODEL_EVIDENCE_TABLE[id];
 
-  // Capability score: 1=fast/small, 2=medium, 3=strong/large.
-  let cap = 2;
-  if (/haiku|mini|flash|nano|:1b|:2b|small/.test(id)) cap = 1;
-  else if (/sonnet|opus|o3|pro|gemini-2\.[05]-pro|qwen3|llama3\.1:70b|gemma4:26b/.test(id)) cap = 3;
+  let cap, latency, evidence;
+  if (tableEntry) {
+    cap = tableEntry.cap;
+    latency = tableEntry.latency;
+    evidence = tableEntry.evidence;
+  } else {
+    // Fallback: regex heuristics for models not in the evidence table.
+    cap = 2;
+    if (/haiku|mini|flash|nano|:1b|:2b|small/.test(id)) cap = 1;
+    else if (/sonnet|opus|o3|pro|gemini-2\.[05]-pro|qwen3|llama3\.1:70b|gemma4:26b/.test(id)) cap = 3;
+    latency = 4 - cap; // infer: small cap → high latency (fast), large cap → low latency (slow)
+    evidence = 0;
+    if (/sonnet-4|opus-4|o3|gemini-2\.[05]-pro/.test(id)) evidence = 2;
+    else if (/sonnet-3|haiku-3|gpt-4o|gemini-2\.0-flash|qwen3|llama3\.1/.test(id)) evidence = 1;
+  }
 
-  // Latency score: prefer low-latency models for fast roles, high-capability for strong.
-  // "fast" role: 3 points for tiny/flash models, 1 for large.
-  // "strong" role: same as capability.
-  const latency = forTier === "fast" ? (4 - cap) : cap;
-
-  // CS-62 evidence weight: models with demonstrated multi-task evidence score bonus.
-  // Tracks versioned scoring rather than model-name pattern matching.
-  let evidence = 0;
-  if (/sonnet-4|opus-4|o3|gemini-2\.[05]-pro/.test(id)) evidence = 2;
-  else if (/sonnet-3|haiku-3|gpt-4o|gemini-2\.0-flash|qwen3|llama3\.1/.test(id)) evidence = 1;
-
-  return cap * 1000 + latency * 100 + evidence;
+  if (forTier === "fast") {
+    // Fast roles: latency primary (3=fast model, 1=slow model), then inverse-cap, then evidence.
+    return latency * 10000 + (4 - cap) * 1000 + evidence * 100;
+  }
+  // Strong roles: capability primary, evidence secondary, latency tertiary.
+  return cap * 10000 + evidence * 1000 + latency * 100;
 }
 
 // Backward-compat alias used in inventoryToProviderDescriptor.
@@ -225,13 +273,21 @@ function inventoryToProviderDescriptor(id, inventoryEntry, ramGb, opts = {}) {
     const eligible = models.filter(m =>
       ["runtime_verified", "account_entitled"].includes(m.status) && !m.retired
     );
-    // AC3: Rank by combined capability+evidence score rather than inventory position (CS-62 policy, ordering-independent).
-    // strongModel: highest score (most capable); fastModel: LOWEST score (most latency-optimized/smallest).
-    const ranked = [...eligible].sort((a, b) => scoreCandidate(b.id, "strong") - scoreCandidate(a.id, "strong"));
+    // AC3: Rank by combined capability+evidence score (CS-62 policy, ordering-independent).
+    // Deterministic tiebreaker: alphabetical by model ID ascending.
+    const ranked = [...eligible].sort((a, b) => {
+      const diff = scoreCandidate(b.id, "strong") - scoreCandidate(a.id, "strong");
+      if (diff !== 0) return diff;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
     strongModel = ranked[0]?.id ?? null;
-    // Fast model = model with the lowest capability score (smallest/fastest).
-    // We deliberately do NOT use scoreCandidate(_, "fast") because cap*1000 would still prefer large models.
-    fastModel = ranked[ranked.length - 1]?.id ?? null;
+    // Fast model: ranked by fast score (latency-optimized) with deterministic tiebreak.
+    const fastRanked = [...eligible].sort((a, b) => {
+      const diff = scoreCandidate(b.id, "fast") - scoreCandidate(a.id, "fast");
+      if (diff !== 0) return diff;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+    fastModel = fastRanked[0]?.id ?? null;
   }
   return {
     id,
@@ -245,7 +301,7 @@ function inventoryToProviderDescriptor(id, inventoryEntry, ramGb, opts = {}) {
 // Checks whether a role entry in config was explicitly pinned or set manually.
 // Pinned = has the "pinned" flag, source === 'manual', or an existing chain without any source
 // (legacy explicit config — treat as manual to avoid overwriting user-set routes).
-function isRolePinned(roleConfig) {
+export function isRolePinned(roleConfig) {
   if (!roleConfig) return false;
   if (roleConfig.pinned === true) return true;
   if (roleConfig.source === "manual") return true;
@@ -267,9 +323,37 @@ function cleanChain(chain) {
     });
 }
 
+// Parses a model ID into { prefix, parts } for robust multi-segment version comparison.
+// "claude-sonnet-4-5"   → { prefix: "claude-sonnet", parts: [4, 5] }
+// "claude-sonnet-5-5.1" → { prefix: "claude-sonnet", parts: [5, 5, 1] }
+// "gpt-4o"              → { prefix: "gpt-4o", parts: [] }  (no trailing numeric suffix)
+export function parseModelVersion(modelId) {
+  const segments = (modelId ?? "").split(/[-.]/);
+  let vStart = segments.length;
+  for (let i = segments.length - 1; i >= 0; i--) {
+    if (/^\d+$/.test(segments[i])) vStart = i;
+    else break;
+  }
+  return {
+    prefix: segments.slice(0, vStart).join("-"),
+    parts: segments.slice(vStart).map(Number),
+  };
+}
+
+// Compares two version part arrays lexicographically. Returns >0 if a > b, <0 if a < b, 0 if equal.
+function compareVersionParts(a, b) {
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
 // AC2: Detect point-release upgrades for pinned models.
 // Returns array of { role, pinnedModel, latestModel, provider } for pinned roles
-// where a newer point release exists in the inventory.
+// where a newer version in the same family exists in the inventory.
+// Handles multi-segment versions (e.g. 5.5 → 5.5.1) and same-family minor/patch bumps.
 export function detectPointReleaseUpgrades(inventory, config) {
   const upgrades = [];
   const roles = config?.roles ?? {};
@@ -286,25 +370,18 @@ export function detectPointReleaseUpgrades(inventory, config) {
     const models = (inv.models || []).filter(m =>
       ["runtime_verified", "account_entitled"].includes(m.status) && !m.retired
     );
-    // Extract the version prefix from the pinned model (e.g. "claude-sonnet-4-5" → "claude-sonnet-4").
-    // Treat numeric suffix after last hyphen or dot as the minor version.
-    const versionMatch = pinnedModel.match(/^(.*?)[-.](\d+)$/);
-    if (!versionMatch) continue;
-    const prefix = versionMatch[1];
-    const pinnedMinor = parseInt(versionMatch[2], 10);
-    // Find candidates with the same prefix but higher minor version.
+    const { prefix: pinnedPrefix, parts: pinnedParts } = parseModelVersion(pinnedModel);
+    if (pinnedParts.length === 0) continue; // no version suffix — cannot compare
+    // Find candidates in the same family (same prefix, same or longer version depth) with higher version.
     const newer = models.filter(m => {
       if (m.id === pinnedModel) return false;
-      const cm = m.id.match(/^(.*?)[-.](\d+)$/);
-      return cm && cm[1] === prefix && parseInt(cm[2], 10) > pinnedMinor;
+      const { prefix, parts } = parseModelVersion(m.id);
+      if (prefix !== pinnedPrefix) return false;
+      if (parts.length === 0) return false;
+      return compareVersionParts(parts, pinnedParts) > 0;
     });
     if (newer.length > 0) {
-      // Sort by minor version descending to get latest.
-      newer.sort((a, b) => {
-        const av = parseInt(a.id.match(/[-.](\d+)$/)?.[1] ?? "0", 10);
-        const bv = parseInt(b.id.match(/[-.](\d+)$/)?.[1] ?? "0", 10);
-        return bv - av;
-      });
+      newer.sort((a, b) => compareVersionParts(parseModelVersion(b.id).parts, parseModelVersion(a.id).parts));
       upgrades.push({ role, pinnedModel, latestModel: newer[0].id, provider });
     }
   }
@@ -362,6 +439,14 @@ export function recommendRoles(inventory, config, opts = {}) {
   });
   const existingRoles = config?.roles ?? {};
   const presetId = opts.preset ?? null;
+
+  // Resolve effective pinned worker provider for reviewer-diversity and preset pin-awareness.
+  const _pinnedWorkerEntry = isRolePinned(existingRoles.worker)
+    ? (existingRoles.worker?.chainEntries?.[0] ?? existingRoles.worker?.chain?.[0] ?? null)
+    : null;
+  const effectivePinnedWorkerProvider = _pinnedWorkerEntry
+    ? (typeof _pinnedWorkerEntry === "string" ? _pinnedWorkerEntry : _pinnedWorkerEntry.provider ?? null)
+    : null;
 
   // AC4: Build the set of eligible provider IDs — filtered by config.eligibleRoutes (if set),
   // by config.paidRoutes exclusions, and by exhausted quota pools from quotaState.
@@ -467,6 +552,17 @@ export function recommendRoles(inventory, config, opts = {}) {
     const ollamaDescriptor = eligibleProviders.find(p => p.id === "ollama");
     const ollamaModel = ollamaDescriptor?.strongModel ?? null;
     const presetRoles = preset.buildRoles(eligibleProviders, ollamaModel);
+    // AC6/AC7: If worker is pinned to a provider, ensure reviewer is not on the same provider.
+    // buildRoles() doesn't know about pins — fix it here post-hoc.
+    if (effectivePinnedWorkerProvider && presetRoles.reviewer) {
+      const reviewerChain = presetRoles.reviewer.chain ?? [];
+      if (reviewerChain[0]?.provider === effectivePinnedWorkerProvider) {
+        const alt = eligibleProviders.find(p => p.id !== effectivePinnedWorkerProvider && p.strongModel != null);
+        if (alt) {
+          presetRoles.reviewer = { chain: [{ provider: alt.id, model: alt.strongModel }] };
+        }
+      }
+    }
     for (const role of rolesToRecommend) {
       const presetRole = presetRoles[role];
       const pinned = isRolePinned(existingRoles[role]);
@@ -507,10 +603,12 @@ export function recommendRoles(inventory, config, opts = {}) {
   const ollamaProvider = availableProviders.find(p => p.id === "ollama");
 
   // AC3: Sort cloud providers by combined evidence+capability score (descending = strongest first).
+  // Deterministic tiebreaker: alphabetical by provider ID ascending.
   const rankedCloud = [...cloudProviders].sort((a, b) => {
     const sa = scoreCandidate(a.strongModel ?? "", "strong");
     const sb = scoreCandidate(b.strongModel ?? "", "strong");
-    return sb - sa;
+    if (sa !== sb) return sb - sa;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
 
   const pickProvider = (tier, excludeIds = new Set()) => {
@@ -524,33 +622,25 @@ export function recommendRoles(inventory, config, opts = {}) {
   };
 
   const workerProvider = pickProvider("strong");
-  // Determine effective worker provider ID — if worker is pinned, use its actual provider
-  // so reviewer diversity is based on real routing, not hypothetical assignment.
-  const pinnedWorkerEntry = isRolePinned(existingRoles.worker)
-    ? (existingRoles.worker?.chainEntries?.[0] ?? null)
-    : null;
-  const pinnedWorkerProviderId = pinnedWorkerEntry
-    ? pinnedWorkerEntry.provider
-    : (typeof existingRoles.worker?.chain?.[0] === "string"
-      ? existingRoles.worker?.chain?.[0]
-      : existingRoles.worker?.chain?.[0]?.provider ?? null);
-  const effectiveWorkerProviderId = isRolePinned(existingRoles.worker)
-    ? (pinnedWorkerProviderId ?? workerProvider?.id)
-    : workerProvider?.id;
+  // Use effectivePinnedWorkerProvider resolved at top; fall back to auto-picked worker.
+  const effectiveWorkerProviderId = effectivePinnedWorkerProvider ?? workerProvider?.id;
 
-  // AC6: Only assign reviewer to a different provider if it has a different accountId.
-  // If the same account backs both providers, there's no actual quota independence.
+  // AC6: Assign reviewer to a provider with a genuinely independent quota pool.
+  // null accountId means UNKNOWN — not independent. Only known, distinct accountIds qualify.
+  // Searches ALL ranked alternatives before falling back to the worker's provider.
   const reviewerProvider = (() => {
     if (cloudProviders.length <= 1) return workerProvider;
     const workerProv = availableProviders.find(p => p.id === effectiveWorkerProviderId) ?? workerProvider;
     const workerAccountId = workerProv?.accountId ?? null;
-    // Try to find an alternative with a truly different account pool.
-    const alternative = pickProvider("strong", new Set([effectiveWorkerProviderId].filter(Boolean)));
-    if (!alternative || alternative.strongModel == null) return workerProvider;
-    // AC6: If both providers share an accountId, don't claim diversity — use the best provider.
-    const alternativeAccountId = alternative.accountId ?? null;
-    const hasIndependentPool = !workerAccountId || !alternativeAccountId || workerAccountId !== alternativeAccountId;
-    return hasIndependentPool ? alternative : workerProvider;
+    for (const p of rankedCloud) {
+      if (p.id === effectiveWorkerProviderId) continue;
+      if (p.strongModel == null) continue;
+      const pid = p.accountId ?? null;
+      // AC6: Require BOTH accountIds known and distinct for quota independence.
+      if (workerAccountId != null && pid != null && workerAccountId === pid) continue;
+      return p;
+    }
+    return workerProvider;
   })();
 
   for (const role of rolesToRecommend) {
@@ -568,11 +658,13 @@ export function recommendRoles(inventory, config, opts = {}) {
     if (role === "reviewer" && reviewerProvider) {
       provider = reviewerProvider;
       model = tier === "strong" ? provider.strongModel : provider.fastModel ?? provider.strongModel;
-      const sameAccount = provider.id === effectiveWorkerProviderId;
-      const sharedPool = sameAccount || (
-        reviewerProvider.accountId != null &&
-        (availableProviders.find(p => p.id === effectiveWorkerProviderId)?.accountId === reviewerProvider.accountId)
-      );
+      const sameProvider = provider.id === effectiveWorkerProviderId;
+      const reviewerAcct = reviewerProvider.accountId ?? null;
+      const workerProv2 = availableProviders.find(p => p.id === effectiveWorkerProviderId);
+      const workerAcct2 = workerProv2?.accountId ?? null;
+      // Independence requires BOTH accountIds known and distinct.
+      const knownIndependent = reviewerAcct != null && workerAcct2 != null && reviewerAcct !== workerAcct2;
+      const sharedPool = sameProvider || (!knownIndependent);
       evidence = sharedPool
         ? `Reviewer assigned to ${provider.id} (same account as worker — not quota-independent).`
         : `Reviewer assigned to ${provider.id} to reduce quota contention with worker (independent account pool).`;

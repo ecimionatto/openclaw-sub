@@ -13,7 +13,7 @@ import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../sr
 import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard, TIERED_PROVIDER_MODELS } from "../src/onboarding.mjs";
 import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation } from "../src/providers.mjs";
 import { buildAllInventory, buildProviderInventory, formatInventoryHuman, loadInventoryCache, saveInventoryCache, getCacheKey, getAuthSignature, getResolvedBinarySignature, isCacheStale } from "../src/inventory.mjs";
-import { PRESETS, recommendRoles, applyRecommendations, formatRecommendationsHuman, appendAuditEntry, POLICY_VERSION } from "../src/recommend.mjs";
+import { PRESETS, recommendRoles, applyRecommendations, formatRecommendationsHuman, appendAuditEntry, POLICY_VERSION, isRolePinned, detectPointReleaseUpgrades } from "../src/recommend.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import {
@@ -541,7 +541,7 @@ function cmdInit(flags) {
       if (cached && !isCacheStale(cached)) initInvSnapshot[pid] = cached;
     }
     if (Object.keys(initInvSnapshot).length > 0) {
-      const initResult = recommendRoles(initInvSnapshot, savedBase, {});
+      const initResult = recommendRoles(initInvSnapshot, savedBase, { quotaState: savedBase?.quotaState ?? {} });
       const toApply = initResult.recommendations.filter(r => !r.skipped && !r.pinnedOverride && r.chain);
       if (toApply.length > 0) {
         const updatedRoles = applyRecommendations(savedBase, initResult.recommendations, { markAuto: true });
@@ -1754,21 +1754,37 @@ function main() {
       process.exit(0);
     }
     console.log(formatInventoryHuman(inventory));
+    // AC2: Surface point-release upgrade advisories during inventory refresh.
+    const upgradeConfig = loadConfig(stateDir);
+    const inventoryUpgrades = detectPointReleaseUpgrades(inventory, upgradeConfig);
+    if (inventoryUpgrades.length > 0) {
+      console.log("\nPoint-release upgrades available (pins preserved — use `clawsub recommend --reset-to-recommended` to adopt):");
+      for (const u of inventoryUpgrades) {
+        console.log(`  ${u.role}: ${u.pinnedModel} -> ${u.latestModel} (${u.provider})`);
+      }
+    }
     process.exit(0);
   }
 
   if (subcmd === "recommend") {
     const stateDir = getDefaultStateDir();
-    const config = loadConfig(stateDir);
+    let config = loadConfig(stateDir);
     const presetArg = typeof flags.preset === "string" ? flags.preset.trim() : null;
 
     // AC7: --mode flag: "auto" applies automatically, "manual" shows only.
+    // Mode is persisted to config so it applies on future invocations without --mode.
     const modeArg = typeof flags.mode === "string" ? flags.mode.trim().toLowerCase() : null;
     if (modeArg && modeArg !== "auto" && modeArg !== "manual") {
       console.error(`Error: --mode must be "auto" or "manual", got "${flags.mode}".`);
       process.exit(1);
     }
-    const autoMode = modeArg === "auto";
+    // Persist mode to config when specified so subsequent invocations honour it.
+    if (modeArg != null && modeArg !== config.recommendMode) {
+      saveConfig({ ...config, recommendMode: modeArg }, stateDir);
+      config = { ...config, recommendMode: modeArg };
+    }
+    const effectiveMode = modeArg ?? config.recommendMode ?? "manual";
+    const autoMode = effectiveMode === "auto";
     const resetToRecommended = Boolean(flags["reset-to-recommended"]);
 
     // AC7: --max-local-ram: configurable local RAM cap for Ollama model selection.
@@ -1806,12 +1822,14 @@ function main() {
       preset: presetArg ?? undefined,
       includeAdvisor: Boolean(flags.advisor),
       maxLocalRamGb: maxLocalRamArg ?? config.maxLocalRamGb ?? undefined,
+      quotaState: config.quotaState ?? {},
     };
     const result = recommendRoles(inventorySnapshot, config, recommendOpts);
 
     // AC7: --reset-to-recommended strips source:"auto" tags so all roles can be overwritten.
+    // Uses isRolePinned to preserve legacy-manual pins (chains with no source provenance).
     const effectiveConfig = resetToRecommended
-      ? { ...config, roles: Object.fromEntries(Object.entries(config.roles ?? {}).map(([k, v]) => [k, v.source === "manual" || v.pinned ? v : { ...v, source: "auto" }])) }
+      ? { ...config, roles: Object.fromEntries(Object.entries(config.roles ?? {}).map(([k, v]) => [k, isRolePinned(v) ? v : { ...v, source: "auto" }])) }
       : config;
 
     // Apply when --apply, --mode auto, or --reset-to-recommended.
@@ -1850,9 +1868,14 @@ function main() {
         ...result,
         effectiveConfig: {
           preset: presetArg ?? null,
-          mode: modeArg ?? "manual",
+          mode: effectiveMode,
           maxLocalRamGb: maxLocalRamArg ?? config.maxLocalRamGb ?? null,
           policyVersion: POLICY_VERSION,
+          roles: Object.fromEntries(
+            result.recommendations
+              .filter(r => r.chain || r.pinnedChain)
+              .map(r => [r.role, { chain: r.chain ?? r.pinnedChain, source: r.pinnedOverride ? "pinned" : "auto" }])
+          ),
         },
       }, null, 2));
       process.exit(0);
@@ -1860,7 +1883,7 @@ function main() {
 
     console.log("clawsub recommend\n");
     if (presetArg) console.log(`Preset: ${presetArg}`);
-    if (modeArg) console.log(`Mode: ${modeArg}`);
+    if (effectiveMode !== "manual") console.log(`Mode: ${effectiveMode}`);
     if (maxLocalRamArg != null) console.log(`Max local RAM: ${maxLocalRamArg}GB`);
     console.log(`Policy version: ${POLICY_VERSION}\n`);
     console.log(formatRecommendationsHuman(result, { brief: false }));
