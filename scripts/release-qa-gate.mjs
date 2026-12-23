@@ -247,7 +247,7 @@ section("Wizard config round-trip (init --wizard --non-interactive)");
 const wizardHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-qa-wizard-"));
 const wizardResult = spawnSync(
   "node",
-  [clawsubBin, "init", "--wizard", "--non-interactive", "--providers", "claude"],
+  [clawsubBin, "init", "--wizard", "--non-interactive", "--skip-auth", "--providers", "claude"],
   {
     encoding: "utf8",
     env: { ...process.env, CLAWSUB_HOME: wizardHome },
