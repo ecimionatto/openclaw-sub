@@ -304,7 +304,7 @@ function withStateLock(stateDir, fn) {
         }
         if (acquired) break;
       }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, DELAY_MS);
+      const _sleepEnd = Date.now() + DELAY_MS; while (Date.now() < _sleepEnd) {}
     }
   }
   if (!acquired) {
