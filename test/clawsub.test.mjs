@@ -8142,6 +8142,33 @@ test("probeCodexCapabilities — partial support: only effort and verbosity pres
   assert.equal(result.capabilities["approval-reviewer"], "unsupported");
 });
 
+test("probeCodexCapabilities — unrelated help text (no 'codex exec') on exit 0 yields all unknown", () => {
+  const unrelatedHelp = `Usage: codex [options]\nOptions:\n  --effort <level>  Effort level\n  --verbosity <v>   Verbosity`;
+  const mockRunner = () => ({ exitCode: 0, stdout: unrelatedHelp, stderr: "", timedOut: false, error: null });
+  const result = probeCodexCapabilities({ commandRunner: mockRunner });
+  for (const v of Object.values(result.capabilities)) {
+    assert.equal(v, "unknown");
+  }
+  assert.ok(result.detail.includes("unrecognized"));
+});
+
+test("probeCodexCapabilities — flag mention in description does not count as supported", () => {
+  const helpWithFlagInDesc = `Usage: codex exec [options] <prompt>\nOptions:\n  --model <id>  Model to use with --effort for best results\n  --skip-git-repo-check  Skip check`;
+  const mockRunner = () => ({ exitCode: 0, stdout: helpWithFlagInDesc, stderr: "", timedOut: false, error: null });
+  const result = probeCodexCapabilities({ commandRunner: mockRunner });
+  assert.equal(result.capabilities.effort, "unsupported", "--effort in description must not match");
+  assert.equal(result.capabilities.verbosity, "unsupported");
+});
+
+test("probeCodexCapabilities — stderr mention of flag on exit 0 does not count as supported", () => {
+  const stdout = `Usage: codex exec [options] <prompt>\nOptions:\n  --model <id>  Model`;
+  const stderr = `Warning: --effort flag is experimental`;
+  const mockRunner = () => ({ exitCode: 0, stdout, stderr, timedOut: false, error: null });
+  const result = probeCodexCapabilities({ commandRunner: mockRunner });
+  assert.equal(result.capabilities.effort, "unsupported", "--effort in stderr must not count as supported");
+  assert.equal(result.capabilities.verbosity, "unsupported");
+});
+
 test("clawsub doctor --capabilities --json reports codex capability states", () => {
   const binPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../bin/clawsub.mjs");
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs89-"));

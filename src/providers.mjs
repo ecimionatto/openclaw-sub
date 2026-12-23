@@ -417,22 +417,23 @@ export function probeCodexCapabilities(opts = {}) {
     return { ...unknownAll("probe timed out"), version: binInfo.version };
   }
 
-  const helpText = `${result.stdout ?? ""} ${result.stderr ?? ""}`.trim();
-
   if (result.exitCode !== 0) {
     return { ...unknownAll(`exit code ${result.exitCode}`), version: binInfo.version };
   }
 
-  // Treat empty or unrecognizable output as unknown — cannot classify flags without valid help text
-  if (!helpText || !/Options?:|Usage:/i.test(helpText)) {
+  const stdoutText = (result.stdout ?? "").trim();
+
+  // Require stdout to contain "codex exec" — rejects unrelated help text and empty output
+  if (!stdoutText || !/codex\s+exec/i.test(stdoutText)) {
     return { ...unknownAll("unrecognized help output"), version: binInfo.version };
   }
 
   const capabilities = Object.fromEntries(
     CODEX_EXEC_FLAGS.map((f) => [
       f,
-      // Use negative lookahead (?![-\w]) so --effort does not match --effort-level
-      new RegExp(`(?:^|\\s)--${f}(?![-\\w])`, "m").test(helpText) ? "supported" : "unsupported",
+      // Anchor to line-start so flag in a description ("Use with --effort") does not match;
+      // negative lookahead prevents --effort-level from matching --effort
+      new RegExp(`^\\s*--${f}(?![-\\w])`, "m").test(stdoutText) ? "supported" : "unsupported",
     ])
   );
 
