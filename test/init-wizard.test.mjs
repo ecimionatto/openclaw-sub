@@ -1135,7 +1135,12 @@ test("CS-91: multi-provider wizard (codex/agy without models) writes config with
   assert.ok(agyChainEntry, "agy must appear in written chain");
   assert.ok(!Object.hasOwn(codexChainEntry, "model"), "codex chain entry must not have own model property");
   assert.ok(!Object.hasOwn(agyChainEntry, "model"), "agy chain entry must not have own model property");
-  for (const [roleName, roleObj] of Object.entries(written.roles)) {
+  const roleEntries = Object.entries(written.roles);
+  const rolesWithCodex = roleEntries.filter(([, r]) => r.chain.some((e) => e.provider === "codex"));
+  const rolesWithAgy = roleEntries.filter(([, r]) => r.chain.some((e) => e.provider === "agy"));
+  assert.ok(rolesWithCodex.length > 0, "codex must appear in at least one role chain");
+  assert.ok(rolesWithAgy.length > 0, "agy must appear in at least one role chain");
+  for (const [roleName, roleObj] of roleEntries) {
     for (const entry of roleObj.chain) {
       if (entry.provider === "codex" || entry.provider === "agy") {
         assert.ok(!Object.hasOwn(entry, "model"), `${entry.provider} entry in role ${roleName} must not have own model property`);
@@ -1145,6 +1150,15 @@ test("CS-91: multi-provider wizard (codex/agy without models) writes config with
   const loaded = loadConfig(stateDir);
   assert.ok(loaded.roles, "loadConfig must succeed and return roles");
   assert.ok(Object.keys(loaded.roles).length > 0, "must have at least one role");
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  for (const cmd of ["models", "recommend"]) {
+    const r = spawnSync(process.execPath, [binPath, cmd, "--json"], {
+      encoding: "utf8",
+      timeout: 15000,
+      env: { ...process.env, HOME: homeDir, CLAWSUB_HOME: stateDir },
+    });
+    assert.equal(r.status, 0, `clawsub ${cmd} must exit 0 against null-model config\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+  }
   fs.rmSync(homeDir, { recursive: true, force: true });
 });
 
@@ -1177,6 +1191,18 @@ test("CS-91: wizard subprocess with codex/agy null-model providers exits 0 and w
     const written = JSON.parse(fs.readFileSync(configPath, "utf8"));
     const hasNullModel2 = (obj) => /"model"\s*:\s*null/.test(JSON.stringify(obj));
     assert.ok(!hasNullModel2(written), "subprocess-written config must not contain model:null");
+    for (const cmd of ["models", "recommend"]) {
+      const r = spawnSync(
+        process.execPath,
+        [binPath, cmd, "--json"],
+        {
+          encoding: "utf8",
+          timeout: 15000,
+          env: { ...process.env, HOME: tmpHome, CLAWSUB_HOME: stateDir, PATH: `${fakeBinDir}:${process.env.PATH}` },
+        }
+      );
+      assert.equal(r.status, 0, `clawsub ${cmd} must exit 0 against subprocess-written null-model config\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+    }
   } finally {
     fs.rmSync(fakeBinDir, { recursive: true, force: true });
     fs.rmSync(tmpHome, { recursive: true, force: true });
