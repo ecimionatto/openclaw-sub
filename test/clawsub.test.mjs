@@ -6664,13 +6664,13 @@ test("withStateLock: throws when lock is held by a live PID (not calling fn)", (
 
 test("updateState: genuinely overlapping writers in separate processes do not lose changes", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ol-"));
-  const stateMjsPath = fileURLToPath(new URL("../src/state.mjs", import.meta.url));
+  const stateMjsUrl = new URL("../src/state.mjs", import.meta.url).href;
   const helperPath = path.join(tmpDir, "overlap-helper.mjs");
   const doneA = path.join(tmpDir, "done-a");
   const doneB = path.join(tmpDir, "done-b");
   fs.writeFileSync(helperPath, [
     "import fs from 'node:fs';",
-    "import { updateState } from " + JSON.stringify(stateMjsPath) + ";",
+    "import { updateState } from " + JSON.stringify(stateMjsUrl) + ";",
     "const [,, stateDir, providerKey, sleepMs, ratePct, doneFile] = process.argv;",
     "updateState((s) => {",
     "  if (providerKey) s.providers[providerKey] = { status: 'ready' };",
@@ -6746,14 +6746,14 @@ test("withStateLock: recovers when .reclaim is empty (crash between O_CREAT and 
 
 test("withStateLock: concurrent contenders on a zombie .reclaim do not both acquire the main lock", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-conc-reclaim-"));
-  const stateMjsPath = fileURLToPath(new URL("../src/state.mjs", import.meta.url));
+  const stateMjsUrl = new URL("../src/state.mjs", import.meta.url).href;
   const helperPath = path.join(tmpDir, "reclaim-helper.mjs");
   const doneA = path.join(tmpDir, "done-a");
   const doneB = path.join(tmpDir, "done-b");
   // Writer A sets providers.reclaimA; writer B sets rate_limits — both fields survive loadState
   fs.writeFileSync(helperPath, [
     "import fs from 'node:fs';",
-    "import { updateState } from " + JSON.stringify(stateMjsPath) + ";",
+    "import { updateState } from " + JSON.stringify(stateMjsUrl) + ";",
     "const [,, stateDir, writer, doneFile] = process.argv;",
     "updateState((s) => {",
     "  if (writer === 'A') s.providers.reclaimA = { status: 'done' };",
