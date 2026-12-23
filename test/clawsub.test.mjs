@@ -131,7 +131,7 @@ import {
   compactBatonSession,
 } from "../src/baton.mjs";
 import { inspectOpenClawJson } from "../src/openclaw-config.mjs";
-import { inspectProvider, formatAuthRemediation, isHeadless } from "../src/providers.mjs";
+import { inspectProvider, formatAuthRemediation, isHeadless, probeCodexCapabilities } from "../src/providers.mjs";
 import { generateSystemdService, installSystemdService, resolvePATHDirs, resolveConfigRoot } from "../src/ubuntu-systemd.mjs";
 import pluginEntry, { buildAgyCliBackend, parseAgyJsonlEvent, parseGeminiJsonlEvent, parseJSONL, resolveAgyCommand } from "../src/plugin.mjs";
 
@@ -8020,6 +8020,103 @@ test("CLI: clawsub savings (default, no --no-cost) still outputs dollar figures"
     assert.equal(result.status, 0, `exit code must be 0; stderr: ${result.stderr}`);
     assert.ok(result.stdout.includes("Est. API-Equiv."), "cost label present in default output");
     assert.ok(result.stdout.includes("$"), "dollar figures present in default output");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// ── CS-89: probeCodexCapabilities ──────────────────────────────────────────
+
+test("probeCodexCapabilities — new CLI with all flags supported", () => {
+  const newCliHelp = `
+Usage: codex exec [options] <prompt>
+  --effort <level>           Effort level (low|medium|high)
+  --verbosity <level>        Verbosity level
+  --reasoning-summary <mode> Reasoning summary mode
+  --service-tier <tier>      Service tier
+  --approval-reviewer <name> Approval reviewer
+  --skip-git-repo-check      Skip git repo check
+`.trim();
+  const mockRunner = () => ({ exitCode: 0, stdout: newCliHelp, stderr: "", timedOut: false, error: null });
+  const result = probeCodexCapabilities({ commandRunner: mockRunner });
+  assert.equal(result.capabilities.effort, "supported");
+  assert.equal(result.capabilities.verbosity, "supported");
+  assert.equal(result.capabilities["reasoning-summary"], "supported");
+  assert.equal(result.capabilities["service-tier"], "supported");
+  assert.equal(result.capabilities["approval-reviewer"], "supported");
+  assert.ok(result.checkedAt, "checkedAt must be present");
+  assert.equal(result.binary, "codex");
+});
+
+test("probeCodexCapabilities — old CLI with no new flags (all unsupported)", () => {
+  const oldCliHelp = `
+Usage: codex exec [options] <prompt>
+  --skip-git-repo-check   Skip git repo check
+  --model <id>            Model to use
+`.trim();
+  const mockRunner = () => ({ exitCode: 0, stdout: oldCliHelp, stderr: "", timedOut: false, error: null });
+  const result = probeCodexCapabilities({ commandRunner: mockRunner });
+  assert.equal(result.capabilities.effort, "unsupported");
+  assert.equal(result.capabilities.verbosity, "unsupported");
+  assert.equal(result.capabilities["reasoning-summary"], "unsupported");
+  assert.equal(result.capabilities["service-tier"], "unsupported");
+  assert.equal(result.capabilities["approval-reviewer"], "unsupported");
+});
+
+test("probeCodexCapabilities — timeout yields all unknown", () => {
+  const mockRunner = () => ({ exitCode: null, stdout: "", stderr: "", timedOut: true, error: "ETIMEDOUT" });
+  const result = probeCodexCapabilities({ commandRunner: mockRunner });
+  for (const v of Object.values(result.capabilities)) {
+    assert.equal(v, "unknown");
+  }
+  assert.ok(result.detail.includes("timed out"));
+});
+
+test("probeCodexCapabilities — nonzero exit with no help text yields all unknown", () => {
+  const mockRunner = () => ({ exitCode: 1, stdout: "", stderr: "", timedOut: false, error: null });
+  const result = probeCodexCapabilities({ commandRunner: mockRunner });
+  for (const v of Object.values(result.capabilities)) {
+    assert.equal(v, "unknown");
+  }
+  assert.ok(result.detail.includes("exit code"));
+});
+
+test("probeCodexCapabilities — missing binary yields all unknown (no commandRunner)", () => {
+  const result = probeCodexCapabilities({ binary: "__clawsub_no_such_binary_cs89__" });
+  for (const v of Object.values(result.capabilities)) {
+    assert.equal(v, "unknown");
+  }
+  assert.ok(result.detail.includes("not found on PATH"));
+});
+
+test("probeCodexCapabilities — partial support: only effort and verbosity present", () => {
+  const partialHelp = `Usage: codex exec [options]\n  --effort <level>\n  --verbosity <level>`;
+  const mockRunner = () => ({ exitCode: 0, stdout: partialHelp, stderr: "", timedOut: false, error: null });
+  const result = probeCodexCapabilities({ commandRunner: mockRunner });
+  assert.equal(result.capabilities.effort, "supported");
+  assert.equal(result.capabilities.verbosity, "supported");
+  assert.equal(result.capabilities["reasoning-summary"], "unsupported");
+  assert.equal(result.capabilities["service-tier"], "unsupported");
+  assert.equal(result.capabilities["approval-reviewer"], "unsupported");
+});
+
+test("clawsub doctor --capabilities --json reports codex capability states", () => {
+  const binPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../bin/clawsub.mjs");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs89-"));
+  try {
+    const result = spawnSync(process.execPath, [binPath, "doctor", "--capabilities", "--json"], {
+      env: { ...process.env, CLAWSUB_HOME: tmpDir },
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    const parsed = JSON.parse(result.stdout.trim());
+    assert.ok(parsed.codexCapabilities, "codexCapabilities key must be present");
+    assert.ok(parsed.codexCapabilities.capabilities, "capabilities object must be present");
+    assert.ok(parsed.codexCapabilities.checkedAt, "checkedAt must be present");
+    for (const flag of ["effort", "verbosity", "reasoning-summary", "service-tier", "approval-reviewer"]) {
+      const v = parsed.codexCapabilities.capabilities[flag];
+      assert.ok(["supported", "unsupported", "unknown"].includes(v), `${flag} must be supported|unsupported|unknown, got ${v}`);
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

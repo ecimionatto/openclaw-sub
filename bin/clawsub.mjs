@@ -11,7 +11,7 @@ import {
 } from "../src/baton.mjs";
 import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
 import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard, TIERED_PROVIDER_MODELS } from "../src/onboarding.mjs";
-import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation } from "../src/providers.mjs";
+import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation, probeCodexCapabilities } from "../src/providers.mjs";
 import { buildAllInventory, buildProviderInventory, formatInventoryHuman, loadInventoryCache, saveInventoryCache, getCacheKey, getAuthSignature, getResolvedBinarySignature, isCacheStale } from "../src/inventory.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
@@ -834,9 +834,13 @@ function cmdDoctor(flags) {
   const requiredIssues = report.issues.filter((issue) => !isOptionalMissingIssue(issue));
   const optionalInfos = report.issues.filter(isOptionalMissingIssue);
 
+  const capabilitiesResult = flags.capabilities ? probeCodexCapabilities() : null;
+
   if (flags.json) {
     const ok = requiredIssues.length === 0;
-    console.log(JSON.stringify({ ...report, ok, issues: requiredIssues }, null, 2));
+    const output = { ...report, ok, issues: requiredIssues };
+    if (capabilitiesResult) output.codexCapabilities = capabilitiesResult;
+    console.log(JSON.stringify(output, null, 2));
     process.exit(ok ? 0 : 1);
   }
 
@@ -890,6 +894,17 @@ function cmdDoctor(flags) {
     for (const rec of report.recommendations) {
       console.log(`  💡 ${rec}`);
     }
+  }
+
+  if (capabilitiesResult) {
+    console.log("\nCodex exec flag capabilities:");
+    const v = capabilitiesResult.version ? ` (${capabilitiesResult.version})` : "";
+    console.log(`  binary: ${capabilitiesResult.binary}${v}  checkedAt: ${capabilitiesResult.checkedAt}`);
+    for (const [flag, state] of Object.entries(capabilitiesResult.capabilities)) {
+      const icon = state === "supported" ? "✓" : state === "unsupported" ? "✗" : "?";
+      console.log(`  ${icon} --${flag}: ${state}`);
+    }
+    if (capabilitiesResult.detail) console.log(`  detail: ${capabilitiesResult.detail}`);
   }
 
   if (requiredIssues.length === 0) {
