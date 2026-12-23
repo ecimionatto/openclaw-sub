@@ -16,7 +16,7 @@ import {
   loadState,
   normalizeChain,
   recordTurnSavings,
-  saveState,
+  updateState,
 } from "./state.mjs";
 
 const CODING_FAMILIES = new Set(["claude", "codex"]);
@@ -134,6 +134,9 @@ export function routePrompt(prompt, opts = {}) {
   let stateDirty = false;
   let batonDirty = false;
   let stoppedByFailover = false;
+  const dirtyProviderKeys = new Set();
+  let lastActiveProviderChanged = false;
+  let savingsRecord = null;
 
   for (const entry of chain) {
     const { key: entryKey, provider: providerId } = entry;
@@ -256,6 +259,7 @@ export function routePrompt(prompt, opts = {}) {
         remediation: remediationStr,
         remediationHints,
       };
+      dirtyProviderKeys.add(entryKey);
       stateDirty = true;
       attempts.push({
         provider: providerId,
@@ -284,6 +288,7 @@ export function routePrompt(prompt, opts = {}) {
         lastLimitAt: now.toISOString(),
         lastError: combinedOutput.slice(-400),
       };
+      dirtyProviderKeys.add(entryKey);
       stateDirty = true;
 
       if (!heartbeat && config.enableSessionBaton !== false) {
@@ -321,6 +326,7 @@ export function routePrompt(prompt, opts = {}) {
         lastErrorAt: now.toISOString(),
         lastError: combinedOutput.slice(-400) || `exit code ${result.exitCode}`,
       };
+      dirtyProviderKeys.add(entryKey);
       stateDirty = true;
 
       if (!heartbeat && config.enableSessionBaton !== false && effectiveFailover !== false) {
@@ -355,7 +361,9 @@ export function routePrompt(prompt, opts = {}) {
       lastSuccessAt: now.toISOString(),
       lastLatencyMs: result.latencyMs,
     };
+    dirtyProviderKeys.add(entryKey);
     state.lastActiveProvider = entryKey;
+    lastActiveProviderChanged = true;
     stateDirty = true;
 
     if (!heartbeat && config.enableSessionBaton !== false && result.stdout !== "NO_REPLY") {
@@ -376,12 +384,9 @@ export function routePrompt(prompt, opts = {}) {
       batonDirty = true;
     }
 
-    recordTurnSavings(state, providerId, {
-      promptChars: promptWithCtx.length,
-      responseChars: (result.stdout || "").length,
-      now,
-      role,
-    });
+    const savingsArgs = { promptChars: promptWithCtx.length, responseChars: (result.stdout || "").length, now, role };
+    savingsRecord = { providerId, ...savingsArgs };
+    recordTurnSavings(state, providerId, savingsArgs);
 
     attempts.push({
       provider: providerId,
@@ -419,7 +424,17 @@ export function routePrompt(prompt, opts = {}) {
 
   // 8. Single common exit: persist state and baton once after the loop
   if (stateDirty && (stateDir || !opts.state)) {
-    saveState(state, stateDir);
+    const dirtyProviders = Object.fromEntries([...dirtyProviderKeys].map((k) => [k, state.providers[k]]));
+    const newLastActive = lastActiveProviderChanged ? state.lastActiveProvider : undefined;
+    updateState((fresh) => {
+      const next = {
+        ...fresh,
+        providers: { ...fresh.providers, ...dirtyProviders },
+        ...(newLastActive !== undefined ? { lastActiveProvider: newLastActive } : {}),
+      };
+      if (savingsRecord) recordTurnSavings(next, savingsRecord.providerId, savingsRecord);
+      return next;
+    }, stateDir);
   }
   if (batonDirty && (stateDir || !opts.batonStore)) {
     saveBatonStore(batonStore, stateDir);
@@ -509,4 +524,16 @@ export function routePrompt(prompt, opts = {}) {
     allCoolingDown: quotaCooldowns.length > 0 || authExpiredKeys.length > 0,
     attempts,
   };
+}
+
+export function route({ providers, prompt, stateDir, runner, ...rest }) {
+  const chainEntries = providers.map(({ id }) => ({
+    key: id,
+    provider: id,
+    model: undefined,
+    optional: false,
+    failover: undefined,
+    args: undefined,
+  }));
+  return routePrompt(prompt, { stateDir, runner, config: { chainEntries }, ...rest });
 }

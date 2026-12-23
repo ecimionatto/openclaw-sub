@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -104,14 +104,18 @@ import {
   loadState,
   loopInit,
   parseResetTime,
+  parseStatuslineInput,
   PROVIDER_PRICING,
+  recordRateLimits,
   probeProvider,
   PROVIDERS,
   recordTurnSavings,
   recordVersionSnapshot,
+  route,
   routePrompt,
   runDoctor,
   saveState,
+  updateState,
   normalizeQuotaTelemetry,
   assessQuotaHealth,
   DEFAULT_QUOTA_CONFIG,
@@ -2434,6 +2438,24 @@ test("routePrompt records savings stats on successful turn", () => {
         persisted.savings.firstRecordedAt !== state.savings.firstRecordedAt,
       "injected in-memory state must not leak to real default stateDir"
     );
+  }
+});
+
+test("route: savings increments are persisted to stateDir after a successful turn", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawsub-sv-'));
+  try {
+    await route({
+      providers: [{ id: "claude", type: "claude" }],
+      prompt: "hello",
+      stateDir: tmpDir,
+      runner: () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 5 }),
+    });
+    const persisted = loadState(tmpDir);
+    assert.ok(persisted.savings?.providers?.claude, "savings.providers.claude must be persisted");
+    assert.equal(persisted.savings.providers.claude.turnCount, 1, "turnCount must be 1");
+    assert.ok(persisted.savings.providers.claude.promptChars > 0, "promptChars must be > 0");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
   }
 });
 
@@ -6319,6 +6341,239 @@ test("baton handoff: empty buffer with valid counter — eviction-only handoff s
   assert.equal(turnMatches.length, 0, "no turns shown in body");
 });
 
+test("parseStatuslineInput: returns null for empty/missing input", () => {
+  assert.equal(parseStatuslineInput(""), null);
+  assert.equal(parseStatuslineInput(null), null);
+  assert.equal(parseStatuslineInput(undefined), null);
+  assert.equal(parseStatuslineInput("   "), null);
+});
+
+test("parseStatuslineInput: returns null for malformed JSON", () => {
+  assert.equal(parseStatuslineInput("{not valid json}"), null);
+  assert.equal(parseStatuslineInput("42"), null);
+  assert.equal(parseStatuslineInput('"just a string"'), null);
+});
+
+test("parseStatuslineInput: returns null when rate_limits absent or incomplete", () => {
+  assert.equal(parseStatuslineInput('{}'), null);
+  assert.equal(parseStatuslineInput('{"rate_limits": null}'), null);
+  assert.equal(parseStatuslineInput('{"rate_limits": {}}'), null);
+  assert.equal(parseStatuslineInput('{"rate_limits": {"five_hour": {"used_percentage": "bad", "resets_at": "2026-01-01T00:00:00Z"}}}'), null);
+  assert.equal(parseStatuslineInput('{"rate_limits": {"five_hour": {"used_percentage": -1, "resets_at": 1734019200}}}'), null, "negative percentage rejected");
+  assert.equal(parseStatuslineInput('{"rate_limits": {"five_hour": {"used_percentage": 101, "resets_at": 1734019200}}}'), null, "over-100 percentage rejected");
+});
+
+test("parseStatuslineInput: parses valid Claude Code statusLine JSON (ISO string resets_at)", () => {
+  const input = JSON.stringify({
+    rate_limits: {
+      five_hour: { used_percentage: 42, resets_at: "2026-12-12T18:00:00Z" },
+      seven_day: { used_percentage: 15, resets_at: "2026-12-19T00:00:00Z" },
+    },
+  });
+  const result = parseStatuslineInput(input);
+  assert.deepEqual(result, {
+    five_hour: { used_percentage: 42, resets_at: "2026-12-12T18:00:00Z" },
+    seven_day: { used_percentage: 15, resets_at: "2026-12-19T00:00:00Z" },
+  });
+});
+
+test("parseStatuslineInput: parses valid Claude Code statusLine JSON (numeric Unix epoch resets_at)", () => {
+  const input = JSON.stringify({
+    rate_limits: {
+      five_hour: { used_percentage: 42, resets_at: 1734019200 },
+      seven_day: { used_percentage: 15, resets_at: 1734624000 },
+    },
+  });
+  const result = parseStatuslineInput(input);
+  assert.deepEqual(result, {
+    five_hour: { used_percentage: 42, resets_at: 1734019200 },
+    seven_day: { used_percentage: 15, resets_at: 1734624000 },
+  });
+});
+
+test("parseStatuslineInput: parses partial rate_limits (only five_hour)", () => {
+  const input = JSON.stringify({
+    rate_limits: {
+      five_hour: { used_percentage: 80, resets_at: 1734019200 },
+    },
+  });
+  const result = parseStatuslineInput(input);
+  assert.ok(result !== null);
+  assert.deepEqual(result.five_hour, { used_percentage: 80, resets_at: 1734019200 });
+  assert.equal(result.seven_day, undefined);
+});
+
+test("loadState: preserves rate_limits through a load/update/save cycle", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-rl-persist-"));
+  const rl = { five_hour: { used_percentage: 50, resets_at: 1734019200 }, checkedAt: "2026-12-12T10:00:00Z", source: "claude_statusline" };
+  const initial = { providers: {}, lastActiveProvider: null, updatedAt: null, savings: { providers: {}, firstRecordedAt: null, lastRecordedAt: null }, rate_limits: rl };
+  const statePath = path.join(tmpDir, "clawsub-state.json");
+  fs.writeFileSync(statePath, JSON.stringify(initial, null, 2) + "\n", "utf8");
+  const loaded = loadState(tmpDir);
+  assert.deepEqual(loaded.rate_limits, rl, "rate_limits must survive loadState");
+  const updated = { ...loaded, lastActiveProvider: "claude" };
+  saveState(updated, tmpDir);
+  const reloaded = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  assert.deepEqual(reloaded.rate_limits, rl, "rate_limits must survive saveState");
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("recordRateLimits: returns new state with rate_limits, checkedAt, and source", () => {
+  const state = { providers: {}, lastActiveProvider: null, updatedAt: null };
+  const rateLimits = {
+    five_hour: { used_percentage: 50, resets_at: "2026-12-12T20:00:00Z" },
+  };
+  const now = new Date("2026-12-12T15:00:00Z");
+  const updated = recordRateLimits(state, rateLimits, { now });
+  assert.ok(updated !== state, "must return new object");
+  assert.equal(updated.rate_limits.source, "claude_statusline");
+  assert.equal(updated.rate_limits.checkedAt, "2026-12-12T15:00:00.000Z");
+  assert.deepEqual(updated.rate_limits.five_hour, rateLimits.five_hour);
+  assert.equal(updated.providers, state.providers, "rest of state preserved");
+});
+
+test("clawsub statusline CLI: outputs short status without rate_limits by default", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sl-"));
+  const env = { ...process.env, CLAWSUB_HOME: tmpDir };
+  const res = spawnSync(process.execPath, ["./bin/clawsub.mjs", "statusline"], {
+    cwd: path.resolve(fileURLToPath(import.meta.url), "../../"),
+    env,
+    encoding: "utf8",
+    input: "",
+  });
+  assert.equal(res.status, 0, `exit non-zero: ${res.stderr}`);
+  assert.ok(res.stdout.trim().length > 0, "must produce output");
+  assert.ok(!res.stdout.includes("rate_limits"), "no rate_limits in plain text output");
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("clawsub statusline CLI --json: includes rate_limits when piped (numeric resets_at)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sl-json-"));
+  const env = { ...process.env, CLAWSUB_HOME: tmpDir };
+  const stdinData = JSON.stringify({
+    rate_limits: {
+      five_hour: { used_percentage: 60, resets_at: 1734019200 },
+      seven_day: { used_percentage: 10, resets_at: 1734624000 },
+    },
+  });
+  const res = spawnSync(process.execPath, ["./bin/clawsub.mjs", "statusline", "--json"], {
+    cwd: path.resolve(fileURLToPath(import.meta.url), "../../"),
+    env,
+    encoding: "utf8",
+    input: stdinData,
+  });
+  assert.equal(res.status, 0, `exit non-zero: ${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  assert.ok(typeof out.status === "string");
+  assert.deepEqual(out.rate_limits, {
+    five_hour: { used_percentage: 60, resets_at: 1734019200 },
+    seven_day: { used_percentage: 10, resets_at: 1734624000 },
+  });
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("clawsub statusline CLI plain-text: shows short status and live percentages", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sl-plain-"));
+  fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify({ chain: ["claude"] }, null, 2) + "\n", "utf8");
+  const env = { ...process.env, CLAWSUB_HOME: tmpDir };
+  const stdinData = JSON.stringify({
+    rate_limits: {
+      five_hour: { used_percentage: 42, resets_at: 1734019200 },
+      seven_day: { used_percentage: 7, resets_at: 1734624000 },
+    },
+  });
+  const res = spawnSync(process.execPath, ["./bin/clawsub.mjs", "statusline"], {
+    cwd: path.resolve(fileURLToPath(import.meta.url), "../../"),
+    env,
+    encoding: "utf8",
+    input: stdinData,
+  });
+  assert.equal(res.status, 0, `exit non-zero: ${res.stderr}`);
+  const expected = "active=claude · ready=claude · 5h:42% 7d:7%";
+  assert.equal(res.stdout.trim(), expected, `expected "${expected}" got: ${res.stdout.trim()}`);
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("clawsub statusline CLI: malformed stdin produces fallback output and exits 0", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sl-bad-"));
+  const env = { ...process.env, CLAWSUB_HOME: tmpDir };
+  const res = spawnSync(process.execPath, ["./bin/clawsub.mjs", "statusline"], {
+    cwd: path.resolve(fileURLToPath(import.meta.url), "../../"),
+    env,
+    encoding: "utf8",
+    input: "not json at all",
+  });
+  assert.equal(res.status, 0, `exit non-zero: ${res.stderr}`);
+  assert.ok(res.stdout.trim().length > 0, "must produce output even on bad input");
+  assert.ok(!res.stdout.includes("5h:"), "no rate_limits output on malformed input");
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("clawsub statusline CLI --record: persists rate_limits to state file (numeric resets_at)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sl-rec-"));
+  const env = { ...process.env, CLAWSUB_HOME: tmpDir };
+  const stdinData = JSON.stringify({
+    rate_limits: {
+      five_hour: { used_percentage: 75, resets_at: 1734019200 },
+    },
+  });
+  const res = spawnSync(process.execPath, ["./bin/clawsub.mjs", "statusline", "--record"], {
+    cwd: path.resolve(fileURLToPath(import.meta.url), "../../"),
+    env,
+    encoding: "utf8",
+    input: stdinData,
+  });
+  assert.equal(res.status, 0, `exit non-zero: ${res.stderr}`);
+  const statePath = path.join(tmpDir, "clawsub-state.json");
+  assert.ok(fs.existsSync(statePath), "state file must be written");
+  const saved = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  assert.equal(saved.rate_limits?.source, "claude_statusline");
+  assert.equal(saved.rate_limits?.five_hour?.used_percentage, 75);
+  assert.equal(saved.rate_limits?.five_hour?.resets_at, 1734019200);
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("clawsub statusline CLI --record: leaves existing state intact on malformed stdin", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sl-intact-"));
+  const env = { ...process.env, CLAWSUB_HOME: tmpDir };
+  const statePath = path.join(tmpDir, "clawsub-state.json");
+  const existing = { providers: {}, lastActiveProvider: "claude", updatedAt: "2026-12-12T10:00:00Z", savings: { providers: {}, firstRecordedAt: null, lastRecordedAt: null }, rate_limits: null };
+  const existingBytes = JSON.stringify(existing, null, 2) + "\n";
+  fs.writeFileSync(statePath, existingBytes, "utf8");
+  const res = spawnSync(process.execPath, ["./bin/clawsub.mjs", "statusline", "--record"], {
+    cwd: path.resolve(fileURLToPath(import.meta.url), "../../"),
+    env,
+    encoding: "utf8",
+    input: "not json",
+  });
+  assert.equal(res.status, 0, `exit non-zero: ${res.stderr}`);
+  const afterBytes = fs.readFileSync(statePath, "utf8");
+  assert.equal(afterBytes, existingBytes, "state file must be byte-for-byte unchanged on malformed input");
+  const fallbackStatus = "active=claude · ready=claude,codex,agy";
+  assert.equal(res.stdout.trim(), fallbackStatus, `expected fallback "${fallbackStatus}" got: ${res.stdout.trim()}`);
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
+test("clawsub statusline CLI read-only: does NOT write state file without --record", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-sl-ro-"));
+  const env = { ...process.env, CLAWSUB_HOME: tmpDir };
+  const stdinData = JSON.stringify({
+    rate_limits: {
+      five_hour: { used_percentage: 90, resets_at: "2026-12-12T20:00:00Z" },
+    },
+  });
+  const res = spawnSync(process.execPath, ["./bin/clawsub.mjs", "statusline"], {
+    cwd: path.resolve(fileURLToPath(import.meta.url), "../../"),
+    env,
+    encoding: "utf8",
+    input: stdinData,
+  });
+  assert.equal(res.status, 0, `exit non-zero: ${res.stderr}`);
+  const statePath = path.join(tmpDir, "clawsub-state.json");
+  assert.ok(!fs.existsSync(statePath), "state file must NOT be written in read-only mode");
+  fs.rmSync(tmpDir, { recursive: true });
+});
+
 // CS-52: guard tests for incident-derived e2e scenario files
 {
   const scenariosDir = fileURLToPath(new URL("e2e/scenarios", import.meta.url));
@@ -6386,6 +6641,154 @@ test("baton handoff: empty buffer with valid counter — eviction-only handoff s
     assert.ok(doc.includes("not** prove") || doc.includes("not prove"), "RELEASE-CHECKLIST.md missing 'does not prove' disclaimer");
   });
 }
+
+// ── CS-63: withStateLock and updateState concurrency regression ───────────────
+
+test("withStateLock: throws when lock is held by a live PID (not calling fn)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-lock-timeout-"));
+  const lockPath = path.join(tmpDir, "clawsub-state.json.lock");
+  fs.mkdirSync(tmpDir, { recursive: true });
+  // plant a fresh lock with our own (live) PID so stale-recovery never fires
+  fs.writeFileSync(lockPath, String(process.pid), { flag: "wx", encoding: "utf8" });
+  try {
+    assert.throws(
+      () => updateState((s) => s, tmpDir),
+      /could not acquire lock/,
+      "updateState must throw after retries exhausted"
+    );
+  } finally {
+    try { fs.unlinkSync(lockPath); } catch {}
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("updateState: genuinely overlapping writers in separate processes do not lose changes", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-ol-"));
+  const stateMjsUrl = new URL("../src/state.mjs", import.meta.url).href;
+  const helperPath = path.join(tmpDir, "overlap-helper.mjs");
+  const doneA = path.join(tmpDir, "done-a");
+  const doneB = path.join(tmpDir, "done-b");
+  fs.writeFileSync(helperPath, [
+    "import fs from 'node:fs';",
+    "import { updateState } from " + JSON.stringify(stateMjsUrl) + ";",
+    "const [,, stateDir, providerKey, sleepMs, ratePct, doneFile] = process.argv;",
+    "updateState((s) => {",
+    "  if (providerKey) s.providers[providerKey] = { status: 'ready' };",
+    "  if (ratePct) s.rate_limits = { five_hour: { used_percentage: parseInt(ratePct, 10), resets_at: Date.now() + 3600000 } };",
+    "  if (parseInt(sleepMs, 10) > 0) {",
+    "    const _se = Date.now() + parseInt(sleepMs, 10); while (Date.now() < _se) {}",
+    "  }",
+    "  return s;",
+    "}, stateDir);",
+    "if (doneFile) fs.writeFileSync(doneFile, '1');",
+  ].join("\n"));
+
+  try {
+    spawn(process.execPath, [helperPath, tmpDir, "claude", "200", "", doneA], { stdio: "ignore" });
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    spawn(process.execPath, [helperPath, tmpDir, "", "0", "75", doneB], { stdio: "ignore" });
+    const deadline = Date.now() + 20000;
+    while ((!fs.existsSync(doneA) || !fs.existsSync(doneB)) && Date.now() < deadline) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+    assert.ok(fs.existsSync(doneA), "writer A must complete within timeout");
+    assert.ok(fs.existsSync(doneB), "writer B must complete within timeout");
+    const final = loadState(tmpDir);
+    assert.ok(final.providers.claude, "providers.claude set by writer A must survive");
+    assert.ok(final.rate_limits?.five_hour, "rate_limits set by writer B must survive");
+    assert.equal(final.rate_limits.five_hour.used_percentage, 75, "rate_limits value must be exact");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("withStateLock: recovers when .reclaim is left by a crashed reclaimer", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-zombie-reclaim-"));
+  try {
+    const lockPath = path.join(tmpDir, "clawsub-state.json.lock");
+    const reclaimPath = `${lockPath}.reclaim`;
+    // Get a known-dead PID by spawning a process that exits immediately
+    const deadChild = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+    const deadPid = deadChild.pid;
+    // Plant an abandoned main lock with the dead PID, backdated past STALE_MS (5s)
+    fs.writeFileSync(lockPath, String(deadPid), "utf8");
+    const past = new Date(Date.now() - 10000);
+    fs.utimesSync(lockPath, past, past);
+    // Plant a zombie .reclaim left by a crashed reclaimer (also dead PID)
+    fs.writeFileSync(reclaimPath, String(deadPid), "utf8");
+    // updateState must succeed despite the zombie .reclaim
+    const result = updateState((s) => ({ ...s, _reclaimTest: true }), tmpDir);
+    assert.ok(result._reclaimTest, "updateState must succeed when zombie .reclaim is present");
+    assert.ok(!fs.existsSync(reclaimPath), ".reclaim must be cleaned up after reclamation");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("withStateLock: recovers when .reclaim is empty (crash between O_CREAT and write)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-empty-reclaim-"));
+  try {
+    const lockPath = path.join(tmpDir, "clawsub-state.json.lock");
+    const reclaimPath = `${lockPath}.reclaim`;
+    const deadChild = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+    fs.writeFileSync(lockPath, String(deadChild.pid), "utf8");
+    const past = new Date(Date.now() - 10000);
+    fs.utimesSync(lockPath, past, past);
+    // Plant an empty .reclaim — simulates a crash between O_CREAT and the PID write
+    fs.writeFileSync(reclaimPath, "", "utf8");
+    const result = updateState((s) => ({ ...s, _emptyReclaimTest: true }), tmpDir);
+    assert.ok(result._emptyReclaimTest, "updateState must succeed when .reclaim is empty");
+    assert.ok(!fs.existsSync(reclaimPath), ".reclaim must be cleaned up");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test("withStateLock: concurrent contenders on a zombie .reclaim do not both acquire the main lock", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-conc-reclaim-"));
+  const stateMjsUrl = new URL("../src/state.mjs", import.meta.url).href;
+  const helperPath = path.join(tmpDir, "reclaim-helper.mjs");
+  const doneA = path.join(tmpDir, "done-a");
+  const doneB = path.join(tmpDir, "done-b");
+  // Writer A sets providers.reclaimA; writer B sets rate_limits — both fields survive loadState
+  fs.writeFileSync(helperPath, [
+    "import fs from 'node:fs';",
+    "import { updateState } from " + JSON.stringify(stateMjsUrl) + ";",
+    "const [,, stateDir, writer, doneFile] = process.argv;",
+    "updateState((s) => {",
+    "  if (writer === 'A') s.providers.reclaimA = { status: 'done' };",
+    "  if (writer === 'B') s.rate_limits = { five_hour: { used_percentage: 77, resets_at: Date.now() + 3600000 } };",
+    "  return s;",
+    "}, stateDir);",
+    "if (doneFile) fs.writeFileSync(doneFile, '1');",
+  ].join("\n"));
+
+  try {
+    const lockPath = path.join(tmpDir, "clawsub-state.json.lock");
+    const reclaimPath = `${lockPath}.reclaim`;
+    const deadChild = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+    // Plant stale main lock and zombie .reclaim so both helpers enter stale-lock recovery
+    fs.writeFileSync(lockPath, String(deadChild.pid), "utf8");
+    const past = new Date(Date.now() - 10000);
+    fs.utimesSync(lockPath, past, past);
+    fs.writeFileSync(reclaimPath, String(deadChild.pid), "utf8");
+
+    spawn(process.execPath, [helperPath, tmpDir, "A", doneA], { stdio: "ignore" });
+    spawn(process.execPath, [helperPath, tmpDir, "B", doneB], { stdio: "ignore" });
+    const deadline = Date.now() + 20000;
+    while ((!fs.existsSync(doneA) || !fs.existsSync(doneB)) && Date.now() < deadline) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+    assert.ok(fs.existsSync(doneA), "writer A must complete");
+    assert.ok(fs.existsSync(doneB), "writer B must complete");
+    const final = loadState(tmpDir);
+    assert.ok(final.providers.reclaimA, "writer A's provider key must survive");
+    assert.ok(final.rate_limits?.five_hour, "writer B's rate_limits must survive");
+    assert.equal(final.rate_limits.five_hour.used_percentage, 77, "rate_limits value must be exact");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true });
+  }
+});
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const pkgJson = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
