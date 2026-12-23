@@ -8152,6 +8152,17 @@ test("probeCodexCapabilities — unrelated help text (no 'codex exec') on exit 0
   assert.ok(result.detail.includes("unrecognized"));
 });
 
+test("probeCodexCapabilities — regression: main codex help with 'codex exec' in examples yields all unknown", () => {
+  // e.g. `codex --help` output: contains "codex exec" only in an Examples section, not as a Usage header
+  const mainHelp = `Usage: codex [options]\n\nOptions:\n  -h, --help  display help for command\n\nExamples:\n  codex exec "hello"`;
+  const mockRunner = () => ({ exitCode: 0, stdout: mainHelp, stderr: "", timedOut: false, error: null });
+  const result = probeCodexCapabilities({ commandRunner: mockRunner });
+  for (const v of Object.values(result.capabilities)) {
+    assert.equal(v, "unknown", `expected unknown but got ${v} — "codex exec" in an example must not qualify as exec subcommand help`);
+  }
+  assert.ok(result.detail.includes("unrecognized"));
+});
+
 test("probeCodexCapabilities — flag mention in description does not count as supported", () => {
   const helpWithFlagInDesc = `Usage: codex exec [options] <prompt>\nOptions:\n  --model <id>  Model to use with --effort for best results\n  --skip-git-repo-check  Skip check`;
   const mockRunner = () => ({ exitCode: 0, stdout: helpWithFlagInDesc, stderr: "", timedOut: false, error: null });

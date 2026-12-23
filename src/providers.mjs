@@ -423,8 +423,8 @@ export function probeCodexCapabilities(opts = {}) {
 
   const stdoutText = (result.stdout ?? "").trim();
 
-  // Require stdout to contain "codex exec" — rejects unrelated help text and empty output
-  if (!stdoutText || !/codex\s+exec/i.test(stdoutText)) {
+  // Require a "Usage: codex exec" header line — rejects unrelated help whose examples mention "codex exec"
+  if (!stdoutText || !/^\s*Usage:\s+codex\s+exec\b/m.test(stdoutText)) {
     return { ...unknownAll("unrecognized help output"), version: binInfo.version };
   }
 
