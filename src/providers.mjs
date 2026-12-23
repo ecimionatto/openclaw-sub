@@ -418,12 +418,22 @@ export function probeCodexCapabilities(opts = {}) {
   }
 
   const helpText = `${result.stdout ?? ""} ${result.stderr ?? ""}`.trim();
-  if (result.exitCode !== 0 && !helpText) {
+
+  if (result.exitCode !== 0) {
     return { ...unknownAll(`exit code ${result.exitCode}`), version: binInfo.version };
   }
 
+  // Treat empty or unrecognizable output as unknown — cannot classify flags without valid help text
+  if (!helpText || !/Options?:|Usage:/i.test(helpText)) {
+    return { ...unknownAll("unrecognized help output"), version: binInfo.version };
+  }
+
   const capabilities = Object.fromEntries(
-    CODEX_EXEC_FLAGS.map((f) => [f, new RegExp(`--${f}\\b`).test(helpText) ? "supported" : "unsupported"])
+    CODEX_EXEC_FLAGS.map((f) => [
+      f,
+      // Use negative lookahead (?![-\w]) so --effort does not match --effort-level
+      new RegExp(`(?:^|\\s)--${f}(?![-\\w])`, "m").test(helpText) ? "supported" : "unsupported",
+    ])
   );
 
   return { binary, version: binInfo.version, checkedAt, capabilities };

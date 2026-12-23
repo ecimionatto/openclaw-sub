@@ -8081,6 +8081,48 @@ test("probeCodexCapabilities — nonzero exit with no help text yields all unkno
   assert.ok(result.detail.includes("exit code"));
 });
 
+test("probeCodexCapabilities — nonzero exit with diagnostic text mentioning a flag yields all unknown", () => {
+  const stderr = "Error: unknown command 'exec'\nUsage: codex [options]\n  --effort <level>  Effort level";
+  const mockRunner = () => ({ exitCode: 1, stdout: "", stderr, timedOut: false, error: null });
+  const result = probeCodexCapabilities({ commandRunner: mockRunner });
+  for (const v of Object.values(result.capabilities)) {
+    assert.equal(v, "unknown");
+  }
+  assert.ok(result.detail.includes("exit code 1"));
+});
+
+test("probeCodexCapabilities — exit 0 with empty output yields all unknown", () => {
+  const mockRunner = () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false, error: null });
+  const result = probeCodexCapabilities({ commandRunner: mockRunner });
+  for (const v of Object.values(result.capabilities)) {
+    assert.equal(v, "unknown");
+  }
+  assert.ok(result.detail.includes("unrecognized"));
+});
+
+test("probeCodexCapabilities — exit 0 with malformed (non-help) output yields all unknown", () => {
+  const malformed = "codex version 0.1.0";
+  const mockRunner = () => ({ exitCode: 0, stdout: malformed, stderr: "", timedOut: false, error: null });
+  const result = probeCodexCapabilities({ commandRunner: mockRunner });
+  for (const v of Object.values(result.capabilities)) {
+    assert.equal(v, "unknown");
+  }
+  assert.ok(result.detail.includes("unrecognized"));
+});
+
+test("probeCodexCapabilities — --effort-level in help does not match effort flag", () => {
+  const helpWithLongerFlag = `
+Usage: codex exec [options] <prompt>
+Options:
+  --effort-level <n>  Extended effort level
+  --model <id>        Model to use
+`.trim();
+  const mockRunner = () => ({ exitCode: 0, stdout: helpWithLongerFlag, stderr: "", timedOut: false, error: null });
+  const result = probeCodexCapabilities({ commandRunner: mockRunner });
+  assert.equal(result.capabilities.effort, "unsupported", "--effort-level must not match --effort");
+  assert.equal(result.capabilities.verbosity, "unsupported");
+});
+
 test("probeCodexCapabilities — missing binary yields all unknown (no commandRunner)", () => {
   const result = probeCodexCapabilities({ binary: "__clawsub_no_such_binary_cs89__" });
   for (const v of Object.values(result.capabilities)) {

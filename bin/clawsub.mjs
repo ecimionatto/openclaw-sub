@@ -59,7 +59,7 @@ Usage:
   clawsub version [--json]
   clawsub status [--short] [--json]
   clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
-  clawsub doctor [--json] [--probe]
+  clawsub doctor [--json] [--probe] [--capabilities]
   clawsub models [--json] [--probe] [--model <id>] [provider...]
   clawsub savings [--json] [--no-cost]
   clawsub eval [--cases <file>] [--models <list>] [--apply] [--dry-run] [--json]
@@ -82,6 +82,11 @@ Examples:
   clawsub version
   clawsub status
   clawsub doctor
+  clawsub doctor --capabilities     # probe Codex exec flag support; each flag is supported|unsupported|unknown
+  clawsub doctor --capabilities --json  # JSON: { codexCapabilities: { binary, version, checkedAt, detail?, capabilities } }
+  #   capabilities states: supported = flag declared in CLI help; unsupported = help parsed but flag absent;
+  #                        unknown   = binary missing, probe failed, or output unrecognizable
+  #   NOTE: supported means the installed CLI binary accepts the flag — it does NOT guarantee model entitlement
   clawsub savings                   # full report with estimated API-equivalent cost
   clawsub savings --no-cost         # usage-only: turns, tokens, roles — no dollar figures
   clawsub savings --no-cost --json  # machine-readable usage-only output
