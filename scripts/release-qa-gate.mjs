@@ -262,16 +262,18 @@ if (!wizRound.ok) {
   pass("programmatic runWizard writes config");
   const loaded = loadConfig(wizardHome);
   const roles = loaded.roles;
-  if (!roles || Object.keys(roles).length === 0) {
-    fail("loadConfig returned missing or empty roles after wizard round-trip");
+  const REQUIRED_ROLES = ["worker", "reviewer", "pm", "research", "heartbeat"];
+  const missingRoles = REQUIRED_ROLES.filter((r) => !roles?.[r]);
+  if (missingRoles.length > 0) {
+    fail(`loadConfig missing required roles after wizard round-trip: ${missingRoles.join(", ")}`);
   } else {
-    const badRoles = Object.entries(roles).filter(
-      ([, r]) => !Array.isArray(r?.chain) || r.chain.length === 0
+    const badRoles = REQUIRED_ROLES.filter(
+      (r) => !Array.isArray(roles[r]?.chain) || roles[r].chain.length === 0
     );
     if (badRoles.length > 0) {
-      fail(`wizard wrote invalid roles (missing chain): ${badRoles.map(([k]) => k).join(", ")}`);
+      fail(`wizard wrote invalid roles (missing chain): ${badRoles.join(", ")}`);
     } else {
-      pass("loadConfig round-trip: all roles have valid chain arrays");
+      pass("loadConfig round-trip: all 5 required roles have valid chain arrays");
     }
   }
 
@@ -299,8 +301,8 @@ if (!wizRound.ok) {
     env: { ...process.env, CLAWSUB_HOME: wizardHome },
     timeout: 15_000,
   });
-  if (doctorResult.error) {
-    fail(`clawsub doctor --capabilities --json crashed: ${doctorResult.error.message}`);
+  if (doctorResult.error || (doctorResult.status !== 0 && doctorResult.status !== 1)) {
+    fail(`clawsub doctor --capabilities --json failed: exit ${doctorResult.status}${doctorResult.error ? " — " + doctorResult.error.message : ""}\n${doctorResult.stderr?.slice(0, 200)}`);
   } else {
     try {
       const doc = JSON.parse(doctorResult.stdout.trim());
