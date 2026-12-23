@@ -98,6 +98,8 @@ export function normalizeRoles(rolesRaw) {
       chain: normalized.chain.map((e) => e.provider),
       ...(raw.failover !== undefined ? { failover: normalized.failover } : {}),
       ...(raw.systemPrompt !== undefined ? { systemPrompt: raw.systemPrompt } : {}),
+      ...(raw.source !== undefined ? { source: raw.source } : {}),
+      ...(raw.pinned !== undefined ? { pinned: raw.pinned } : {}),
     };
   }
   return result;
