@@ -433,8 +433,11 @@ export function appendAuditEntry(stateDir, entry) {
 export function recommendRoles(inventory, config, opts = {}) {
   const ramGb = opts.ramGb ?? getHostRamGb({ totalRamBytes: opts.totalRamBytes });
   // AC5: Compute effective local RAM budget for Ollama (min of free mem and configured max).
+  // When only totalRamBytes is supplied (common in tests), treat it as the free budget so
+  // os.freemem() — which can be near-zero on memory-compressed macOS runners — doesn't
+  // incorrectly exclude valid models.
   const effectiveBudgetGb = effectiveLocalRamBudget({
-    freeRamBytes: opts.freeRamBytes,
+    freeRamBytes: opts.freeRamBytes ?? opts.totalRamBytes,
     maxLocalRamGb: opts.maxLocalRamGb ?? config?.maxLocalRamGb ?? null,
   });
   const existingRoles = config?.roles ?? {};
