@@ -24,6 +24,7 @@ function normalizeEntry(raw) {
       throw new Error(`Entry "provider" must be a non-empty string, got ${JSON.stringify(raw.provider)}`);
     }
     provider = provider.toLowerCase();
+    if (model === null) model = undefined;
     if (model !== undefined && (typeof model !== "string" || model === "")) {
       throw new Error(`Entry "model" must be a non-empty string or absent, got ${JSON.stringify(model)}`);
     }

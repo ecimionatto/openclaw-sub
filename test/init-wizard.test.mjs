@@ -132,9 +132,9 @@ test("buildRoleMatrix: 1 provider — both model probes failed — no unverified
   // verifyModelCandidates returns { strong: null, fast: null } when both probes fail.
   // buildRoleMatrix must NOT fall back to tiered defaults; roles should have model: null.
   const result = buildRoleMatrix([{ id: "agy", model: null, verifiedModels: { strong: null, fast: null } }]);
-  assert.equal(result.roles.worker.chain[0].model, null, "worker must not select an unverified model");
-  assert.equal(result.roles.heartbeat.chain[0].model, null, "heartbeat must not select an unverified model");
-  assert.equal(result.roles.reviewer.chain[0].model, null, "reviewer must not select an unverified model");
+  assert.ok(!result.roles.worker.chain[0].model, "worker must not select an unverified model");
+  assert.ok(!result.roles.heartbeat.chain[0].model, "heartbeat must not select an unverified model");
+  assert.ok(!result.roles.reviewer.chain[0].model, "reviewer must not select an unverified model");
   assert.ok(!result.chain[0].model, "chain entry must not select an unverified model");
 });
 
@@ -1101,4 +1101,58 @@ test("CS-81: wizard --providers filters scan to only the specified provider, PAT
     fs.rmSync(fakeBinDir, { recursive: true, force: true });
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------
+// CS-91: wizard model:null crash fix
+// ---------------------------------------------------------------------------
+
+test("CS-91: multi-provider wizard (codex/agy without models) writes config without model:null keys", () => {
+  const homeDir = makeTmpHome("cs91-null-model");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  const result = runWizard({
+    homeDir,
+    workspaceDir: null,
+    stateDir,
+    dryRun: false,
+    providers: ["claude", "codex", "agy"],
+    probeResults: [
+      { id: "claude", ok: true, model: "claude-sonnet-4-5" },
+      { id: "codex", ok: true, model: null },
+      { id: "agy", ok: true, model: null },
+    ],
+    interactive: false,
+  });
+  assert.equal(result.ok, true);
+  const configPath = path.join(stateDir, "clawsub.json");
+  const written = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  const hasNullModel = (obj) => /"model"\s*:\s*null/.test(JSON.stringify(obj));
+  assert.ok(!hasNullModel(written.chain), "written chain must not contain model:null");
+  assert.ok(!hasNullModel(written.roles), "written roles must not contain model:null");
+  const loaded = loadConfig(stateDir);
+  assert.ok(loaded.roles, "loadConfig must succeed and return roles");
+  assert.ok(Object.keys(loaded.roles).length > 0, "must have at least one role");
+  fs.rmSync(homeDir, { recursive: true, force: true });
+});
+
+test("CS-91: loadConfig handles legacy 0.5.22 config with model:null entries without crashing", () => {
+  const homeDir = makeTmpHome("cs91-legacy-null");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  fs.mkdirSync(stateDir, { recursive: true });
+  const configPath = path.join(stateDir, "clawsub.json");
+  const legacyConfig = {
+    chain: [{ provider: "claude" }, { provider: "codex" }],
+    roles: {
+      worker: { chain: [{ provider: "claude", model: "claude-sonnet-4-5" }] },
+      reviewer: { chain: [{ provider: "codex", model: null }] },
+      heartbeat: { chain: [{ provider: "codex", model: null }] },
+    },
+    failover: true,
+  };
+  fs.writeFileSync(configPath, JSON.stringify(legacyConfig, null, 2) + "\n", "utf8");
+  let loaded;
+  assert.doesNotThrow(() => { loaded = loadConfig(stateDir); }, "loadConfig must not throw on model:null entries");
+  assert.ok(loaded.roles, "roles must be present");
+  assert.ok(loaded.roles.reviewer, "reviewer role must be present");
+  fs.rmSync(homeDir, { recursive: true, force: true });
 });

@@ -326,11 +326,10 @@ export function buildRoleMatrix(validProviders) {
       const bs = verifiedScore(b, "worker") * 100 + ((PROVIDER_TIER[b.id] ?? {})["worker"] ?? 99);
       return as - bs;
     })
-    .map((p) => ({
-      provider: p.id,
-      model: pickModelForRole(p, "worker"),
-      optional: false,
-    }));
+    .map((p) => {
+      const m = pickModelForRole(p, "worker");
+      return { provider: p.id, ...(m ? { model: m } : {}), optional: false };
+    });
 
   let warning = null;
   const roles = {};
@@ -352,14 +351,14 @@ export function buildRoleMatrix(validProviders) {
       : (tiered?.fast ?? p.model ?? null);
     for (const role of ROLES) {
       const model = role === "heartbeat" ? fastModel : strongModel;
-      roles[role] = { chain: [{ provider: p.id, model: model ?? null }] };
+      roles[role] = { chain: [{ provider: p.id, ...(model ? { model } : {}) }] };
     }
     return { chain, roles, warning };
   }
 
   function roleEntry(prov, role) {
     const model = pickModelForRole(prov, role);
-    return { chain: [{ provider: prov.id, model: model ?? null }] };
+    return { chain: [{ provider: prov.id, ...(model ? { model } : {}) }] };
   }
 
   if (validProviders.length === 2) {
