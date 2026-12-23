@@ -121,11 +121,20 @@ export function getHostRamGb(opts = {}) {
 }
 
 // AC5: Compute effective local RAM budget for Ollama model selection.
-// Uses min(os.freemem(), maxLocalRamGb if configured) to avoid OOM on shared hosts.
-// opts.freeRamBytes overrides os.freemem() for unit tests.
+// On Darwin, os.freemem() only counts wired pages and excludes reclaimable file cache,
+// so a heavily cached host shows near-zero free RAM even when plenty is available.
+// opts.freeRamBytes overrides for unit tests; opts.platform overrides os.platform().
 // opts.maxLocalRamGb caps the budget at the user-configured maximum.
 export function effectiveLocalRamBudget(opts = {}) {
-  const freeBytes = opts.freeRamBytes != null ? opts.freeRamBytes : os.freemem();
+  let freeBytes;
+  if (opts.freeRamBytes != null) {
+    freeBytes = opts.freeRamBytes;
+  } else {
+    const plat = opts.platform ?? os.platform();
+    freeBytes = plat === "darwin"
+      ? Math.max(os.freemem(), os.totalmem() * 0.5)
+      : os.freemem();
+  }
   const freeGb = freeBytes / (1024 ** 3);
   const maxGb = opts.maxLocalRamGb ?? null;
   return maxGb != null ? Math.min(freeGb, maxGb) : freeGb;

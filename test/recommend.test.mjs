@@ -12,6 +12,7 @@ import {
   OLLAMA_RAM_TIERS,
   PRESETS,
   applyRecommendations,
+  effectiveLocalRamBudget,
   formatRecommendationsHuman,
   getHostRamGb,
   pickOllamaModelForRam,
@@ -133,6 +134,32 @@ describe("Ollama RAM-aware sizing", () => {
   it("getHostRamGb uses totalRamBytes override", () => {
     const gb = getHostRamGb({ totalRamBytes: 16 * 1024 ** 3 });
     assert.ok(Math.abs(gb - 16) < 0.01);
+  });
+
+  it("effectiveLocalRamBudget uses explicit freeRamBytes when provided", () => {
+    const gb = effectiveLocalRamBudget({ freeRamBytes: 8 * 1024 ** 3 });
+    assert.ok(Math.abs(gb - 8) < 0.01);
+  });
+
+  it("effectiveLocalRamBudget on darwin returns at least totalmem*0.5 to handle reclaimable cache", () => {
+    // On macOS, os.freemem() can be near-zero when file cache occupies RAM.
+    // The darwin branch must return max(freemem, totalmem*0.5) so Ollama models
+    // are not incorrectly excluded on memory-compressed hosts.
+    const darwinResult = effectiveLocalRamBudget({ platform: "darwin" });
+    const expectedFloor = os.totalmem() * 0.5 / (1024 ** 3);
+    assert.ok(darwinResult >= expectedFloor - 0.01,
+      `darwin budget ${darwinResult.toFixed(2)} GB must be >= totalmem*0.5 (${expectedFloor.toFixed(2)} GB)`);
+  });
+
+  it("effectiveLocalRamBudget on linux uses raw os.freemem()", () => {
+    const linuxResult = effectiveLocalRamBudget({ platform: "linux" });
+    const expected = os.freemem() / (1024 ** 3);
+    assert.ok(Math.abs(linuxResult - expected) < 0.5, "linux must use os.freemem() directly");
+  });
+
+  it("effectiveLocalRamBudget caps at maxLocalRamGb", () => {
+    const gb = effectiveLocalRamBudget({ freeRamBytes: 32 * 1024 ** 3, maxLocalRamGb: 16 });
+    assert.ok(Math.abs(gb - 16) < 0.01, "must cap at maxLocalRamGb");
   });
 
   it("pickInstalledOllamaModel returns null when no installed model fits tier", () => {
