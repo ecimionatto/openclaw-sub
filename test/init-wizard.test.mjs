@@ -12,6 +12,7 @@ import {
   redactSecrets,
   runWizard,
 } from "../src/onboarding.mjs";
+import { loadConfig } from "../src/state.mjs";
 import { routePrompt } from "../src/router.mjs";
 
 function makeTmpHome(label = "wizard") {
@@ -57,8 +58,8 @@ test("buildRoleMatrix: 0 valid providers throws", () => {
 test("buildRoleMatrix: 1 provider — all roles use it, includes warning", () => {
   const result = buildRoleMatrix([{ id: "claude", model: undefined }]);
   assert.ok(result.warning, "single-provider warning must be set");
-  assert.equal(result.roles.worker.provider, "claude");
-  assert.equal(result.roles.heartbeat.provider, "claude");
+  assert.equal(result.roles.worker.chain[0].provider, "claude");
+  assert.equal(result.roles.heartbeat.chain[0].provider, "claude");
   assert.ok(Array.isArray(result.chain));
   assert.ok(result.chain.length >= 1);
 });
@@ -68,7 +69,7 @@ test("buildRoleMatrix: 2 providers — reviewer primary differs from worker prim
     { id: "claude", model: undefined },
     { id: "codex", model: undefined },
   ]);
-  assert.notEqual(result.roles.reviewer.provider, result.roles.worker.provider);
+  assert.notEqual(result.roles.reviewer.chain[0].provider, result.roles.worker.chain[0].provider);
   assert.equal(result.warning, null);
 });
 
@@ -78,9 +79,9 @@ test("buildRoleMatrix: 3 providers — independent provider families per role", 
     { id: "codex", model: undefined },
     { id: "agy", model: undefined },
   ]);
-  const workerProvider = result.roles.worker.provider;
-  const reviewerProvider = result.roles.reviewer.provider;
-  const heartbeatProvider = result.roles.heartbeat.provider;
+  const workerProvider = result.roles.worker.chain[0].provider;
+  const reviewerProvider = result.roles.reviewer.chain[0].provider;
+  const heartbeatProvider = result.roles.heartbeat.chain[0].provider;
   assert.notEqual(workerProvider, reviewerProvider);
   assert.equal(result.warning, null);
   // heartbeat can share with something but chain must have all 3
@@ -102,14 +103,14 @@ test("buildRoleMatrix: chain is ordered by provider capability tier, not input o
 
 test("buildRoleMatrix: 1 provider with verifiedModels — uses verified strong/fast tiers", () => {
   const result = buildRoleMatrix([{ id: "agy", model: "gemini-2.0-flash", verifiedModels: { strong: "gemini-2.0-pro", fast: "gemini-2.0-flash" } }]);
-  assert.equal(result.roles.worker.model, "gemini-2.0-pro", "worker must use verified strong model");
-  assert.equal(result.roles.heartbeat.model, "gemini-2.0-flash", "heartbeat must use verified fast model");
+  assert.equal(result.roles.worker.chain[0].model, "gemini-2.0-pro", "worker must use verified strong model");
+  assert.equal(result.roles.heartbeat.chain[0].model, "gemini-2.0-flash", "heartbeat must use verified fast model");
 });
 
 test("buildRoleMatrix: 1 provider — only fast model verified — both roles use verified fast model", () => {
   const result = buildRoleMatrix([{ id: "agy", model: "gemini-2.0-flash", verifiedModels: { strong: null, fast: "gemini-2.0-flash" } }]);
-  assert.equal(result.roles.worker.model, "gemini-2.0-flash", "worker must use verified fast model when strong is unavailable");
-  assert.equal(result.roles.heartbeat.model, "gemini-2.0-flash", "heartbeat must use verified fast model");
+  assert.equal(result.roles.worker.chain[0].model, "gemini-2.0-flash", "worker must use verified fast model when strong is unavailable");
+  assert.equal(result.roles.heartbeat.chain[0].model, "gemini-2.0-flash", "heartbeat must use verified fast model");
 });
 
 test("buildRoleMatrix: fast-only Claude + strong-verified Codex — Codex leads chain and wins worker", () => {
@@ -121,19 +122,19 @@ test("buildRoleMatrix: fast-only Claude + strong-verified Codex — Codex leads 
   ];
   const result = buildRoleMatrix(providers);
   assert.equal(result.chain[0].provider, "codex", "Codex (strong-verified) must lead chain over fast-only Claude");
-  assert.equal(result.roles.worker.provider, "codex", "Codex must be worker when strong-verified");
-  assert.equal(result.roles.worker.model, "gpt-4o", "worker must use Codex strong model");
-  assert.equal(result.roles.heartbeat.provider, "claude", "Claude (fast-verified) wins heartbeat");
-  assert.equal(result.roles.heartbeat.model, "claude-haiku-3-5", "heartbeat must use Claude fast model");
+  assert.equal(result.roles.worker.chain[0].provider, "codex", "Codex must be worker when strong-verified");
+  assert.equal(result.roles.worker.chain[0].model, "gpt-4o", "worker must use Codex strong model");
+  assert.equal(result.roles.heartbeat.chain[0].provider, "claude", "Claude (fast-verified) wins heartbeat");
+  assert.equal(result.roles.heartbeat.chain[0].model, "claude-haiku-3-5", "heartbeat must use Claude fast model");
 });
 
 test("buildRoleMatrix: 1 provider — both model probes failed — no unverified model selected", () => {
   // verifyModelCandidates returns { strong: null, fast: null } when both probes fail.
   // buildRoleMatrix must NOT fall back to tiered defaults; roles should have model: null.
   const result = buildRoleMatrix([{ id: "agy", model: null, verifiedModels: { strong: null, fast: null } }]);
-  assert.equal(result.roles.worker.model, null, "worker must not select an unverified model");
-  assert.equal(result.roles.heartbeat.model, null, "heartbeat must not select an unverified model");
-  assert.equal(result.roles.reviewer.model, null, "reviewer must not select an unverified model");
+  assert.equal(result.roles.worker.chain[0].model, null, "worker must not select an unverified model");
+  assert.equal(result.roles.heartbeat.chain[0].model, null, "heartbeat must not select an unverified model");
+  assert.equal(result.roles.reviewer.chain[0].model, null, "reviewer must not select an unverified model");
   assert.ok(!result.chain[0].model, "chain entry must not select an unverified model");
 });
 
@@ -145,9 +146,9 @@ test("buildRoleMatrix: 2 providers — heartbeat picks verified fast model, not 
     { id: "claude", model: "claude-haiku-3-5", verifiedModels: { strong: null, fast: "claude-haiku-3-5" } },
   ];
   const result = buildRoleMatrix(providers);
-  assert.equal(result.roles.heartbeat.model, "gemini-2.0-flash", "heartbeat must prefer verified fast model");
-  assert.equal(result.roles.worker.provider, "agy", "agy wins worker with strong model");
-  assert.equal(result.roles.worker.model, "gemini-2.0-pro", "worker must use strong model");
+  assert.equal(result.roles.heartbeat.chain[0].model, "gemini-2.0-flash", "heartbeat must prefer verified fast model");
+  assert.equal(result.roles.worker.chain[0].provider, "agy", "agy wins worker with strong model");
+  assert.equal(result.roles.worker.chain[0].model, "gemini-2.0-pro", "worker must use strong model");
 });
 
 // ---------------------------------------------------------------------------
@@ -292,7 +293,7 @@ test("runWizard: 2 valid providers, dry-run — matrix has cross-provider review
     interactive: false,
   });
   assert.equal(result.ok, true);
-  assert.notEqual(result.matrix.roles.reviewer.provider, result.matrix.roles.worker.provider);
+  assert.notEqual(result.matrix.roles.reviewer.chain[0].provider, result.matrix.roles.worker.chain[0].provider);
 });
 
 test("runWizard: 3 valid providers, dry-run — independent provider families per role", () => {
@@ -312,7 +313,7 @@ test("runWizard: 3 valid providers, dry-run — independent provider families pe
     interactive: false,
   });
   assert.equal(result.ok, true);
-  assert.notEqual(result.matrix.roles.worker.provider, result.matrix.roles.reviewer.provider);
+  assert.notEqual(result.matrix.roles.worker.chain[0].provider, result.matrix.roles.reviewer.chain[0].provider);
   assert.ok(result.matrix.chain.length >= 3);
 });
 
@@ -336,6 +337,29 @@ test("runWizard: non dry-run writes config to stateDir", () => {
   assert.ok(Array.isArray(config.chain));
   assert.ok(config.roles, "roles must be persisted");
   assert.ok(config.harnessContext, "harnessContext must be persisted");
+});
+
+test("runWizard: written config round-trips through loadConfig with valid roles", () => {
+  const homeDir = makeTmpHome("wiz-loadconfig");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  const result = runWizard({
+    homeDir,
+    workspaceDir: null,
+    stateDir,
+    dryRun: false,
+    providers: ["claude"],
+    probeResults: [{ id: "claude", ok: true, model: undefined }],
+    interactive: false,
+  });
+  assert.equal(result.ok, true);
+  const loaded = loadConfig(stateDir);
+  assert.ok(loaded.roles, "loadConfig must return roles");
+  const roleKeys = Object.keys(loaded.roles);
+  assert.ok(roleKeys.length > 0, "loadConfig must return at least one role");
+  for (const [key, role] of Object.entries(loaded.roles)) {
+    assert.ok(Array.isArray(role.chain), `role ${key} must have array chain`);
+    assert.ok(role.chain.length > 0, `role ${key} chain must not be empty`);
+  }
 });
 
 test("runWizard: existing config gets timestamped backup before overwrite", () => {
@@ -370,8 +394,8 @@ test("buildRoleMatrix: 3 providers — pm and research use independent providers
     { id: "codex", model: undefined },
     { id: "agy", model: undefined },
   ]);
-  assert.notEqual(result.roles.pm.provider, result.roles.worker.provider, "pm must differ from worker");
-  assert.notEqual(result.roles.pm.provider, result.roles.reviewer.provider, "pm must differ from reviewer");
+  assert.notEqual(result.roles.pm.chain[0].provider, result.roles.worker.chain[0].provider, "pm must differ from worker");
+  assert.notEqual(result.roles.pm.chain[0].provider, result.roles.reviewer.chain[0].provider, "pm must differ from reviewer");
 });
 
 test("runWizard: dry-run preserves an existing config without creating a backup", () => {
@@ -500,8 +524,8 @@ test("planWizard: returns matrix and harnessContext without writing files", () =
   assert.equal(result.ok, true);
   assert.ok(result.matrix, "matrix required");
   assert.ok(result.harnessContext, "harnessContext required");
-  assert.equal(result.matrix.roles.worker.model, "claude-3-5-sonnet");
-  assert.equal(result.matrix.roles.reviewer.model, "gpt-4o");
+  assert.equal(result.matrix.roles.worker.chain[0].model, "claude-3-5-sonnet");
+  assert.equal(result.matrix.roles.reviewer.chain[0].model, "gpt-4o");
 });
 
 test("CLI --wizard --dry-run: does not write files, exits 0, stubs authenticated probe success", () => {
@@ -598,11 +622,11 @@ test("buildRoleMatrix: 3 shuffled providers — research picks best tier, not fi
   ]);
   // With 3 providers: worker=claude(tier1), reviewer=codex(tier2), pm=agy(tier3)
   // research excludes all three → falls back to full set → picks claude (tier1 for research)
-  assert.equal(result.roles.worker.provider, "claude", "worker should be claude (best research tier)");
-  assert.ok(result.roles.research.provider, "research must have a provider");
+  assert.equal(result.roles.worker.chain[0].provider, "claude", "worker should be claude (best research tier)");
+  assert.ok(result.roles.research.chain[0].provider, "research must have a provider");
   // research must pick the best-tier provider from the full set, not necessarily the first input
-  const researchTier = { claude: 1, codex: 2, agy: 3 }[result.roles.research.provider] ?? 99;
-  const workerTier = { claude: 1, codex: 2, agy: 3 }[result.roles.worker.provider] ?? 99;
+  const researchTier = { claude: 1, codex: 2, agy: 3 }[result.roles.research.chain[0].provider] ?? 99;
+  const workerTier = { claude: 1, codex: 2, agy: 3 }[result.roles.worker.chain[0].provider] ?? 99;
   assert.ok(researchTier <= workerTier + 1, "research should pick a reasonable tier, not an arbitrary fallback");
 });
 
@@ -805,21 +829,21 @@ test("CLI --wizard: expired credentials exit non-zero", () => {
 
 test("buildRoleMatrix: single provider uses tiered models for worker vs heartbeat", () => {
   const result = buildRoleMatrix([{ id: "claude", model: undefined }]);
-  assert.ok(result.roles.worker.model, "worker should have a strong model");
-  assert.ok(result.roles.heartbeat.model, "heartbeat should have a fast model");
-  assert.notEqual(result.roles.worker.model, result.roles.heartbeat.model, "worker and heartbeat should use different tiered models");
+  assert.ok(result.roles.worker.chain[0].model, "worker should have a strong model");
+  assert.ok(result.roles.heartbeat.chain[0].model, "heartbeat should have a fast model");
+  assert.notEqual(result.roles.worker.chain[0].model, result.roles.heartbeat.chain[0].model, "worker and heartbeat should use different tiered models");
 });
 
 test("buildRoleMatrix: single provider with explicit model uses strong for worker, tiered fast for heartbeat", () => {
   const result = buildRoleMatrix([{ id: "claude", model: "claude-custom" }]);
   // Worker uses the probe-discovered model; heartbeat prefers the tiered fast model when available
-  assert.equal(result.roles.worker.model, "claude-custom");
-  assert.equal(result.roles.heartbeat.model, "claude-haiku-4-5");
+  assert.equal(result.roles.worker.chain[0].model, "claude-custom");
+  assert.equal(result.roles.heartbeat.chain[0].model, "claude-haiku-4-5");
 });
 
 test("buildRoleMatrix: success probe with model preserves model in roles", () => {
   const result = buildRoleMatrix([{ id: "claude", model: "claude-sonnet-4-5" }]);
-  assert.equal(result.roles.worker.model, "claude-sonnet-4-5");
+  assert.equal(result.roles.worker.chain[0].model, "claude-sonnet-4-5");
 });
 
 test("sanitizeTask: target string field is captured via captureHarnessContext", () => {

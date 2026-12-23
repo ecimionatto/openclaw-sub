@@ -351,36 +351,39 @@ export function buildRoleMatrix(validProviders) {
       ? (verifiedFast ?? verifiedStrong ?? p.model ?? null)
       : (tiered?.fast ?? p.model ?? null);
     for (const role of ROLES) {
-      roles[role] = {
-        provider: p.id,
-        model: role === "heartbeat" ? fastModel : strongModel,
-      };
+      const model = role === "heartbeat" ? fastModel : strongModel;
+      roles[role] = { chain: [{ provider: p.id, model: model ?? null }] };
     }
     return { chain, roles, warning };
+  }
+
+  function roleEntry(prov, role) {
+    const model = pickModelForRole(prov, role);
+    return { chain: [{ provider: prov.id, model: model ?? null }] };
   }
 
   if (validProviders.length === 2) {
     const workerProv = pickBestForRole(validProviders, "worker");
     const reviewerProv = validProviders.find((p) => p.id !== workerProv.id) ?? validProviders[1];
-    roles.worker = { provider: workerProv.id, model: pickModelForRole(workerProv, "worker") };
-    roles.reviewer = { provider: reviewerProv.id, model: pickModelForRole(reviewerProv, "reviewer") };
-    roles.pm = { provider: workerProv.id, model: pickModelForRole(workerProv, "pm") };
-    roles.research = { provider: reviewerProv.id, model: pickModelForRole(reviewerProv, "research") };
+    roles.worker = roleEntry(workerProv, "worker");
+    roles.reviewer = roleEntry(reviewerProv, "reviewer");
+    roles.pm = roleEntry(workerProv, "pm");
+    roles.research = roleEntry(reviewerProv, "research");
     const heartbeatProv = pickBestForRole(validProviders, "heartbeat");
-    roles.heartbeat = { provider: heartbeatProv.id, model: pickModelForRole(heartbeatProv, "heartbeat") };
+    roles.heartbeat = roleEntry(heartbeatProv, "heartbeat");
     return { chain, roles, warning };
   }
 
   // 3+ providers: each role gets its own independent provider family
   const workerProv = pickBestForRole(validProviders, "worker");
-  roles.worker = { provider: workerProv.id, model: pickModelForRole(workerProv, "worker") };
+  roles.worker = roleEntry(workerProv, "worker");
 
   const reviewerProv = pickBestForRole(validProviders, "reviewer", new Set([workerProv.id]));
-  roles.reviewer = { provider: reviewerProv.id, model: pickModelForRole(reviewerProv, "reviewer") };
+  roles.reviewer = roleEntry(reviewerProv, "reviewer");
 
   // pm excludes worker AND reviewer for independent fallback ordering
   const pmProv = pickBestForRole(validProviders, "pm", new Set([workerProv.id, reviewerProv.id]));
-  roles.pm = { provider: pmProv.id, model: pickModelForRole(pmProv, "pm") };
+  roles.pm = roleEntry(pmProv, "pm");
 
   // research excludes worker, reviewer, AND pm; when all 3 providers are exhausted, picks the
   // best-tier provider from the full set rather than falling back to index 0
@@ -389,10 +392,10 @@ export function buildRoleMatrix(validProviders) {
     "research",
     new Set([workerProv.id, reviewerProv.id, pmProv.id])
   );
-  roles.research = { provider: researchProv.id, model: pickModelForRole(researchProv, "research") };
+  roles.research = roleEntry(researchProv, "research");
 
   const heartbeatProv = pickBestForRole(validProviders, "heartbeat");
-  roles.heartbeat = { provider: heartbeatProv.id, model: pickModelForRole(heartbeatProv, "heartbeat") };
+  roles.heartbeat = roleEntry(heartbeatProv, "heartbeat");
 
   return { chain, roles, warning };
 }
@@ -510,7 +513,8 @@ export function formatWizardPreview({ matrix, harnessContext, dryRun }) {
   if (matrix.warning) lines.push(`Warning: ${matrix.warning}`);
   lines.push("Roles:");
   for (const [role, cfg] of Object.entries(matrix.roles)) {
-    lines.push(`  ${role.padEnd(10)}: ${cfg.provider}${cfg.model ? `:${cfg.model}` : ""}`);
+    const entry = cfg.chain?.[0] ?? cfg;
+    lines.push(`  ${role.padEnd(10)}: ${entry.provider}${entry.model ? `:${entry.model}` : ""}`);
   }
   const skillNames = harnessContext.skills.map((s) => s.name);
   lines.push(`Skills (${harnessContext.skills.length}): ${skillNames.length ? skillNames.join(", ") : "none"}`);
