@@ -11,7 +11,7 @@ import {
 } from "../src/baton.mjs";
 import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
 import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard, TIERED_PROVIDER_MODELS } from "../src/onboarding.mjs";
-import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation } from "../src/providers.mjs";
+import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation, probeCodexCapabilities } from "../src/providers.mjs";
 import { buildAllInventory, buildProviderInventory, formatInventoryHuman, loadInventoryCache, saveInventoryCache, getCacheKey, getAuthSignature, getResolvedBinarySignature, isCacheStale } from "../src/inventory.mjs";
 import { PRESETS, recommendRoles, applyRecommendations, formatRecommendationsHuman, appendAuditEntry, POLICY_VERSION, isRolePinned, detectPointReleaseUpgrades } from "../src/recommend.mjs";
 import { routePrompt } from "../src/router.mjs";
@@ -60,7 +60,7 @@ Usage:
   clawsub version [--json]
   clawsub status [--short] [--json]
   clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
-  clawsub doctor [--json] [--probe]
+  clawsub doctor [--json] [--probe] [--capabilities]
   clawsub models [--json] [--probe] [--model <id>] [provider...]
   clawsub recommend [--preset <name>] [--apply] [--advisor] [--mode auto|manual] [--reset-to-recommended] [--max-local-ram <GB>] [--json]
   clawsub savings [--json] [--no-cost]
@@ -84,6 +84,11 @@ Examples:
   clawsub version
   clawsub status
   clawsub doctor
+  clawsub doctor --capabilities     # probe Codex exec flag support; each flag is supported|unsupported|unknown
+  clawsub doctor --capabilities --json  # JSON: { codexCapabilities: { binary, version, checkedAt, detail?, capabilities } }
+  #   capabilities states: supported = flag declared in CLI help; unsupported = help parsed but flag absent;
+  #                        unknown   = binary missing, probe failed, or output unrecognizable
+  #   NOTE: supported means the installed CLI binary accepts the flag — it does NOT guarantee model entitlement
   clawsub savings                   # full report with estimated API-equivalent cost
   clawsub savings --no-cost         # usage-only: turns, tokens, roles — no dollar figures
   clawsub savings --no-cost --json  # machine-readable usage-only output
@@ -872,9 +877,13 @@ function cmdDoctor(flags) {
   const requiredIssues = report.issues.filter((issue) => !isOptionalMissingIssue(issue));
   const optionalInfos = report.issues.filter(isOptionalMissingIssue);
 
+  const capabilitiesResult = flags.capabilities ? probeCodexCapabilities() : null;
+
   if (flags.json) {
     const ok = requiredIssues.length === 0;
-    console.log(JSON.stringify({ ...report, ok, issues: requiredIssues }, null, 2));
+    const output = { ...report, ok, issues: requiredIssues };
+    if (capabilitiesResult) output.codexCapabilities = capabilitiesResult;
+    console.log(JSON.stringify(output, null, 2));
     process.exit(ok ? 0 : 1);
   }
 
@@ -928,6 +937,17 @@ function cmdDoctor(flags) {
     for (const rec of report.recommendations) {
       console.log(`  💡 ${rec}`);
     }
+  }
+
+  if (capabilitiesResult) {
+    console.log("\nCodex exec flag capabilities:");
+    const v = capabilitiesResult.version ? ` (${capabilitiesResult.version})` : "";
+    console.log(`  binary: ${capabilitiesResult.binary}${v}  checkedAt: ${capabilitiesResult.checkedAt}`);
+    for (const [flag, state] of Object.entries(capabilitiesResult.capabilities)) {
+      const icon = state === "supported" ? "✓" : state === "unsupported" ? "✗" : "?";
+      console.log(`  ${icon} --${flag}: ${state}`);
+    }
+    if (capabilitiesResult.detail) console.log(`  detail: ${capabilitiesResult.detail}`);
   }
 
   if (requiredIssues.length === 0) {

@@ -369,6 +369,77 @@ function redactSecrets(text) {
     .replace(/\b[A-Za-z0-9/+=]{40,}\b/g, "[REDACTED]");
 }
 
+const CODEX_EXEC_FLAGS = ["effort", "verbosity", "reasoning-summary", "service-tier", "approval-reviewer"];
+
+/**
+ * Runs `codex exec --help` and reports per-flag capability states for Codex 0.180+.
+ * Never performs inference or makes paid calls.
+ *
+ * @param {{
+ *   binary?: string,
+ *   timeoutMs?: number,
+ *   commandRunner?: Function,
+ * }} [opts]
+ * @returns {{
+ *   binary: string,
+ *   version: string|null,
+ *   checkedAt: string,
+ *   capabilities: Record<string, "supported"|"unsupported"|"unknown">,
+ *   detail?: string,
+ * }}
+ */
+export function probeCodexCapabilities(opts = {}) {
+  const binary = opts.binary ?? "codex";
+  const timeoutMs = opts.timeoutMs ?? 5000;
+  const checkedAt = new Date().toISOString();
+  const unknownAll = (detail) => ({
+    binary,
+    version: null,
+    checkedAt,
+    capabilities: Object.fromEntries(CODEX_EXEC_FLAGS.map((f) => [f, "unknown"])),
+    detail,
+  });
+
+  const runner = opts.commandRunner || defaultCommandRunner;
+  const isCustomRunner = Boolean(opts.commandRunner);
+
+  const binInfo = isCustomRunner ? { installed: true, binary, version: null } : detectBinary(binary);
+  if (!binInfo.installed) return unknownAll(`${binary} not found on PATH`);
+
+  let result;
+  try {
+    result = runner({ command: binary, args: ["exec", "--help"], timeoutMs, input: undefined });
+  } catch (err) {
+    return { ...unknownAll("command runner threw"), version: binInfo.version };
+  }
+
+  if (result.timedOut || (result.error && /timeout|ETIMEDOUT/i.test(result.error))) {
+    return { ...unknownAll("probe timed out"), version: binInfo.version };
+  }
+
+  if (result.exitCode !== 0) {
+    return { ...unknownAll(`exit code ${result.exitCode}`), version: binInfo.version };
+  }
+
+  const stdoutText = (result.stdout ?? "").trim();
+
+  // Require a "Usage: codex exec" header line — rejects unrelated help whose examples mention "codex exec"
+  if (!stdoutText || !/^\s*Usage:\s+codex\s+exec\b/m.test(stdoutText)) {
+    return { ...unknownAll("unrecognized help output"), version: binInfo.version };
+  }
+
+  const capabilities = Object.fromEntries(
+    CODEX_EXEC_FLAGS.map((f) => [
+      f,
+      // Anchor to line-start so flag in a description ("Use with --effort") does not match;
+      // negative lookahead prevents --effort-level from matching --effort
+      new RegExp(`^\\s*--${f}(?![-\\w])`, "m").test(stdoutText) ? "supported" : "unsupported",
+    ])
+  );
+
+  return { binary, version: binInfo.version, checkedAt, capabilities };
+}
+
 /**
  * Default synchronous/promise command runner using child_process.spawnSync.
  */
