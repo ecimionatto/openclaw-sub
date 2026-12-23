@@ -229,7 +229,7 @@ function isPidAlive(pid) {
 function withStateLock(stateDir, fn) {
   fs.mkdirSync(stateDir, { recursive: true });
   const lockPath = getStatePath(stateDir) + ".lock";
-  const RETRIES = 20;
+  const RETRIES = 40;
   const DELAY_MS = 50;
   const STALE_MS = 5000;
   let acquired = false;
@@ -264,6 +264,12 @@ function withStateLock(stateDir, fn) {
                   if (!isNaN(afterPid) && isPidAlive(afterPid)) {
                     // Raced with a new live reclaimer — restore without overwriting via linkSync
                     try { fs.linkSync(tmpDead, reclaimPath); } catch {}
+                  } else {
+                    // Zombie cleared — try to claim .reclaim ourselves
+                    try {
+                      fs.linkSync(tmpReclaim, reclaimPath);
+                      ownedReclaim = true;
+                    } catch {}
                   }
                 } catch (stealErr) {
                   if (stealErr.code !== "ENOENT") throw stealErr;

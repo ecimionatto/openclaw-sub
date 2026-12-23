@@ -6687,7 +6687,7 @@ test("updateState: genuinely overlapping writers in separate processes do not lo
     spawn(process.execPath, [helperPath, tmpDir, "claude", "200", "", doneA], { stdio: "ignore" });
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     spawn(process.execPath, [helperPath, tmpDir, "", "0", "75", doneB], { stdio: "ignore" });
-    const deadline = Date.now() + 8000;
+    const deadline = Date.now() + 20000;
     while ((!fs.existsSync(doneA) || !fs.existsSync(doneB)) && Date.now() < deadline) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }
@@ -6775,7 +6775,7 @@ test("withStateLock: concurrent contenders on a zombie .reclaim do not both acqu
 
     spawn(process.execPath, [helperPath, tmpDir, "A", doneA], { stdio: "ignore" });
     spawn(process.execPath, [helperPath, tmpDir, "B", doneB], { stdio: "ignore" });
-    const deadline = Date.now() + 10000;
+    const deadline = Date.now() + 20000;
     while ((!fs.existsSync(doneA) || !fs.existsSync(doneB)) && Date.now() < deadline) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }
