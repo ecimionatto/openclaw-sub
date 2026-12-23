@@ -9153,7 +9153,7 @@ test("clawsub doctor --capabilities --json reports codex capability states", () 
 });
 
 // CS-90: normalizeRoles shorthand { provider, model? } compatibility
-import { normalizeRoles } from "../src/state.mjs";
+import { normalizeRoles, normalizeChain } from "../src/state.mjs";
 
 test("normalizeRoles: shorthand { provider } normalizes to chain array", () => {
   const result = normalizeRoles({ worker: { provider: "claude" } });
@@ -9187,4 +9187,32 @@ test("normalizeRoles: canonical chain: [...] form still works", () => {
   const result = normalizeRoles({ worker: { chain: [{ provider: "claude", model: "claude-opus-4-5" }] } });
   assert.deepEqual(result.worker.chain, ["claude"]);
   assert.equal(result.worker.chainEntries[0].model, "claude-opus-4-5");
+});
+
+// CS-91: model:null tolerance
+test("normalizeChain: object entry with model:null treated as absent (no throw)", () => {
+  const result = normalizeChain({ chain: [{ provider: "codex", model: null }] });
+  assert.equal(result.chain[0].provider, "codex");
+  assert.equal(result.chain[0].model, undefined, "model:null must be normalized to undefined");
+});
+
+test("normalizeChain: object entry with model:null key not in output key", () => {
+  const result = normalizeChain({ chain: [{ provider: "agy", model: null }, { provider: "claude" }] });
+  assert.equal(result.chain.length, 2);
+  assert.ok(!Object.prototype.hasOwnProperty.call(result.chain[0], "model") || result.chain[0].model === undefined);
+});
+
+test("normalizeChain: still rejects empty string model", () => {
+  assert.throws(() => normalizeChain({ chain: [{ provider: "claude", model: "" }] }), /must be a non-empty string/i);
+});
+
+test("normalizeChain: still rejects numeric model", () => {
+  assert.throws(() => normalizeChain({ chain: [{ provider: "claude", model: 42 }] }), /must be a non-empty string/i);
+});
+
+test("normalizeRoles: role with model:null in chain does not throw", () => {
+  assert.doesNotThrow(() => normalizeRoles({ worker: { chain: [{ provider: "codex", model: null }] } }));
+  const result = normalizeRoles({ reviewer: { chain: [{ provider: "agy", model: null }] } });
+  assert.ok(result.reviewer, "reviewer role must be present");
+  assert.equal(result.reviewer.chainEntries[0].model, undefined, "model:null normalized to undefined");
 });

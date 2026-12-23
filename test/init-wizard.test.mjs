@@ -132,10 +132,10 @@ test("buildRoleMatrix: 1 provider — both model probes failed — no unverified
   // verifyModelCandidates returns { strong: null, fast: null } when both probes fail.
   // buildRoleMatrix must NOT fall back to tiered defaults; roles should have model: null.
   const result = buildRoleMatrix([{ id: "agy", model: null, verifiedModels: { strong: null, fast: null } }]);
-  assert.equal(result.roles.worker.chain[0].model, null, "worker must not select an unverified model");
-  assert.equal(result.roles.heartbeat.chain[0].model, null, "heartbeat must not select an unverified model");
-  assert.equal(result.roles.reviewer.chain[0].model, null, "reviewer must not select an unverified model");
-  assert.ok(!result.chain[0].model, "chain entry must not select an unverified model");
+  assert.ok(!Object.hasOwn(result.roles.worker.chain[0], "model"), "worker chain entry must not have own model property");
+  assert.ok(!Object.hasOwn(result.roles.heartbeat.chain[0], "model"), "heartbeat chain entry must not have own model property");
+  assert.ok(!Object.hasOwn(result.roles.reviewer.chain[0], "model"), "reviewer chain entry must not have own model property");
+  assert.ok(!Object.hasOwn(result.chain[0], "model"), "chain entry must not have own model property");
 });
 
 test("buildRoleMatrix: 2 providers — heartbeat picks verified fast model, not strong", () => {
@@ -1101,4 +1101,132 @@ test("CS-81: wizard --providers filters scan to only the specified provider, PAT
     fs.rmSync(fakeBinDir, { recursive: true, force: true });
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------
+// CS-91: wizard model:null crash fix
+// ---------------------------------------------------------------------------
+
+test("CS-91: multi-provider wizard (codex/agy without models) writes config without model:null keys", () => {
+  const homeDir = makeTmpHome("cs91-null-model");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  const result = runWizard({
+    homeDir,
+    workspaceDir: null,
+    stateDir,
+    dryRun: false,
+    providers: ["claude", "codex", "agy"],
+    probeResults: [
+      { id: "claude", ok: true, model: "claude-sonnet-4-5" },
+      { id: "codex", ok: true, model: null },
+      { id: "agy", ok: true, model: null },
+    ],
+    interactive: false,
+  });
+  assert.equal(result.ok, true);
+  const configPath = path.join(stateDir, "clawsub.json");
+  const written = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  const hasNullModel = (obj) => /"model"\s*:\s*null/.test(JSON.stringify(obj));
+  assert.ok(!hasNullModel(written.chain), "written chain must not contain model:null");
+  assert.ok(!hasNullModel(written.roles), "written roles must not contain model:null");
+  const codexChainEntry = written.chain.find((e) => e.provider === "codex");
+  const agyChainEntry = written.chain.find((e) => e.provider === "agy");
+  assert.ok(codexChainEntry, "codex must appear in written chain");
+  assert.ok(agyChainEntry, "agy must appear in written chain");
+  assert.ok(!Object.hasOwn(codexChainEntry, "model"), "codex chain entry must not have own model property");
+  assert.ok(!Object.hasOwn(agyChainEntry, "model"), "agy chain entry must not have own model property");
+  const roleEntries = Object.entries(written.roles);
+  const rolesWithCodex = roleEntries.filter(([, r]) => r.chain.some((e) => e.provider === "codex"));
+  const rolesWithAgy = roleEntries.filter(([, r]) => r.chain.some((e) => e.provider === "agy"));
+  assert.ok(rolesWithCodex.length > 0, "codex must appear in at least one role chain");
+  assert.ok(rolesWithAgy.length > 0, "agy must appear in at least one role chain");
+  for (const [roleName, roleObj] of roleEntries) {
+    for (const entry of roleObj.chain) {
+      if (entry.provider === "codex" || entry.provider === "agy") {
+        assert.ok(!Object.hasOwn(entry, "model"), `${entry.provider} entry in role ${roleName} must not have own model property`);
+      }
+    }
+  }
+  const loaded = loadConfig(stateDir);
+  assert.ok(loaded.roles, "loadConfig must succeed and return roles");
+  assert.ok(Object.keys(loaded.roles).length > 0, "must have at least one role");
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+  for (const cmd of ["models", "recommend"]) {
+    const r = spawnSync(process.execPath, [binPath, cmd, "--json"], {
+      encoding: "utf8",
+      timeout: 15000,
+      env: { ...process.env, HOME: homeDir, CLAWSUB_HOME: stateDir },
+    });
+    assert.equal(r.status, 0, `clawsub ${cmd} must exit 0 against null-model config\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+  }
+  fs.rmSync(homeDir, { recursive: true, force: true });
+});
+
+test("CS-91: wizard subprocess with codex/agy null-model providers exits 0 and writes config without model:null", () => {
+  if (process.platform === "win32") { return; }
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cs91-subprocess-"));
+  const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "cs91-fakebin3-"));
+  try {
+    for (const name of ["claude", "codex", "agy"]) {
+      const fakePath = path.join(fakeBinDir, name);
+      fs.writeFileSync(fakePath, `#!/bin/sh\necho '${name}-fake 1.0.0'\nexit 0\n`);
+      fs.chmodSync(fakePath, 0o755);
+    }
+    fs.mkdirSync(path.join(tmpHome, ".codex"), { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, ".gemini"), { recursive: true });
+    const stateDir = path.join(tmpHome, ".openclaw");
+    const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+    const result = spawnSync(
+      process.execPath,
+      [binPath, "init", "--wizard", "--non-interactive", "--providers", "codex,agy"],
+      {
+        encoding: "utf8",
+        timeout: 30000,
+        env: { ...process.env, HOME: tmpHome, CLAWSUB_HOME: stateDir, PATH: `${fakeBinDir}:${process.env.PATH}` },
+      }
+    );
+    assert.equal(result.status, 0, `wizard must exit 0 with null-model providers\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
+    const configPath = path.join(stateDir, "clawsub.json");
+    assert.ok(fs.existsSync(configPath), "config file must be written by subprocess wizard");
+    const written = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    const hasNullModel2 = (obj) => /"model"\s*:\s*null/.test(JSON.stringify(obj));
+    assert.ok(!hasNullModel2(written), "subprocess-written config must not contain model:null");
+    for (const cmd of ["models", "recommend"]) {
+      const r = spawnSync(
+        process.execPath,
+        [binPath, cmd, "--json"],
+        {
+          encoding: "utf8",
+          timeout: 15000,
+          env: { ...process.env, HOME: tmpHome, CLAWSUB_HOME: stateDir, PATH: `${fakeBinDir}:${process.env.PATH}` },
+        }
+      );
+      assert.equal(r.status, 0, `clawsub ${cmd} must exit 0 against subprocess-written null-model config\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+    }
+  } finally {
+    fs.rmSync(fakeBinDir, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("CS-91: loadConfig handles legacy 0.5.22 config with model:null entries without crashing", () => {
+  const homeDir = makeTmpHome("cs91-legacy-null");
+  const stateDir = path.join(homeDir, ".openclaw-sub");
+  fs.mkdirSync(stateDir, { recursive: true });
+  const configPath = path.join(stateDir, "clawsub.json");
+  const legacyConfig = {
+    chain: [{ provider: "claude" }, { provider: "codex" }],
+    roles: {
+      worker: { chain: [{ provider: "claude", model: "claude-sonnet-4-5" }] },
+      reviewer: { chain: [{ provider: "codex", model: null }] },
+      heartbeat: { chain: [{ provider: "codex", model: null }] },
+    },
+    failover: true,
+  };
+  fs.writeFileSync(configPath, JSON.stringify(legacyConfig, null, 2) + "\n", "utf8");
+  let loaded;
+  assert.doesNotThrow(() => { loaded = loadConfig(stateDir); }, "loadConfig must not throw on model:null entries");
+  assert.ok(loaded.roles, "roles must be present");
+  assert.ok(loaded.roles.reviewer, "reviewer role must be present");
+  fs.rmSync(homeDir, { recursive: true, force: true });
 });
