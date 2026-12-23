@@ -278,7 +278,7 @@ if (wizardResult.status !== 0) {
       pass("all wizard roles have valid chain arrays");
     }
 
-    for (const sub of ["models --json", "recommend --json", "doctor --capabilities --json"]) {
+    for (const sub of ["models --json", "recommend --json"]) {
       const subArgs = sub.split(" ");
       const subResult = spawnSync("node", [clawsubBin, ...subArgs], {
         encoding: "utf8",
@@ -294,6 +294,23 @@ if (wizardResult.status !== 0) {
         } catch {
           fail(`clawsub ${sub} did not emit valid JSON\n${subResult.stdout.slice(0, 200)}`);
         }
+      }
+    }
+    // doctor may exit non-zero when providers are not installed (expected in CI);
+    // verify it still emits valid JSON rather than crashing
+    const doctorResult = spawnSync("node", [clawsubBin, "doctor", "--capabilities", "--json"], {
+      encoding: "utf8",
+      env: { ...process.env, CLAWSUB_HOME: wizardHome },
+      timeout: 15_000,
+    });
+    if (doctorResult.error) {
+      fail(`clawsub doctor --capabilities --json crashed: ${doctorResult.error.message}`);
+    } else {
+      try {
+        JSON.parse(doctorResult.stdout.trim());
+        pass(`clawsub doctor --capabilities --json emits valid JSON (exit ${doctorResult.status})`);
+      } catch {
+        fail(`clawsub doctor --capabilities --json did not emit valid JSON\n${doctorResult.stdout.slice(0, 200)}`);
       }
     }
   }
