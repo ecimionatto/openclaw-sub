@@ -6,11 +6,11 @@ with $0 extra API bills and automatic 0ms quota failover between CLIs.
 
 ## Install
 ```
-npx github:ecimionatto/openclaw-sub init
+npx openclaw-sub init
 ```
 Or one-line Ubuntu bootstrapper (22.04 / 24.04):
 ```
-curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/bootstrap-ubuntu.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh | bash
 ```
 
 ## Key CLI commands
@@ -41,7 +41,13 @@ next prompt so the incoming model has full context. The baton is stored at
 mid-turn, the partial output and modified files are recorded so the fallback can resume.
 
 ## Zero external dependencies
-Node.js >= 18 built-ins only. `npx github:ecimionatto/openclaw-sub` executes instantly with no install step.
+Node.js >= 18 built-ins only. `npx openclaw-sub` executes instantly with no install step.
+
+## Code Factory Mode (autonomous PR loop)
+Run `clawsub loop init` to set up an autonomous software factory on your subscriptions. See `docs/CODE-FACTORY.md` for architecture, role separation, and verifiable real-repo receipts.
+
+## Troubleshooting
+Headless SSH OAuth, Ubuntu systemd D-Bus / loginctl enable-linger, Windows WSL2 setup, Ollama host-RAM limits, and expired-auth / retired-model recovery (`clawsub doctor --probe`): see `TROUBLESHOOTING.md`.
 
 ## Repository
 https://github.com/ecimionatto/openclaw-sub

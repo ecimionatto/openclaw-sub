@@ -20,6 +20,7 @@
     "evals/",
     "loop-pack/",
     ".well-known/",
+    ".claude-plugin/",
     "llms.txt",
     "llms-full.txt",
     "SKILL.md",

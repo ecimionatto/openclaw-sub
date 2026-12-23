@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
   compactBatonSession,
@@ -8,11 +10,15 @@ import {
   saveBatonStore,
 } from "../src/baton.mjs";
 import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
-import { PROVIDERS, detectBinary, inspectProvider, formatAuthRemediation } from "../src/providers.mjs";
+import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard, TIERED_PROVIDER_MODELS } from "../src/onboarding.mjs";
+import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation, probeCodexCapabilities } from "../src/providers.mjs";
+import { buildAllInventory, buildProviderInventory, formatInventoryHuman, loadInventoryCache, saveInventoryCache, getCacheKey, getAuthSignature, getResolvedBinarySignature, isCacheStale } from "../src/inventory.mjs";
+import { PRESETS, recommendRoles, applyRecommendations, formatRecommendationsHuman, appendAuditEntry, POLICY_VERSION, isRolePinned, detectPointReleaseUpgrades } from "../src/recommend.mjs";
 import { routePrompt } from "../src/router.mjs";
 import { computeSavings } from "../src/savings.mjs";
 import {
   formatShortStatus,
+  getConfigPath,
   getDefaultStateDir,
   getProviderCooldown,
   loadConfig,
@@ -33,10 +39,15 @@ import {
 } from "../src/versions.mjs";
 import { installSystemdService } from "../src/ubuntu-systemd.mjs";
 import { evalMetrics } from "../src/eval/metrics.mjs";
+import { evalDashboard } from "../src/eval/dashboard.mjs";
 import { evalReplay } from "../src/eval/replay.mjs";
 import { runEval, normalizeProvider } from "../src/eval.mjs";
+import { runMandatoryChecks } from "../src/loop-pack.mjs";
 import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
+import { fileURLToPath } from "node:url";
+import { createBackup, planRestore, pruneBackups, readBackupManifest, restoreBackup, scheduleBackup } from "../src/backup.mjs";
+const __clawsubPath = fileURLToPath(import.meta.url);
 
 function printHelp() {
   console.log(`🦞 clawsub (openclaw-sub v${CLAWSUB_VERSION})
@@ -44,22 +55,29 @@ Run OpenClaw 24/7 on flat-rate AI subscriptions (Claude, Codex, Antigravity/Gemi
 
 Usage:
   clawsub loop init [--workspace <path>] [--dry-run] [--force]
-  clawsub init [--chain claude,codex,agy] [--workspace <path>] [--install-openclaw] [--openclaw-version <ver>] [--install-skill] [--probe]
+  clawsub init [--chain claude,codex,agy] [--role worker=claude,codex] [--workspace <path>] [--install-openclaw] [--openclaw-version <ver>] [--install-skill] [--probe]
+  clawsub init --wizard [--providers claude,codex,agy] [--workspace <path>] [--non-interactive] [--json] [--dry-run]
   clawsub install-ubuntu [--openclaw-version <ver>] [--chain claude,codex,agy] [--dry-run]
   clawsub install-systemd [--enable] [--migrate] [--dry-run]
   clawsub install-skill [--workspace <path>] [--global]
   clawsub version [--json]
   clawsub status [--short] [--json]
   clawsub baton [--session <key>] [--clear] [--compact] [--max-turns <n>] [--json]
-  clawsub doctor [--json] [--probe]
-  clawsub savings [--json]
+  clawsub doctor [--json] [--probe] [--capabilities]
+  clawsub models [--json] [--probe] [--model <id>] [provider...]
+  clawsub recommend [--preset <name>] [--apply] [--advisor] [--mode auto|manual] [--reset-to-recommended] [--max-local-ram <GB>] [--json]
+  clawsub savings [--json] [--no-cost]
   clawsub eval [--cases <file>] [--models <list>] [--apply] [--dry-run] [--json]
   clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]
   clawsub eval replay --task <id> [--tasks-dir <dir>] [--json] --dry-run
-  clawsub run [--session <key>] <prompt>
+  clawsub eval gate --findings <json> [--behind-main] [--json]
+  clawsub run [--role <name>] [--session <key>] <prompt>
   clawsub exec <provider> [--session <key>] [--] <prompt>
   clawsub test [--chain claude,codex,agy]
   clawsub statusline [--record] [--json]
+  clawsub backup [--output <file.tar.gz>] [--include-secrets] [--keep <N>]
+  clawsub backup --schedule <daily|weekly> [--keep <N>] [--dry-run]
+  clawsub restore <file.tar.gz> [--dry-run] [--yes] [--workspace <path>]
   clawsub uninstall [--dry-run]
   clawsub reset [provider]
   clawsub help
@@ -70,8 +88,18 @@ Examples:
   clawsub version
   clawsub status
   clawsub doctor
+  clawsub doctor --capabilities     # probe Codex exec flag support; each flag is supported|unsupported|unknown
+  clawsub doctor --capabilities --json  # JSON: { codexCapabilities: { binary, version, checkedAt, detail?, capabilities } }
+  #   capabilities states: supported = flag declared in CLI help; unsupported = help parsed but flag absent;
+  #                        unknown   = binary missing, probe failed, or output unrecognizable
+  #   NOTE: supported means the installed CLI binary accepts the flag — it does NOT guarantee model entitlement
+  clawsub savings                   # full report with estimated API-equivalent cost
+  clawsub savings --no-cost         # usage-only: turns, tokens, roles — no dollar figures
+  clawsub savings --no-cost --json  # machine-readable usage-only output
 `);
 }
+
+const BOOLEAN_FLAGS = new Set(["background", "no-cost", "reset-to-recommended"]);
 
 function parseFlags(argv) {
   const positional = [];
@@ -89,7 +117,7 @@ function parseFlags(argv) {
     if (arg.startsWith("--")) {
       const key = arg.slice(2);
       const next = argv[i + 1];
-      if (next && !next.startsWith("--")) {
+      if (!BOOLEAN_FLAGS.has(key) && next && !next.startsWith("--")) {
         flags[key] = next;
         i++;
       } else {
@@ -102,6 +130,61 @@ function parseFlags(argv) {
   return { positional, flags };
 }
 
+const API_KEY_ENV = {
+  claude: 'ANTHROPIC_API_KEY',
+  codex: 'OPENAI_API_KEY',
+  agy: 'GOOGLE_AI_API_KEY',
+};
+
+const DEFAULT_MODELS = {
+  claude: "claude-3-5-sonnet",
+  codex: "gpt-4o",
+  agy: "gemini-2.0-flash",
+  ollama: "llama3.2",
+};
+
+function discoverModel(id, homeDir) {
+  try {
+    if (id === "claude") {
+      const p = path.join(homeDir, ".claude.json");
+      if (fs.existsSync(p)) {
+        const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+        return cfg?.primaryModel ?? cfg?.model ?? null;
+      }
+    } else if (id === "codex") {
+      const p = path.join(homeDir, ".codex", "config.json");
+      if (fs.existsSync(p)) {
+        const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+        return cfg?.model ?? null;
+      }
+    } else if (id === "agy") {
+      for (const sub of [path.join(".gemini", "config.json"), path.join(".agy", "config.json")]) {
+        const p = path.join(homeDir, sub);
+        if (fs.existsSync(p)) {
+          const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+          if (cfg?.model) return cfg.model;
+        }
+      }
+    } else if (id === "ollama") {
+      return DEFAULT_MODELS.ollama;
+    }
+  } catch {
+    // ignore read/parse errors
+  }
+  return null;
+}
+
+function verifyModelCandidates(id, { homeDir, timeoutMs }) {
+  const tiered = TIERED_PROVIDER_MODELS[id];
+  if (!tiered) return null;
+  const strongOk = probeProvider(id, { homeDir, timeoutMs, model: tiered.strong }).status === "success";
+  const fastOk = probeProvider(id, { homeDir, timeoutMs, model: tiered.fast }).status === "success";
+  // Return empty verification object (not null) so buildRoleMatrix knows probes ran and failed,
+  // rather than treating it as "verification never attempted" and falling back to tiered defaults.
+  if (!strongOk && !fastOk) return { strong: null, fast: null };
+  return { strong: strongOk ? tiered.strong : null, fast: fastOk ? tiered.fast : null };
+}
+
 function readStdinIfPiped() {
   if (process.stdin.isTTY) return "";
   try {
@@ -111,7 +194,197 @@ function readStdinIfPiped() {
   }
 }
 
+function cmdInitWizard(flags) {
+  const stateDir = getDefaultStateDir();
+  const homeDir = flags._homeDir ?? os.homedir();
+  // Only use --workspace when it was given a string value; a bare --workspace (boolean true) or
+  // absent flag should let captureHarnessContext discover the OpenClaw-configured workspace instead.
+  const workspaceDir = typeof flags.workspace === "string" ? flags.workspace : null;
+  const dryRun = !!flags["dry-run"];
+  const json = !!flags.json;
+  const interactive = !flags["non-interactive"] && process.stdin.isTTY;
+
+  // Validate and deduplicate providers against known registry — prevents prototype-inherited names and dupes
+  const VALID_PROVIDER_KEYS = new Set(Object.keys(PROVIDERS));
+  const rawIds = flags.providers
+    ? String(flags.providers).split(",").map((s) => s.trim()).filter((s) => s.length > 0)
+    : Object.keys(PROVIDERS);
+  const unknownIds = rawIds.filter((id) => !VALID_PROVIDER_KEYS.has(id));
+  const providerList = [...new Set(rawIds.filter((id) => VALID_PROVIDER_KEYS.has(id)))];
+
+  if (providerList.length === 0) {
+    const msg = `no valid providers. Valid options: ${[...VALID_PROVIDER_KEYS].join(", ")}`;
+    if (json) {
+      console.log(JSON.stringify({ ok: false, error: msg }));
+    } else {
+      console.error(`Error: ${msg}`);
+    }
+    process.exit(1);
+  }
+
+  if (!json) {
+    if (unknownIds.length > 0) {
+      // Don't echo raw unknown values — a pasted credential could appear in diagnostics
+      console.warn(`Warning: ${unknownIds.length} unknown provider(s) ignored`);
+    }
+    console.log(`🦞 clawsub v${CLAWSUB_VERSION} — Guided Onboarding Wizard\n`);
+    console.log(`Probing ${providerList.length} provider(s): ${providerList.join(", ")}`);
+  }
+
+  // Both dry-run and live mode run an authenticated probe; dry-run uses a shorter timeout.
+  const probeResults = providerList.map((id) => {
+    try {
+      const info = inspectProvider(id, { homeDir });
+      if (!info.installed) {
+        return { id, ok: false, error: `not installed — ${PROVIDERS[id]?.installHint ?? "see docs"}`, model: null, _status: "not_installed" };
+      }
+      const timeoutMs = dryRun ? 5000 : 15000;
+      const lp = probeProvider(id, { homeDir, timeoutMs });
+      const ok = lp.status === "success";
+      let model = null;
+      let verifiedModels = null;
+      if (ok) {
+        verifiedModels = verifyModelCandidates(id, { homeDir, timeoutMs });
+        model = verifiedModels?.strong ?? verifiedModels?.fast ?? null;
+      }
+      const prov = PROVIDERS[id];
+      let error = null;
+      if (!ok) {
+        if (lp.status === "auth") error = `auth required — run: ${prov?.loginHint ?? id + " login"}`;
+        else if (lp.status === "timeout") error = `probe timed out`;
+        else error = `not installed — ${prov?.installHint ?? "see docs"}`;
+      }
+      return { id, ok, error, model, verifiedModels, _status: lp.status };
+    } catch {
+      return { id, ok: false, error: `probe failed for ${id}`, model: null, _status: "unavailable" };
+    }
+  });
+
+  if (!json) {
+    for (const r of probeResults) {
+      const badge = r.ok ? "✓" : "✗";
+      console.log(`  ${badge} ${r.id.padEnd(8)} — ${r.ok ? `auth OK${r.model ? ` (${r.model})` : ""}` : r.error}`);
+      if (!r.ok && r._status === "auth" && interactive) {
+        const prov = PROVIDERS[r.id];
+        const envKey = API_KEY_ENV[r.id];
+        if (envKey) {
+          process.stderr.write(`    → Paste your ${envKey} and press Enter (or just Enter to skip): `);
+          try {
+            const res = spawnSync("bash", ["-c", "read -rs t && printf '%s' \"$t\""], { stdio: ["inherit", "pipe", "inherit"], timeout: 60000 });
+            const token = res.stdout?.toString().trim();
+            if (token) {
+              process.env[envKey] = token;
+              const retry = probeProvider(r.id, { homeDir, timeoutMs: 15000 });
+              if (retry.status === "success") {
+                r.ok = true;
+                r.error = null;
+                r.verifiedModels = verifyModelCandidates(r.id, { homeDir, timeoutMs: 15000 });
+                r.model = r.verifiedModels?.strong ?? r.verifiedModels?.fast ?? null;
+                r._status = "success";
+                console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after token entry${r.model ? ` (${r.model})` : ""}`);
+              }
+            }
+          } catch { /* stdin not available */ }
+        } else if (prov?.loginHint) {
+          process.stderr.write(`    → Attempting login: ${prov.loginHint}\n`);
+          try {
+            const loginResult = spawnSync("bash", ["-c", `${prov.loginHint} --no-browser 2>/dev/null || ${prov.loginHint}`], { stdio: "inherit", timeout: 30000 });
+            if (loginResult.status === 0) {
+              const retry = probeProvider(r.id, { homeDir, timeoutMs: 15000 });
+              if (retry.status === "success") {
+                r.ok = true;
+                r.error = null;
+                r.verifiedModels = verifyModelCandidates(r.id, { homeDir, timeoutMs: 15000 });
+                r.model = r.verifiedModels?.strong ?? r.verifiedModels?.fast ?? null;
+                r._status = "success";
+                console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after login${r.model ? ` (${r.model})` : ""}`);
+              }
+            }
+          } catch { /* command unavailable */ }
+          if (!r.ok) {
+            process.stderr.write(`    → Press Enter after completing login to retry... `);
+            try {
+              spawnSync("bash", ["-c", "read -r _"], { stdio: ["inherit", "inherit", "inherit"], timeout: 60000 });
+              const retry = probeProvider(r.id, { homeDir, timeoutMs: 15000 });
+              if (retry.status === "success") {
+                r.ok = true;
+                r.error = null;
+                r.verifiedModels = verifyModelCandidates(r.id, { homeDir, timeoutMs: 15000 });
+                r.model = r.verifiedModels?.strong ?? r.verifiedModels?.fast ?? null;
+                r._status = "success";
+                console.log(`  ✓ ${r.id.padEnd(8)} — auth OK after retry${r.model ? ` (${r.model})` : ""}`);
+              }
+            } catch { /* stdin not available */ }
+          }
+        }
+      }
+    }
+  }
+
+  // Plan first (pure, no FS writes) so preview can be shown before any commit
+  const plan = planWizard({ homeDir, workspaceDir, probeResults });
+
+  if (!plan.ok) {
+    if (json) {
+      if (plan.matrix) {
+        console.log(JSON.stringify({ ok: true, preview: true, dryRun, matrix: plan.matrix, harnessContext: plan.harnessContext }));
+      }
+      console.log(JSON.stringify({ ok: false, error: plan.error }));
+    } else {
+      console.error(`\nError: ${plan.error}`);
+    }
+    process.exit(1);
+  }
+
+  // Emit full sanitized preview BEFORE any backup or config write (both human and JSON mode)
+  if (!json) {
+    console.log("\n" + formatWizardPreview({ matrix: plan.matrix, harnessContext: plan.harnessContext, dryRun }));
+  } else {
+    console.log(JSON.stringify({ ok: true, preview: true, dryRun, matrix: plan.matrix, harnessContext: plan.harnessContext }));
+  }
+
+  if (dryRun) {
+    if (!json) console.log("\n(dry-run) No files written.");
+    return;
+  }
+
+  // Commit phase — pass pre-computed plan so the written config is exactly what was previewed
+  const result = runWizard({ homeDir, workspaceDir, stateDir, dryRun: false, providers: providerList, probeResults, interactive, plan });
+
+  if (!result.ok) {
+    if (json) {
+      console.log(JSON.stringify({ ok: false, error: result.error }));
+    } else {
+      console.error(`\nError: ${result.error}`);
+    }
+    process.exit(1);
+  }
+
+  if (!json) {
+    console.log(`\n✓ Config written to: ${stateDir}/clawsub.json`);
+    if (result.backupPath) console.log(`✓ Backup: ${result.backupPath}`);
+  } else {
+    console.log(JSON.stringify({ ok: true, dryRun: false, matrix: result.matrix, harnessContext: result.harnessContext, backupPath: result.backupPath ?? null }));
+  }
+}
+
 function cmdInit(flags) {
+  if (flags.wizard) {
+    cmdInitWizard(flags);
+    return;
+  }
+  if (flags.role === true) {
+    console.error("--role must be in format name=chain (e.g. --role worker=claude,codex), got no value");
+    process.exit(1);
+  }
+  if (Array.isArray(flags.role)) {
+    for (const r of flags.role) {
+      if (typeof r !== "string") {
+        console.error("--role must be in format name=chain (e.g. --role worker=claude,codex), got no value");
+        process.exit(1);
+      }
+    }
+  }
   const stateDir = getDefaultStateDir();
   let existing;
   try {
@@ -144,6 +417,41 @@ function cmdInit(flags) {
 
   const workspace = flags.workspace || existing.workspace || process.cwd();
   const openclawVersion = flags["openclaw-version"] || "latest";
+
+  const { chainEntries: _ce, roles: _roles, ...existingClean } = existing;
+  const roleFlags = flags.role
+    ? (Array.isArray(flags.role) ? flags.role : [flags.role])
+    : [];
+  for (const rf of roleFlags) {
+    if (!rf.includes("=")) {
+      console.error(`--role must be in format name=chain (e.g. --role worker=claude,codex), got: ${JSON.stringify(rf)}`);
+      process.exit(1);
+    }
+  }
+  const initRoles = roleFlags.length > 0
+    ? Object.assign(Object.create(null), _roles || {})
+    : (_roles ? Object.assign(Object.create(null), _roles) : null);
+  for (const rf of roleFlags) {
+    const eqIdx = rf.indexOf("=");
+    const roleName = rf.slice(0, eqIdx).trim();
+    const roleChainRaw = rf.slice(eqIdx + 1).trim().split(",").map((s) => s.trim()).filter(Boolean);
+    if (!roleName) {
+      console.error("--role name cannot be empty");
+      process.exit(1);
+    }
+    if (roleChainRaw.length === 0) {
+      console.error(`--role "${roleName}" chain cannot be empty`);
+      process.exit(1);
+    }
+    const knownProviders = Object.keys(PROVIDERS);
+    for (const p of roleChainRaw) {
+      if (!knownProviders.includes(p)) {
+        console.error(`--role "${roleName}" references unknown provider "${p}". Known: ${knownProviders.join(", ")}`);
+        process.exit(1);
+      }
+    }
+    initRoles[roleName] = { chain: roleChainRaw };
+  }
 
   console.log(`🦞 clawsub v${CLAWSUB_VERSION} — OpenClaw on Flat-Rate AI Subscriptions ($0 API Bill)\n`);
 
@@ -190,16 +498,77 @@ function cmdInit(flags) {
   }
 
   console.log("\n[3/5] Writing Subscription-Saver Config, Cooldown Shims & Version Snapshot...");
-  const { chainEntries: _ce, ...existingClean } = existing;
-  const saved = saveConfig(
+  let rolesForSave;
+  if (initRoles !== null && Object.entries(initRoles).length > 0) {
+    const safe = Object.create(null);
+    for (const [k, v] of Object.entries(initRoles)) {
+      safe[k] = {
+        chain: v.chainEntries
+          ? v.chainEntries.map(e => {
+              const hasExtras = e.failover !== undefined || e.optional || (e.args && e.args.length > 0);
+              if (hasExtras) {
+                const obj = { provider: e.provider };
+                if (e.model !== undefined) obj.model = e.model;
+                if (e.optional) obj.optional = e.optional;
+                if (e.failover !== undefined) obj.failover = e.failover;
+                if (e.args && e.args.length > 0) obj.args = e.args;
+                return obj;
+              }
+              return e.model ? `${e.provider}:${e.model}` : e.provider;
+            })
+          : (v.chain || []),
+        ...(v.failover !== undefined ? { failover: v.failover } : {}),
+        ...(v.systemPrompt !== undefined ? { systemPrompt: v.systemPrompt } : {}),
+      };
+    }
+    rolesForSave = safe;
+  }
+  let savedBase = saveConfig(
     {
       ...existingClean,
       chain: requestedChain,
       failover: normalized.failover,
       workspace,
+      ...(rolesForSave ? { roles: rolesForSave } : {}),
     },
     stateDir
   );
+
+  // AC1: Fresh onboarding auto-persistence — apply recommended role defaults from cached inventory
+  // without requiring a separate `recommend --apply`. Existing explicit pins always win.
+  // Does NOT migrate live OpenClaw jobs.
+  {
+    const initCache = loadInventoryCache(stateDir);
+    const initInvSnapshot = {};
+    const initHomeDir = os.homedir();
+    for (const [pid] of Object.entries(PROVIDERS)) {
+      const binary = PROVIDERS[pid]?.binary ?? pid;
+      const authSig = getAuthSignature(pid, initHomeDir);
+      const binSig = getResolvedBinarySignature(binary);
+      const ck = getCacheKey(pid, initHomeDir, `${binary}:${binSig}`, authSig);
+      const cached = initCache[ck];
+      if (cached && !isCacheStale(cached)) initInvSnapshot[pid] = cached;
+    }
+    if (Object.keys(initInvSnapshot).length > 0) {
+      const initResult = recommendRoles(initInvSnapshot, savedBase, { quotaState: savedBase?.quotaState ?? {} });
+      const toApply = initResult.recommendations.filter(r => !r.skipped && !r.pinnedOverride && r.chain);
+      if (toApply.length > 0) {
+        const updatedRoles = applyRecommendations(savedBase, initResult.recommendations, { markAuto: true });
+        savedBase = saveConfig({ ...savedBase, roles: updatedRoles }, stateDir);
+        appendAuditEntry(stateDir, {
+          trigger: "init",
+          appliedRoles: toApply.map(r => ({ role: r.role, chain: r.chain, reason: r.reason })),
+          preservedPins: initResult.recommendations.filter(r => r.pinnedOverride).map(r => r.role),
+          warning: initResult.warning ?? null,
+        });
+        console.log(`  ✓ Recommended role defaults applied: ${toApply.map(r => r.role).join(", ")}.`);
+        const pinned = initResult.recommendations.filter(r => r.pinnedOverride);
+        if (pinned.length > 0) console.log(`    Preserved pinned: ${pinned.map(r => r.role).join(", ")}.`);
+      }
+    }
+  }
+  const saved = savedBase;
+
   const integration = generateOpenClawIntegration({
     stateDir,
     chain: saved.chain.map((e) => (typeof e === "string" ? e : e.provider)),
@@ -458,8 +827,15 @@ function cmdStatus(flags) {
   console.log(`Workspace:           ${config.workspace}`);
   console.log(`Last Active CLI:     ${state.lastActiveProvider || "(none yet)"}`);
   console.log(`Quiet Windows:       ${(config.quietWindows || []).join(", ") || "none"}`);
-  console.log(`Quota Reservation:   ${(config.quotaReservationWindows || []).join(", ") || "none"}\n`);
-  console.log("Providers:");
+  console.log(`Quota Reservation:   ${(config.quotaReservationWindows || []).join(", ") || "none"}`);
+  if (config.roles && Object.keys(config.roles).length > 0) {
+    console.log(`\nConfigured Roles:`);
+    for (const [roleName, roleCfg] of Object.entries(config.roles)) {
+      const roleChain = (roleCfg.chainEntries || roleCfg.chain || []).map((e) => (typeof e === "string" ? e : e.key)).join(" -> ");
+      console.log(`  • ${roleName}: ${roleChain}`);
+    }
+  }
+  console.log("\nProviders:");
   for (const r of rows) {
     const latency = r.lastLatencyMs ? ` (${r.lastLatencyMs}ms)` : "";
     const loginInfo = r.loginHint ? ` — run \`${r.loginHint}\`` : "";
@@ -505,9 +881,13 @@ function cmdDoctor(flags) {
   const requiredIssues = report.issues.filter((issue) => !isOptionalMissingIssue(issue));
   const optionalInfos = report.issues.filter(isOptionalMissingIssue);
 
+  const capabilitiesResult = flags.capabilities ? probeCodexCapabilities() : null;
+
   if (flags.json) {
     const ok = requiredIssues.length === 0;
-    console.log(JSON.stringify({ ...report, ok, issues: requiredIssues }, null, 2));
+    const output = { ...report, ok, issues: requiredIssues };
+    if (capabilitiesResult) output.codexCapabilities = capabilitiesResult;
+    console.log(JSON.stringify(output, null, 2));
     process.exit(ok ? 0 : 1);
   }
 
@@ -561,6 +941,17 @@ function cmdDoctor(flags) {
     for (const rec of report.recommendations) {
       console.log(`  💡 ${rec}`);
     }
+  }
+
+  if (capabilitiesResult) {
+    console.log("\nCodex exec flag capabilities:");
+    const v = capabilitiesResult.version ? ` (${capabilitiesResult.version})` : "";
+    console.log(`  binary: ${capabilitiesResult.binary}${v}  checkedAt: ${capabilitiesResult.checkedAt}`);
+    for (const [flag, state] of Object.entries(capabilitiesResult.capabilities)) {
+      const icon = state === "supported" ? "✓" : state === "unsupported" ? "✗" : "?";
+      console.log(`  ${icon} --${flag}: ${state}`);
+    }
+    if (capabilitiesResult.detail) console.log(`  detail: ${capabilitiesResult.detail}`);
   }
 
   if (requiredIssues.length === 0) {
@@ -630,6 +1021,129 @@ function cmdUninstall(flags) {
   if (!dryRun) console.log("\nDone. clawsub artifacts removed.");
 }
 
+function cmdBackup(flags) {
+  const stateDir = getDefaultStateDir();
+  const config = (() => { try { return loadConfig(stateDir); } catch { return {}; } })();
+  const workspace = flags.workspace || config.workspace;
+  const dryRun = Boolean(flags["dry-run"]);
+  const schedule = flags.schedule;
+  let keep = 7;
+  if (flags.keep !== undefined) {
+    const str = String(flags.keep).trim();
+    const raw = parseInt(str, 10);
+    if (!Number.isSafeInteger(raw) || raw < 1 || String(raw) !== str) {
+      console.error(`Invalid --keep value: '${flags.keep}'. Must be a positive integer.`);
+      process.exit(1);
+    }
+    keep = raw;
+  }
+
+  if (schedule && schedule !== "daily" && schedule !== "weekly") {
+    console.error(`Invalid --schedule value: '${schedule}'. Use 'daily' or 'weekly'.`);
+    process.exit(1);
+  }
+
+  if (schedule) {
+    console.log(`🦞 clawsub backup --schedule ${schedule}${dryRun ? " (dry-run)" : ""}\n`);
+    const result = scheduleBackup({
+      schedule,
+      keep,
+      nodePath: process.execPath,
+      clawsubPath: __clawsubPath,
+      stateDir: stateDir,
+      dryRun,
+    });
+    if (dryRun) {
+      console.log(`  Cron entry that would be added:`);
+      console.log(`  ${result.cronLine}`);
+    } else {
+      console.log(`✓ Scheduled backup registered in crontab (${schedule}, keep=${keep}):`);
+      console.log(`  ${result.cronLine}`);
+    }
+    return;
+  }
+
+  if (!workspace) {
+    console.error("Cannot determine workspace: use --workspace <path> to specify the backup source.");
+    process.exit(1);
+  }
+
+  const useBackupsDir = flags.keep !== undefined;
+  const backupsDir = `${stateDir}/backups`;
+  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const outputPath = flags.output || (useBackupsDir
+    ? `${backupsDir}/clawsub-backup-${timestamp}.tar.gz`
+    : `${stateDir}/clawsub-backup-${timestamp}.tar.gz`);
+  const includeSecrets = Boolean(flags["include-secrets"]);
+
+  console.log(`🦞 clawsub backup\n`);
+  console.log(`  Workspace:  ${workspace}`);
+  console.log(`  Output:     ${outputPath}`);
+  if (!includeSecrets) console.log("  Secrets:    excluded (use --include-secrets to include)");
+
+  const result = createBackup({ stateDir, workspace, outputPath, includeSecrets });
+  console.log(`\n✓ Backup created: ${result.outputPath} (${result.fileCount} file(s))`);
+
+  if (useBackupsDir) {
+    const pruned = pruneBackups({ backupsDir, keep });
+    if (pruned.removed > 0) {
+      console.log(`✓ Pruned ${pruned.removed} old backup(s) (kept ${pruned.kept})`);
+    }
+    for (const { path: p, error } of pruned.errors) {
+      console.error(`✗ Failed to remove backup: ${p} — ${error}`);
+    }
+    if (pruned.errors.length > 0) process.exitCode = 1;
+  }
+}
+
+function cmdRestore(archivePath, flags) {
+  if (!archivePath) {
+    console.error("Usage: clawsub restore <file.tar.gz> [--dry-run] [--yes] [--workspace <path>]");
+    process.exit(1);
+  }
+  const stateDir = getDefaultStateDir();
+  const config = fs.existsSync(getConfigPath(stateDir))
+    ? (() => { try { return loadConfig(stateDir); } catch { return {}; } })()
+    : {};
+  let workspace = flags.workspace || config.workspace;
+  if (!workspace) {
+    try {
+      workspace = readBackupManifest({ archivePath }).workspace;
+    } catch (e) {
+      console.error(`Cannot read workspace from archive manifest: ${e.message}`);
+    }
+  }
+  if (!workspace) {
+    console.error("Cannot determine workspace: use --workspace <path> to specify the restore destination.");
+    process.exit(1);
+  }
+  const dryRun = Boolean(flags["dry-run"]);
+
+  if (dryRun) {
+    console.log(`🦞 clawsub restore (dry-run)\n`);
+    const result = restoreBackup({ archivePath, stateDir, workspace, dryRun: true });
+    for (const entry of result.plan) {
+      const icon = entry.status === "new" ? "+" : entry.status === "overwrite" ? "~" : "=";
+      console.log(`  [${icon}] ${entry.status.padEnd(9)}  ${entry.absPath}`);
+    }
+    return;
+  }
+
+  if (!flags.yes) {
+    console.error("Add --yes to confirm restore (this will overwrite existing files).");
+    console.error("Use --dry-run to preview the plan first.");
+    process.exit(1);
+  }
+
+  console.log(`🦞 clawsub restore\n`);
+  const result = restoreBackup({ archivePath, stateDir, workspace });
+  console.log(`  ✓ Safety backup:  ${result.safetyBackupPath}`);
+  for (const p of result.restored) {
+    console.log(`  ✓ Restored:       ${p}`);
+  }
+  console.log(`\n✓ Restore complete (${result.restored.length} file(s))`);
+}
+
 function cmdReset(targetProvider) {
   const stateDir = getDefaultStateDir();
   if (targetProvider) {
@@ -644,7 +1158,8 @@ function cmdReset(targetProvider) {
 function cmdSavings(flags) {
   const stateDir = getDefaultStateDir();
   const state = loadState(stateDir);
-  const result = computeSavings(state.savings);
+  const noCost = !!flags["no-cost"];
+  const result = computeSavings(state.savings, { noCost });
 
   if (flags.json) {
     console.log(JSON.stringify(result, null, 2));
@@ -658,29 +1173,39 @@ function cmdSavings(flags) {
   }
   console.log(`Total Turns Routed:  ${result.turnsTracked}`);
   console.log(`Days Tracked:        ${result.daysTracked}`);
-  const pricedCount = result.byProvider.filter((p) => p.pricingKnown).length;
-  const unpricedCount = result.byProvider.filter((p) => !p.pricingKnown).length;
-  if (pricedCount === 0) {
-    console.log(`Est. API-Equiv. Cost: unavailable (no pricing data for tracked providers)`);
-  } else if (unpricedCount > 0) {
-    console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (priced providers only; subscription fees & cache overhead excluded)`);
-  } else {
-    console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (subscription fees & cache overhead excluded)`);
-  }
-  if (pricedCount === 0) {
-    console.log(`Daily Average:        unavailable`);
-    console.log(`Monthly Projection:   unavailable\n`);
-  } else {
-    console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
-    console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
+  if (!noCost) {
+    const pricedCount = result.byProvider.filter((p) => p.pricingKnown).length;
+    const unpricedCount = result.byProvider.filter((p) => !p.pricingKnown).length;
+    if (pricedCount === 0) {
+      console.log(`Est. API-Equiv. Cost: unavailable (no pricing data for tracked providers)`);
+    } else if (unpricedCount > 0) {
+      console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (priced providers only; subscription fees & cache overhead excluded)`);
+    } else {
+      console.log(`Est. API-Equiv. Cost: $${result.totalSavedUsd.toFixed(4)} (subscription fees & cache overhead excluded)`);
+    }
+    if (pricedCount === 0) {
+      console.log(`Daily Average:        unavailable`);
+      console.log(`Monthly Projection:   unavailable\n`);
+    } else {
+      console.log(`Daily Average:        $${result.dailyAvgUsd.toFixed(4)}/day`);
+      console.log(`Monthly Projection:   $${result.monthlyProjectionUsd.toFixed(2)}/month\n`);
+    }
   }
   console.log("By Provider:");
   for (const p of result.byProvider) {
-    const savedStr = p.savedUsd !== null ? `$${p.savedUsd.toFixed(4)} est. API-equiv.` : "pricing unknown";
-    console.log(
-      `  • ${p.provider.padEnd(8)} (${p.label}): ${p.turnCount} turns, ` +
-        `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens → ${savedStr}`
-    );
+    const usageStr = `${p.inputTokens.toLocaleString()} input + ${p.outputTokens.toLocaleString()} output tokens`;
+    const costStr = noCost ? "" : ` → ${p.savedUsd !== null ? `$${p.savedUsd.toFixed(4)} est. API-equiv.` : "pricing unknown"}`;
+    console.log(`  • ${p.provider.padEnd(8)} (${p.label}): ${p.turnCount} turns, ${usageStr}${costStr}`);
+  }
+  if (flags["by-role"]) {
+    console.log("\nBy Role:");
+    if (!result.byRole || result.byRole.length === 0) {
+      console.log("  No role-based data recorded yet.");
+    } else {
+      for (const r of result.byRole) {
+        console.log(`  • ${r.role.padEnd(12)}: ${r.turnCount} turns, ${r.promptChars} prompt chars, ${r.responseChars} response chars`);
+      }
+    }
   }
 }
 
@@ -862,9 +1387,20 @@ function main() {
     return;
   }
 
-  const subcmd = positional[0] || "help";
+  const subcmd = positional[0];
 
-  if (subcmd === "help" || flags.help) {
+  if (process.argv.slice(2).length === 0) {
+    const stateDir = getDefaultStateDir();
+    if (fs.existsSync(getConfigPath(stateDir))) {
+      cmdStatus(flags);
+      console.log('\n💡 Run `clawsub init` to update settings, `clawsub doctor` to check health, or `clawsub help` for all commands.');
+    } else {
+      cmdInit(flags);
+    }
+    return;
+  }
+
+  if (!subcmd || subcmd === "help" || flags.help) {
     printHelp();
     return;
   }
@@ -920,6 +1456,16 @@ function main() {
     return;
   }
 
+  if (subcmd === "backup") {
+    cmdBackup(flags);
+    return;
+  }
+
+  if (subcmd === "restore") {
+    cmdRestore(positional[1], flags);
+    return;
+  }
+
   if (subcmd === "uninstall") {
     cmdUninstall(flags);
     return;
@@ -940,10 +1486,18 @@ function main() {
 
     if (evalSubcmd === "metrics") {
       if (!flags.log) {
-        console.error("Usage: clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--json]");
+        console.error("Usage: clawsub eval metrics --log <file> [--board <file>] [--repo <repo>] [--by-reviewer] [--json]");
         process.exit(1);
       }
-      evalMetrics({ logPath: flags.log, boardPath: flags.board, repo: flags.repo, json: flags.json });
+      evalMetrics({ logPath: flags.log, boardPath: flags.board, repo: flags.repo, json: flags.json, byReviewer: flags["by-reviewer"] });
+      return;
+    }
+    if (evalSubcmd === "dashboard") {
+      if (!flags.log) {
+        console.error("Usage: clawsub eval dashboard --log <file> [--board <file>] [--repo <repo>] [--json]");
+        process.exit(1);
+      }
+      evalDashboard({ logPath: flags.log, boardPath: flags.board, repo: flags.repo, json: flags.json });
       return;
     }
     if (evalSubcmd === "replay") {
@@ -956,6 +1510,32 @@ function main() {
         process.exit(1);
       }
       evalReplay({ taskId: flags.task, tasksDir: flags["tasks-dir"], json: flags.json });
+      return;
+    }
+    if (evalSubcmd === "gate") {
+      if (!flags.findings) {
+        console.error("Usage: clawsub eval gate --findings <json> [--behind-main] [--json]");
+        process.exit(1);
+      }
+      let findings;
+      try {
+        findings = JSON.parse(flags.findings);
+        if (!Array.isArray(findings)) throw new Error("findings must be a JSON array");
+      } catch (e) {
+        console.error(`error: --findings must be a valid JSON array: ${e.message}`);
+        process.exit(1);
+      }
+      const behindMain = Boolean(flags["behind-main"]);
+      const verdict = runMandatoryChecks({ findings, behindMain });
+      if (flags.json) {
+        console.log(JSON.stringify(verdict ?? { verdict: null, reason: null }, null, 2));
+      } else {
+        if (verdict) {
+          console.log(`verdict: ${verdict.verdict}  reason: ${verdict.reason}`);
+        } else {
+          console.log("verdict: null (no mandatory check triggered)");
+        }
+      }
       return;
     }
     if (!evalSubcmd) {
@@ -1063,7 +1643,7 @@ function main() {
       return;
     }
     console.error(`Unknown eval subcommand: ${evalSubcmd}`);
-    console.error("Available: (no subcommand), metrics, replay");
+    console.error("Available: (no subcommand), gate, metrics, replay");
     process.exit(1);
   }
 
@@ -1079,13 +1659,41 @@ function main() {
   }
 
   if (subcmd === "run") {
+    const VALID_ROLES = ["worker", "reviewer", "pm", "research"];
     const prompt = positional.slice(1).join(" ").trim() || readStdinIfPiped();
     if (!prompt) {
-      console.error("Usage: clawsub run [--session <key>] <prompt>");
+      console.error(`Usage: clawsub run [--role <${VALID_ROLES.join("|")}>] [--session <key>] [--background] <prompt>`);
       process.exit(1);
     }
-    const sessionKey = typeof flags.session === "string" ? flags.session : "main";
-    const res = routePrompt(prompt, { sessionKey });
+    if (flags.role === true) {
+      console.error("clawsub run --role requires a value (e.g. --role worker)");
+      process.exit(1);
+    }
+    if (Array.isArray(flags.role)) {
+      console.error("clawsub run --role may only be specified once");
+      process.exit(1);
+    }
+    if (typeof flags.role === "string" && !flags.role.trim()) {
+      console.error("clawsub run --role requires a non-empty, non-whitespace value");
+      process.exit(1);
+    }
+    const role = typeof flags.role === "string" ? flags.role.trim() : undefined;
+    if (role && !VALID_ROLES.includes(role)) {
+      console.error(`error: unknown role "${role}"; valid roles: ${VALID_ROLES.join(", ")}`);
+      process.exit(1);
+    }
+    if (role) process.env.CLAWSUB_ROLE = role;
+    const sessionKey = typeof flags.session === "string" ? flags.session : (role ?? "main");
+    const logPath = typeof flags.log === "string" ? flags.log : null;
+    const repoLabel = typeof flags.repo === "string" ? flags.repo : "stub";
+    const background = flags.background === true;
+    const res = routePrompt(prompt, { sessionKey, role, background });
+    if (res.ok && res.provider) {
+      const dispatchModel = res.key?.includes(":") ? res.key.slice(res.provider.length + 1) : undefined;
+      process.stderr.write(
+        `clawsub-dispatch: provider=${res.provider}${dispatchModel ? ` model=${dispatchModel}` : ""}${role ? ` role=${role}` : ""}\n`
+      );
+    }
     if (res.authExpiredHints?.length) {
       for (const h of res.authExpiredHints) {
         const nativeCmd = h.loginHint ? ` run \`${h.loginHint}\` then` : "";
@@ -1099,7 +1707,23 @@ function main() {
         }
       }
     }
-    console.log(res.output);
+    let finalOutput = res.output;
+    if (res.ok && role === "reviewer" && res.provider) {
+      const dispatchModel = res.key?.includes(":") ? res.key.slice(res.provider.length + 1) : undefined;
+      const dispatchTag = `reviewer=${res.provider}${dispatchModel ? `:${dispatchModel}` : ""}${res.codingEligible ? " coding=1" : ""};;`;
+      finalOutput = res.output.replace(
+        /^((APPROVE|FIX|BLOCK)\b[^\n]*?\bsha=\S+)(?:\s+reviewer=\S+)?(?:\s+coding=1)?(?:\s*;;)?([ \t]*)$/m,
+        (_m, prefix, _verb, trail) => `${prefix} ${dispatchTag}${trail}`
+      );
+    }
+    if (logPath && res.ok && role === "reviewer") {
+      const verdictMatch = /^(APPROVE|FIX|BLOCK)\b[^\n]*/m.exec(finalOutput);
+      if (verdictMatch) {
+        const ts = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+        fs.appendFileSync(logPath, `${ts} repo:${repoLabel} task:${sessionKey} reviewed -> ${verdictMatch[0]}\n`);
+      }
+    }
+    console.log(finalOutput);
     process.exit(res.ok ? 0 : 1);
   }
 
@@ -1118,6 +1742,210 @@ function main() {
     const res = routePrompt(prompt, { onlyProvider: providerId, sessionKey });
     console.log(res.output);
     process.exit(res.ok ? 0 : 1);
+  }
+
+  if (subcmd === "models") {
+    const stateDir = getDefaultStateDir();
+    const config = loadConfig(stateDir);
+    const rawIds = positional.slice(1).length > 0 ? positional.slice(1) : Object.keys(PROVIDERS);
+    const requestedIds = [...new Set(rawIds)];
+    const explicitModel = typeof flags.model === "string" ? flags.model : undefined;
+
+    const cache = loadInventoryCache(stateDir);
+    const inventory = {};
+
+    for (const id of requestedIds) {
+      const binary = PROVIDERS[id]?.binary ?? id;
+      const homeDir = os.homedir();
+      const authSig = getAuthSignature(id, homeDir);
+      const binSig = getResolvedBinarySignature(binary);
+      const cacheKey = getCacheKey(id, homeDir, `${binary}:${binSig}`, authSig);
+      const cached = cache[cacheKey];
+      // Skip cache when probing (probe results must always be fresh) or when cache is stale.
+      const useCached = cached && !isCacheStale(cached) && !flags.probe;
+      if (useCached) {
+        // Apply current CLI/config selection to cached results without mutating the cache.
+        const currentExplicitModels = explicitModel
+          ? [explicitModel]
+          : (config.model ? [config.model] : []);
+        const currentExplicitSet = new Set(currentExplicitModels);
+        const baseModels = cached.models.map(({ explicitly_configured: _, ...rest }) => rest);
+        const knownIds = new Set(baseModels.map(m => m.id));
+        const selectedModels = baseModels.map(m =>
+          currentExplicitSet.has(m.id) ? { ...m, explicitly_configured: true } : m
+        );
+        for (const modelId of currentExplicitSet) {
+          if (!knownIds.has(modelId)) {
+            selectedModels.push({
+              id: modelId,
+              status: "unknown",
+              source: "explicit_config",
+              checkedAt: cached.checkedAt,
+              expiry: cached.expiry,
+              explicitly_configured: true,
+            });
+          }
+        }
+        inventory[id] = { ...cached, models: selectedModels };
+      } else {
+        const opts = {
+          homeDir,
+          explicitModels: explicitModel ? [explicitModel] : (config.model ? [config.model] : []),
+          probe: Boolean(flags.probe),
+        };
+        inventory[id] = buildProviderInventory(id, opts);
+        if (!flags.probe) {
+          cache[cacheKey] = {
+            ...inventory[id],
+            models: (inventory[id].models || [])
+              .filter(m => m.source !== "explicit_config")
+              .map(({ explicitly_configured: _, ...rest }) => rest),
+          };
+        }
+      }
+    }
+
+    try { saveInventoryCache(stateDir, cache); } catch { /* non-fatal */ }
+
+    if (flags.json) {
+      console.log(JSON.stringify(inventory, null, 2));
+      process.exit(0);
+    }
+    console.log(formatInventoryHuman(inventory));
+    // AC2: Surface point-release upgrade advisories during inventory refresh.
+    const upgradeConfig = loadConfig(stateDir);
+    const inventoryUpgrades = detectPointReleaseUpgrades(inventory, upgradeConfig);
+    if (inventoryUpgrades.length > 0) {
+      console.log("\nPoint-release upgrades available (pins preserved — use `clawsub recommend --reset-to-recommended` to adopt):");
+      for (const u of inventoryUpgrades) {
+        console.log(`  ${u.role}: ${u.pinnedModel} -> ${u.latestModel} (${u.provider})`);
+      }
+    }
+    process.exit(0);
+  }
+
+  if (subcmd === "recommend") {
+    const stateDir = getDefaultStateDir();
+    let config = loadConfig(stateDir);
+    const presetArg = typeof flags.preset === "string" ? flags.preset.trim() : null;
+
+    // AC7: --mode flag: "auto" applies automatically, "manual" shows only.
+    // Mode is persisted to config so it applies on future invocations without --mode.
+    const modeArg = typeof flags.mode === "string" ? flags.mode.trim().toLowerCase() : null;
+    if (modeArg && modeArg !== "auto" && modeArg !== "manual") {
+      console.error(`Error: --mode must be "auto" or "manual", got "${flags.mode}".`);
+      process.exit(1);
+    }
+    // Persist mode to config when specified so subsequent invocations honour it.
+    if (modeArg != null && modeArg !== config.recommendMode) {
+      saveConfig({ ...config, recommendMode: modeArg }, stateDir);
+      config = { ...config, recommendMode: modeArg };
+    }
+    const effectiveMode = modeArg ?? config.recommendMode ?? "manual";
+    const autoMode = effectiveMode === "auto";
+    const resetToRecommended = Boolean(flags["reset-to-recommended"]);
+
+    // AC7: --max-local-ram: configurable local RAM cap for Ollama model selection.
+    const maxLocalRamArg = flags["max-local-ram"] != null ? parseFloat(flags["max-local-ram"]) : null;
+    if (maxLocalRamArg != null && (isNaN(maxLocalRamArg) || maxLocalRamArg <= 0)) {
+      console.error(`Error: --max-local-ram must be a positive number (GB), got "${flags["max-local-ram"]}".`);
+      process.exit(1);
+    }
+    // Persist maxLocalRamGb into config when specified.
+    if (maxLocalRamArg != null && maxLocalRamArg !== config.maxLocalRamGb) {
+      saveConfig({ ...config, maxLocalRamGb: maxLocalRamArg }, stateDir);
+    }
+
+    if (presetArg && !Object.prototype.hasOwnProperty.call(PRESETS, presetArg)) {
+      console.error(`Error: Unknown preset "${presetArg}". Valid presets: ${Object.keys(PRESETS).join(", ")}.`);
+      process.exit(1);
+    }
+
+    // Build a lightweight inventory from cache (or empty if not yet probed).
+    const cache = loadInventoryCache(stateDir);
+    const inventorySnapshot = {};
+    const recHomeDir = os.homedir();
+    for (const [id] of Object.entries(PROVIDERS)) {
+      const binary = PROVIDERS[id]?.binary ?? id;
+      const authSig = getAuthSignature(id, recHomeDir);
+      const binSig = getResolvedBinarySignature(binary);
+      const cacheKey = getCacheKey(id, recHomeDir, `${binary}:${binSig}`, authSig);
+      const cached = cache[cacheKey];
+      if (cached && !isCacheStale(cached)) {
+        inventorySnapshot[id] = cached;
+      }
+    }
+
+    const recommendOpts = {
+      preset: presetArg ?? undefined,
+      includeAdvisor: Boolean(flags.advisor),
+      maxLocalRamGb: maxLocalRamArg ?? config.maxLocalRamGb ?? undefined,
+      quotaState: config.quotaState ?? {},
+    };
+    const result = recommendRoles(inventorySnapshot, config, recommendOpts);
+
+    // AC7: --reset-to-recommended strips source:"auto" tags so all roles can be overwritten.
+    // Uses isRolePinned to preserve legacy-manual pins (chains with no source provenance).
+    const effectiveConfig = resetToRecommended
+      ? { ...config, roles: Object.fromEntries(Object.entries(config.roles ?? {}).map(([k, v]) => [k, isRolePinned(v) ? v : { ...v, source: "auto" }])) }
+      : config;
+
+    // Apply when --apply, --mode auto, or --reset-to-recommended.
+    const shouldApply = Boolean(flags.apply) || autoMode || resetToRecommended;
+    if (shouldApply) {
+      const toApply = result.recommendations.filter(r => !r.skipped && !r.pinnedOverride && r.chain);
+      if (toApply.length === 0) {
+        if (!flags.json) console.warn("Nothing to apply — no eligible routes found. Run `clawsub models --probe` to refresh inventory.");
+      } else {
+        const updatedRoles = applyRecommendations(effectiveConfig, result.recommendations, { markAuto: true });
+        const updatedConfig = { ...effectiveConfig, roles: updatedRoles };
+        if (maxLocalRamArg != null) updatedConfig.maxLocalRamGb = maxLocalRamArg;
+        saveConfig(updatedConfig, stateDir);
+        // AC7: Write policy-versioned audit entry.
+        appendAuditEntry(stateDir, {
+          trigger: resetToRecommended ? "reset-to-recommended" : (autoMode ? "mode:auto" : "apply"),
+          preset: presetArg ?? null,
+          appliedRoles: toApply.map(r => ({ role: r.role, chain: r.chain, reason: r.reason })),
+          preservedPins: result.recommendations.filter(r => r.pinnedOverride).map(r => r.role),
+          warning: result.warning ?? null,
+        });
+        if (!flags.json) {
+          console.log(`Applied ${toApply.length} role(s): ${toApply.map(r => r.role).join(", ")}.`);
+          const pinned = result.recommendations.filter(r => r.pinnedOverride);
+          if (pinned.length > 0) console.log(`  Preserved pinned: ${pinned.map(r => r.role).join(", ")}.`);
+          if (resetToRecommended) console.log("  Roles reset to recommended (manual pins preserved).");
+        }
+      }
+    }
+
+    // AC7: "why each choice won" — effective config summary.
+    const showEffectiveConfig = !flags.json && (flags.apply || autoMode || resetToRecommended);
+
+    if (flags.json) {
+      console.log(JSON.stringify({
+        ...result,
+        effectiveConfig: {
+          preset: presetArg ?? null,
+          mode: effectiveMode,
+          maxLocalRamGb: maxLocalRamArg ?? config.maxLocalRamGb ?? null,
+          policyVersion: POLICY_VERSION,
+          roles: Object.fromEntries(
+            result.recommendations
+              .filter(r => r.chain || r.pinnedChain)
+              .map(r => [r.role, { chain: r.chain ?? r.pinnedChain, source: r.pinnedOverride ? "pinned" : "auto" }])
+          ),
+        },
+      }, null, 2));
+      process.exit(0);
+    }
+
+    console.log("clawsub recommend\n");
+    if (presetArg) console.log(`Preset: ${presetArg}`);
+    if (effectiveMode !== "manual") console.log(`Mode: ${effectiveMode}`);
+    if (maxLocalRamArg != null) console.log(`Max local RAM: ${maxLocalRamArg}GB`);
+    console.log(`Policy version: ${POLICY_VERSION}\n`);
+    console.log(formatRecommendationsHuman(result, { brief: false }));
+    process.exit(0);
   }
 
   console.error(`Unknown command: ${subcmd}`);

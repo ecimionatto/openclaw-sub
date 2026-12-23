@@ -1,4 +1,5 @@
 import {
+  getSessionBaton,
   injectSessionBaton,
   loadBatonStore,
   recordCompletedTurn,
@@ -17,6 +18,8 @@ import {
   recordTurnSavings,
   updateState,
 } from "./state.mjs";
+
+const CODING_FAMILIES = new Set(["claude", "codex"]);
 
 function resolveChainEntries(rawConfig) {
   if (rawConfig.chainEntries) return rawConfig.chainEntries;
@@ -57,12 +60,15 @@ export function routePrompt(prompt, opts = {}) {
   const now = opts.now || new Date();
   const stateDir = opts.stateDir;
   const config = opts.config || loadConfig(stateDir);
+  const harnessContext = config.harnessContext ?? null;
   const topLevelFailover = config.failover !== undefined ? config.failover : true;
   const state = opts.state || loadState(stateDir);
   const batonStore = opts.batonStore || loadBatonStore(stateDir);
   const sessionKey = opts.sessionKey || "main";
   const runner = opts.runner || defaultCommandRunner;
   const checkBinary = opts.detectBinary || detectBinary;
+  const role = opts.role || null;
+  const background = opts.background === true;
   const heartbeat = isHeartbeatPrompt(prompt);
   const rawPerAttempt = opts.perAttemptTimeoutMs ?? config.perAttemptTimeoutMs;
   if (rawPerAttempt != null && !(Number.isInteger(rawPerAttempt) && rawPerAttempt > 0)) {
@@ -75,9 +81,10 @@ export function routePrompt(prompt, opts = {}) {
   }
   const chainDeadlineMs = rawChainDeadline;
 
-  // 1. Check quiet windows & quota-reservation windows for background heartbeats
-  if (heartbeat) {
-    const activeQuiet = findActiveTimeWindow(config.quietWindows || [], now);
+  // 1. Check quiet windows & quota-reservation windows for background/heartbeat runs
+  if (heartbeat || background) {
+    const tz = config.timezone || undefined;
+    const activeQuiet = findActiveTimeWindow(config.quietWindows || [], now, tz);
     if (activeQuiet) {
       return {
         ok: true,
@@ -87,7 +94,7 @@ export function routePrompt(prompt, opts = {}) {
         attempts: [],
       };
     }
-    const activeReserve = findActiveTimeWindow(config.quotaReservationWindows || [], now);
+    const activeReserve = findActiveTimeWindow(config.quotaReservationWindows || [], now, tz);
     if (activeReserve) {
       return {
         ok: true,
@@ -97,9 +104,23 @@ export function routePrompt(prompt, opts = {}) {
         attempts: [],
       };
     }
+    const quotaLevel = state.quotaHealth?.level;
+    if (quotaLevel === "warning" || quotaLevel === "critical") {
+      return {
+        ok: true,
+        provider: null,
+        output: "NO_REPLY",
+        skippedReason: "quota_health_deferral",
+        attempts: [],
+      };
+    }
   }
 
-  const allEntries = resolveChainEntries(config);
+  const roleConfig = role && config.roles && Object.hasOwn(config.roles, role) ? config.roles[role] : null;
+  const roleLevelFailover = roleConfig?.failover !== undefined ? roleConfig.failover : topLevelFailover;
+  const allEntries = roleConfig
+    ? (roleConfig.chainEntries || resolveChainEntries(roleConfig))
+    : resolveChainEntries(config);
   const chain = opts.onlyProvider
     ? (() => {
         const match = allEntries.find(e => e.provider === opts.onlyProvider || e.key === opts.onlyProvider);
@@ -174,8 +195,21 @@ export function routePrompt(prompt, opts = {}) {
     const effectiveTimeoutMs = remaining !== null ? Math.min(perAttemptTimeoutMs, remaining) : perAttemptTimeoutMs;
 
     const provOpts = config.providerOptions?.[providerId] || {};
-    const cmdSpec = provider.buildCommand(baton.prompt, {
-      workspace: config.workspace,
+    const effectiveWorkspace = opts.workspace ?? config.workspace ?? harnessContext?.workspaceDir ?? undefined;
+    const basePrompt = roleConfig?.systemPrompt
+      ? `${roleConfig.systemPrompt}\n\n${baton.prompt}`
+      : baton.prompt;
+    const promptWithCtx = (() => {
+      if (!harnessContext) return basePrompt;
+      const parts = [];
+      if (harnessContext.skills?.length) parts.push('Available skills: ' + harnessContext.skills.map(s => s.name).join(', '));
+      if (harnessContext.asyncTasks?.length) parts.push('Scheduled tasks: ' + harnessContext.asyncTasks.map(t => t.name ?? t.id).filter(Boolean).join(', '));
+      if (harnessContext.cronJobs?.length) parts.push('Cron jobs: ' + harnessContext.cronJobs.map(j => (j.name ?? j.id) + ' (' + j.schedule + ')').join(', '));
+      if (!parts.length) return basePrompt;
+      return '[Context]\n' + parts.join('\n') + '\n[/Context]\n\n' + basePrompt;
+    })();
+    const cmdSpec = provider.buildCommand(promptWithCtx, {
+      workspace: effectiveWorkspace,
       ...provOpts,
       ...(entry.model !== undefined ? { model: entry.model } : {}),
       ...(entry.args !== undefined ? { extraArgs: entry.args } : {}),
@@ -183,17 +217,29 @@ export function routePrompt(prompt, opts = {}) {
 
     const result = runner({
       ...cmdSpec,
-      cwd: config.workspace,
+      cwd: effectiveWorkspace,
       timeoutMs: effectiveTimeoutMs,
     });
 
     const combinedOutput = [result.stdout, result.stderr, result.error].filter(Boolean).join("\n");
 
-    // Effective failover: entry-level overrides top-level config.failover
-    const effectiveFailover = entry.failover !== undefined ? entry.failover : topLevelFailover;
+    // Effective failover: entry-level overrides role-level, role-level overrides top-level config.failover
+    const effectiveFailover = entry.failover !== undefined ? entry.failover : roleLevelFailover;
 
     // 6a-pre. Timed-out attempt — classify distinctly, no cooldown recorded
     if (result.timedOut) {
+      if (!heartbeat && config.enableSessionBaton !== false && effectiveFailover !== false) {
+        recordMidTurnCreditExhaustion(batonStore, {
+          sessionKey,
+          failedProvider: entryKey,
+          prompt,
+          partialOutput: result.stdout || "",
+          cwd: config.workspace,
+          failureReason: "timed_out",
+          now,
+        });
+        batonDirty = true;
+      }
       attempts.push({ provider: providerId, key: entryKey, status: "timed_out", latencyMs: result.latencyMs, timeoutMs: effectiveTimeoutMs });
       if (effectiveFailover === false) { stoppedByFailover = true; break; }
       continue;
@@ -252,6 +298,7 @@ export function routePrompt(prompt, opts = {}) {
           prompt,
           partialOutput: result.stdout || "",
           cwd: config.workspace,
+          failureReason: "quota_exhausted",
           now,
         });
         batonDirty = true;
@@ -289,6 +336,7 @@ export function routePrompt(prompt, opts = {}) {
           prompt,
           partialOutput: result.stdout || "",
           cwd: config.workspace,
+          failureReason: "exec_error",
           now,
         });
         batonDirty = true;
@@ -325,11 +373,18 @@ export function routePrompt(prompt, opts = {}) {
         prompt,
         response: result.stdout,
         now,
+        role,
       });
       batonDirty = true;
     }
 
-    const savingsArgs = { promptChars: baton.prompt.length, responseChars: (result.stdout || "").length, now };
+    if (role === "worker" && CODING_FAMILIES.has(providerId)) {
+      const session = getSessionBaton(batonStore, sessionKey);
+      session.codingEligible = true;
+      batonDirty = true;
+    }
+
+    const savingsArgs = { promptChars: promptWithCtx.length, responseChars: (result.stdout || "").length, now, role };
     savingsRecord = { providerId, ...savingsArgs };
     recordTurnSavings(state, providerId, savingsArgs);
 
@@ -349,6 +404,9 @@ export function routePrompt(prompt, opts = {}) {
         loginHint: PROVIDERS[a.provider]?.loginHint,
       }));
 
+    const codingEligible = (role === "worker" && CODING_FAMILIES.has(providerId)) ||
+      (role === "reviewer" && Boolean(getSessionBaton(batonStore, sessionKey).codingEligible));
+
     successResult = {
       ok: true,
       provider: providerId,
@@ -357,6 +415,8 @@ export function routePrompt(prompt, opts = {}) {
       latencyMs: result.latencyMs,
       handoffInjected: baton.handoffInjected,
       authExpiredHints: authExpiredHints.length ? authExpiredHints : undefined,
+      harnessContext: harnessContext ?? undefined,
+      codingEligible,
       attempts,
     };
     break;

@@ -14,10 +14,10 @@ const KNOWN_PROVIDERS = new Set(Object.keys(PROVIDER_PRICING));
 
 /**
  * @param {{ providers: Record<string, { turnCount: number, promptChars: number, responseChars: number }>, firstRecordedAt: string | null, lastRecordedAt: string | null }} savingsStats
- * @param {{ now?: Date }} [opts]
- * @returns {{ totalSavedUsd: number, byProvider: object[], dailyAvgUsd: number, monthlyProjectionUsd: number, daysTracked: number, turnsTracked: number, provenance: object }}
+ * @param {{ now?: Date, noCost?: boolean }} [opts]
+ * @returns {{ totalSavedUsd?: number, byProvider: object[], dailyAvgUsd?: number, monthlyProjectionUsd?: number, daysTracked: number, turnsTracked: number, provenance: object }}
  */
-export function computeSavings(savingsStats, { now = new Date() } = {}) {
+export function computeSavings(savingsStats, { now = new Date(), noCost = false } = {}) {
   const { providers = {}, firstRecordedAt } = savingsStats || {};
 
   let totalSavedUsd = 0;
@@ -35,7 +35,7 @@ export function computeSavings(savingsStats, { now = new Date() } = {}) {
         turnCount: stats.turnCount || 0,
         inputTokens: Math.round((stats.promptChars || 0) / CHARS_PER_TOKEN),
         outputTokens: Math.round((stats.responseChars || 0) / CHARS_PER_TOKEN),
-        savedUsd: null,
+        ...(noCost ? {} : { savedUsd: null }),
         pricingKnown: false,
       });
       continue;
@@ -54,7 +54,7 @@ export function computeSavings(savingsStats, { now = new Date() } = {}) {
       turnCount: stats.turnCount || 0,
       inputTokens: Math.round(inputTokens),
       outputTokens: Math.round(outputTokens),
-      savedUsd: Math.round(savedUsd * 10000) / 10000,
+      ...(noCost ? {} : { savedUsd: Math.round(savedUsd * 10000) / 10000 }),
       pricingKnown: true,
     });
   }
@@ -68,19 +68,36 @@ export function computeSavings(savingsStats, { now = new Date() } = {}) {
   const dailyAvgUsd = totalSavedUsd / daysTracked;
   const monthlyProjectionUsd = dailyAvgUsd * 30;
 
+  const byRole = [];
+  if (savingsStats?.byRole) {
+    for (const [roleName, stats] of Object.entries(savingsStats.byRole)) {
+      byRole.push({
+        role: roleName,
+        turnCount: stats.turnCount || 0,
+        promptChars: stats.promptChars || 0,
+        responseChars: stats.responseChars || 0,
+      });
+    }
+  }
+
   return {
-    totalSavedUsd: Math.round(totalSavedUsd * 10000) / 10000,
+    ...(noCost ? {} : {
+      totalSavedUsd: Math.round(totalSavedUsd * 10000) / 10000,
+      dailyAvgUsd: Math.round(dailyAvgUsd * 10000) / 10000,
+      monthlyProjectionUsd: Math.round(monthlyProjectionUsd * 100) / 100,
+    }),
     byProvider,
+    byRole,
     daysTracked: Math.round(daysTracked * 10) / 10,
-    dailyAvgUsd: Math.round(dailyAvgUsd * 10000) / 10000,
-    monthlyProjectionUsd: Math.round(monthlyProjectionUsd * 100) / 100,
     turnsTracked,
     provenance: {
       tokenHeuristic: "chars/4",
       charsPerToken: CHARS_PER_TOKEN,
-      pricingRates: Object.fromEntries(
-        Object.entries(PROVIDER_PRICING).map(([k, v]) => [k, { inputPerM: v.inputPerM, outputPerM: v.outputPerM }])
-      ),
+      ...(noCost ? {} : {
+        pricingRates: Object.fromEntries(
+          Object.entries(PROVIDER_PRICING).map(([k, v]) => [k, { inputPerM: v.inputPerM, outputPerM: v.outputPerM }])
+        ),
+      }),
       disclaimer: "estimated API-equivalent cost; subscription fees and cache/tool overhead excluded",
     },
   };

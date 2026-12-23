@@ -2,55 +2,76 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![GitHub release](https://img.shields.io/github/v/release/ecimionatto/openclaw-sub)](https://github.com/ecimionatto/openclaw-sub/releases)
+[![npm version](https://img.shields.io/npm/v/openclaw-sub.svg)](https://www.npmjs.com/package/openclaw-sub)
 [![Node.js >= 18](https://img.shields.io/badge/node-%3E%3D18-brightgreen.svg)](package.json)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-success.svg)](package.json)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-30--day%20cost%20model-orange.svg)](docs/BENCHMARKS.md)
 
 ---
 
-## The Problem: Your Agent Loses Its Mind When a Subscription Hits Its Limit
+## Run 24/7 AI agents — and an optional solo Code Factory — on the flat-rate AI subscriptions you already pay for. $0 extra API bills.
 
-You are running a 24/7 personal AI agent. It is halfway through a code review — three files
-edited, two decisions made — when Claude Pro hits its 5-hour usage limit. Your agent fails over
-to Codex. Codex knows nothing. The context is gone. The task starts over.
+**The Problem:**
 
-**`openclaw-sub` solves this with a Cross-Model Session Pass-Down Baton** (`src/baton.mjs`).
-Before switching CLIs, `clawsub` packages the conversation context — decisions made, files
-edited, what to do next — into a structured handoff document. The incoming CLI picks it up and
-continues from where the last one stopped. **Context survives the switch.**
+You are paying $20–$200/mo for Claude Pro, Codex, or Gemini. But running agents 24/7 on them is broken:
+- Overnight drain silently burns your 5-hour allowance while you sleep
+- Raw subscription CLIs hang in headless/CI — waiting for a TTY permission prompt that never arrives
+- When one CLI hits its limit, your agent hard-stops and loses all context
+- Single-model autonomy means one provider's failure takes down your entire pipeline
 
-> **What the baton provides:** a bounded text recap of the most recent turns across providers,
-> injected as a system prompt. It does **not** restore native tool state (open files, shell
-> history, IDE context); that depends on the receiving provider's own session mechanism. Use
-> `clawsub` worktree snapshots and mid-turn handoffs (`--capture-worktree`) to preserve
-> file-level state across switches.
+You end up paying $100–$500+/mo in metered API bills just to keep agents reliably running around the clock.
 
-It also fixes three other 24/7 failure modes:
+**The Solution:**
 
-- **0ms quota failover** — reads the CLI's exact reset timestamp and skips it instantly; no
-  30-second probe on every turn
-- **Headless permission guardrails** — no interactive TUI prompts that hang a Telegram/Discord
-  turn until timeout
-- **Overnight drain prevention** — quiet windows pause heartbeats so your 5-hour allowance is
-  there when you need it, not silently burned while you sleep
+`openclaw-sub` works with **any 1+ subscription** (Claude OR Codex OR Gemini OR Ollama) and adds:
+- **Quota/overnight protection** — quiet windows pause heartbeats; your allowance is there when you need it
+- **0ms failover + context baton** — reads the CLI's exact reset timestamp, switches instantly, hands off context so the next CLI picks up mid-task
+- **Headless guardrails + live probes** — no TUI prompts hanging a Telegram/Discord turn
+- **Optional Code Factory Mode** (`loop-pack`) — task queue → PR → blind review → auto-merge → OIDC release
+
+> **Adding a 2nd subscription unlocks cross-provider failover and cross-family review** (e.g. Claude worker + Codex reviewer). But 1 is enough to start.
 
 ---
 
-## Quickstart (3 commands)
+## Quickstart
 
 ```bash
-# 1. Log in to your existing subscription CLIs via browser OAuth — no API keys
-claude login && codex login && agy
-
-# 2. Wire clawsub as the failover router
-npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
-
-# 3. Confirm everything is live
-npx github:ecimionatto/openclaw-sub status
+# Just run this — no flags, no decisions:
+npx openclaw-sub
+# No config found → guided setup wizard (non-interactive safe, works in headless/CI).
+# Already configured → live status + next-action hint.
 ```
 
-`clawsub` now routes every OpenClaw turn through `claude → codex → agy`, hands off context on
-failover, and pauses heartbeats overnight. Full Ubuntu bootstrapper and advanced options below.
+### Install by Platform
+
+**Linux (Ubuntu/Debian) — full VPS bootstrap:**
+
+```bash
+# Installs Node.js 22 LTS, OpenClaw, and your chosen subscription CLI(s), then configures clawsub.
+# 1 subscription is enough — set CLAWSUB_CHAIN to whichever you have:
+CLAWSUB_CHAIN=claude bash <(curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh)
+# or CLAWSUB_CHAIN=codex / CLAWSUB_CHAIN=agy / CLAWSUB_CHAIN=claude,codex (for failover)
+```
+
+**macOS:**
+
+```bash
+# Requires Node >=18 (brew install node) and your subscription CLI(s) already installed.
+npx openclaw-sub   # wizard runs on first launch
+```
+
+**Windows (WSL2):**
+
+```bash
+# Inside your WSL2 Ubuntu shell — same as Linux:
+CLAWSUB_CHAIN=claude bash <(curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh)
+```
+
+**Zero terminal?** Tell your OpenClaw bot to install the clawsub skill — see [SKILL.md](SKILL.md) for the one-line bot command.
+
+`clawsub` routes every OpenClaw turn through your subscription CLIs (e.g. `claude → codex → agy`), hands off context on failover, and pauses heartbeats overnight. Full advanced options below.
+
+> **Going further — Code Factory Mode:** To run a fully autonomous software factory (task queue → PR → blind review → auto-merge → OIDC release) on your existing subscriptions, see [docs/CODE-FACTORY.md](docs/CODE-FACTORY.md).
 
 ---
 
@@ -90,15 +111,35 @@ flowchart TD
     U["User (Telegram / Discord / WhatsApp / Heartbeat)"] --> OC["OpenClaw Gateway"]
     OC --> CS["clawsub Cooldown Router & Guardrails"]
     CS -->|1. Primary healthy| P1["claude CLI (Claude Pro / Max)"]
-    CS -->|2. Primary in 5h/weekly cooldown (0ms skip)| P2["codex CLI (ChatGPT Plus / Pro)"]
-    CS -->|3. Fallback #1 in cooldown (0ms skip)| P3["agy / gemini CLI (Google AI / Free Tier)"]
+    CS -->|"2. Primary in 5h/weekly cooldown (0ms skip)"| P2["codex CLI (ChatGPT Plus / Pro)"]
+    CS -->|"3. Fallback #1 in cooldown (0ms skip)"| P3["agy / gemini CLI (Google AI / Free Tier)"]
     CS -->|4. Optional offline fallback| P4["ollama CLI (Local Hardware)"]
     CS -->|All in cooldown| PAUSE["Auto-Pause Heartbeats (NO_REPLY) + Exact Reset Notice"]
 ```
 
 ---
 
+## Context Baton
+
+**What the context baton provides:** a bounded text recap of the most recent turns across providers,
+injected as a system prompt on every failover. It does **not** restore native tool state (open files,
+shell history, IDE context); that depends on the receiving provider's own session mechanism. Use
+`clawsub` worktree snapshots and mid-turn handoffs (`--capture-worktree`) to preserve
+file-level state across switches.
+
+---
+
 ## Install
+
+> **Node.js prerequisites**
+>
+> | Path | Minimum Node |
+> | :--- | :--- |
+> | `npx skills add` (vercel-labs/skills skill installer) | **≥ 22.20** |
+> | `clawsub install-skill` and all runtime `clawsub` commands | **≥ 18** |
+>
+> If your machine runs Node 18–22.19, skip `npx skills add` and install the skill via
+> `clawsub install-skill` or the Option A bootstrapper (which installs Node 22 LTS).
 
 ### Option A: One-Line Ubuntu 22.04 / 24.04 Bootstrapper
 
@@ -127,14 +168,14 @@ install the clawsub PATH drop-in so the failover chain resolves `claude`, `codex
 
 ```bash
 # Dry-run to preview the drop-in and PATH
-npx github:ecimionatto/openclaw-sub install-systemd --dry-run
+npx openclaw-sub install-systemd --dry-run
 
 # If you have a legacy openclaw-sub.service from a previous install, use --migrate
 # (run this INSTEAD of --enable alone — prevents a port 18789 conflict):
-npx github:ecimionatto/openclaw-sub install-systemd --enable --migrate
+npx openclaw-sub install-systemd --enable --migrate
 
 # Fresh install (no legacy service): write the drop-in and restart openclaw-gateway
-npx github:ecimionatto/openclaw-sub install-systemd --enable
+npx openclaw-sub install-systemd --enable
 ```
 
 The drop-in is written to `~/.config/systemd/user/openclaw-gateway.service.d/clawsub.conf`
@@ -157,7 +198,7 @@ clawsub warns automatically when linger is off or `XDG_RUNTIME_DIR` is unset.
 
 ```bash
 claude login && codex login && agy
-npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
+npx openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
 ```
 
 ### Option C: Native OpenClaw Plugin Install
@@ -169,6 +210,24 @@ openclaw plugins install openclaw-sub
 ```
 
 This registers `openclaw-sub` in `plugins.entries["openclaw-sub"]` inside `~/.openclaw/openclaw.json`. `clawsub doctor` detects this install automatically — no manual `plugins.load.paths` entry needed. If `plugins.deny` or a non-empty `plugins.allow` list blocks the plugin, `clawsub doctor` will report the issue with a remediation recommendation.
+
+### Option D: Native Claude Code Plugin Install
+
+If you use Claude Code and want the `clawsub` skill available via the plugin marketplace:
+
+```bash
+# From the Claude Code CLI
+/plugin marketplace add ecimionatto/openclaw-sub
+/plugin install openclaw-sub@openclaw-sub
+```
+
+Or manually via npx:
+
+```bash
+npx openclaw-sub init --install-skill
+```
+
+The `.claude-plugin/plugin.json` manifest (included in the npm package) registers the bundled `skills/clawsub/SKILL.md` skill so Claude Code can discover it automatically via `/plugin marketplace add ecimionatto/openclaw-sub`.
 
 ---
 
@@ -185,6 +244,13 @@ This registers `openclaw-sub` in `plugins.entries["openclaw-sub"]` inside `~/.op
 | `clawsub reset [provider]` | Clear all or one provider's cooldown state |
 | `clawsub statusline [--record] [--json]` | Parse Claude Code `statusLine` hook input; render short status + live 5h/7d quota % |
 | `clawsub uninstall` | Restore original `openclaw.json`; remove clawsub shims |
+| `clawsub recommend` | Show evidence-based role recommendations from cached inventory |
+| `clawsub recommend --apply` | Apply recommendations (skips explicit pins) |
+| `clawsub recommend --mode auto` | Apply automatically (same as `--apply`) |
+| `clawsub recommend --reset-to-recommended` | Re-apply recommendations, resetting auto-assigned roles (pins kept) |
+| `clawsub recommend --max-local-ram <GB>` | Cap Ollama model selection to this RAM budget (persisted in config) |
+| `clawsub recommend --preset <name>` | Apply a named preset (`single-sub-tiered`, `multi-sub-failover`, `hybrid-local-fallback`) |
+| `clawsub recommend --json` | JSON output including effective config and "why each choice won" evidence |
 
 ### `clawsub statusline` — passive Claude rate-limit telemetry
 
@@ -319,10 +385,36 @@ Providers:
 
 ---
 
+## Run a Solo Software Factory on Your Existing Subscriptions (`loop-pack`)
+
+`clawsub` is the **core runtime layer** — zero-dependency failover router + cross-model context
+baton. That is the complete scope of this package for `v1.0.0 GA`.
+
+For engineers who want an autonomous PR-loop on top — pulling tasks from an issue tracker,
+opening branches, running the agent chain, and merging pull requests with no human in the loop —
+`loop-pack` is bundled in this repository under `loop-pack/` and wraps `clawsub`:
+
+```
+loop-pack/  (autonomous PR-loop — bundled, optional)
+  │  reads task queue → calls clawsub per turn → opens / merges PRs
+  ▼
+clawsub  (this package — the runtime layer)
+  │  routes each turn: claude → codex → agy → …
+  │  hands off cross-model context baton on every failover
+  ▼
+Your existing flat-rate subscriptions  ($0 extra API bills)
+```
+
+`clawsub` runs standalone. You do not need `loop-pack` to use it. When you are ready to wire up
+the factory loop, run `clawsub loop init` to set up the factory loop.
+
+---
+
 ## Documentation
 
 - [Technical Architecture & Failover Internals](docs/ARCHITECTURE.md)
 - [30-Day Cost Model & Benchmarks](docs/BENCHMARKS.md)
+- [Troubleshooting](TROUBLESHOOTING.md) — headless SSH OAuth, systemd D-Bus, WSL2, Ollama RAM, expired-auth recovery
 - [Terms of Use Guidance](docs/TERMS-OF-USE.md)
 - [Community & Launch Guide](docs/SOCIALIZATION.md) — includes [awesome-claude-code submission handoff](docs/SOCIALIZATION.md#awesome-claude-code)
 - [Agent Skill Definition](skills/clawsub/SKILL.md)

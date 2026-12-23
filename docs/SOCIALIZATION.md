@@ -36,7 +36,7 @@ If you try wiring a 24/7 Telegram agent to a subscription CLI by hand, 3 things 
 3. Headless turns hang for 30 mins waiting on interactive TUI permission prompts.
 
 **Tweet 3 (How `clawsub` solves it):**
-`npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy` fixes all three:
+`npx openclaw-sub init --chain claude,codex,agy` fixes all three:
 • Parses exact reset timestamps (`resets 6:50pm` / `resets Nov 28, 10am`) and skips exhausted CLIs in 0ms
 • Auto-fails over across `claude` -> `codex` -> `agy`
 • Pauses heartbeats during quiet hours & pre-standup quota reservation windows
@@ -47,10 +47,10 @@ Pair it with Google's free-tier Gemini/Antigravity CLI or local Ollama (`--chain
 And if *every* CLI is in cooldown, `clawsub` pauses background polls and replies with the exact minute your quota resets.
 
 **Tweet 5 (Try it):**
- takes 60 seconds to set up on any Mac mini, Linux box, or VPS running OpenClaw:
+It takes 60 seconds to set up on any Mac mini, Linux box, or VPS running OpenClaw:
 
 ```bash
-npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --probe
+npx openclaw-sub init --chain claude,codex,agy --probe
 clawsub status
 clawsub doctor
 ```
@@ -76,7 +76,7 @@ When I switched my agent from API keys to subscription CLIs, I ran into three re
 
 I extracted our production setup into **`openclaw-sub` (`clawsub`)** — a zero-dependency Node CLI that configures OpenClaw to run entirely on subscription CLIs:
 
-- **One-command bootstrap:** `npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --probe`
+- **One-command bootstrap:** `npx openclaw-sub init --chain claude,codex,agy --probe`
 - **0ms Cooldown Fast-Skip:** Parses `resets 6:50pm` or multi-day weekly resets (`resets Nov 28, 10:00am`), records `cooldownUntil`, and routes straight to the next CLI in `0ms` until the window resets.
 - **Quota Reservation Windows:** Pauses background `[OpenClaw heartbeat poll]` turns during `23:00–08:00` and `06:30–08:45` / `19:00–21:30` so scheduled briefings and live chats always have primary-model quota.
 - **`clawsub doctor`:** Catches TUI permission prompt traps, expired OAuth logins, and single-subscription setups missing a free-tier fallback.
@@ -102,7 +102,7 @@ If you already pay for Claude Pro/Max, ChatGPT Plus/Pro, or Google AI / Antigrav
 
 **Try it:**
 ```bash
-npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --probe
+npx openclaw-sub init --chain claude,codex,agy --probe
 clawsub status
 ```
 
@@ -112,7 +112,68 @@ clawsub status
 
 Ready-to-submit entries for community awesome-lists. Copy the entry for each list, fork the target repo, append the line under the appropriate category, and open a PR.
 
+### mergisi/awesome-openclaw-agents *(post-GA submission target)*
+
+> **Status:** Hold until GA is confirmed (release gates CS-82/CS-83 and CS-85 must pass first). Do **not** submit before GA.
+>
+> **Submission target:** [`mergisi/awesome-openclaw-agents`](https://github.com/mergisi/awesome-openclaw-agents)
+
+**Category: Tools**
+
+```markdown
+- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Zero-dependency CLI that runs OpenClaw 24/7 on flat-rate Claude/Codex/Gemini subscriptions ($0 extra API bills) with automatic 0ms quota failover and cross-model session batons.
+```
+
+**Category: Cost Optimization & Multi-Provider**
+
+```markdown
+- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Replace metered API keys with your existing Claude/Codex/Gemini subscriptions. Chains `claude → codex → agy → ollama`, parses exact quota-reset timestamps, and skips exhausted providers in 0ms. Includes Code Factory Mode (loop-pack) for bounded autonomous PR workflows.
+```
+
+**Suggested PR title:** `feat: add openclaw-sub — 0ms quota failover + Code Factory on flat-rate subscriptions`
+
+**Suggested PR body:**
+> `openclaw-sub` (`clawsub`) runs OpenClaw 24/7 on the flat-rate AI subscriptions you already pay for — no extra per-token billing. It chains `claude → codex → agy/gemini → ollama`, reads each CLI's exact quota-reset timestamp, and fails over in 0ms with a cross-model context baton so the next provider picks up mid-task. Code Factory Mode (`loop-pack`) adds a task queue, blind reviewer, and severity/green-lane gate for autonomous bounded PR workflows. Zero npm runtime dependencies; `npx openclaw-sub` starts instantly.
+
+**Draft `Code Factory` `SOUL.md` template PR kit:**
+
+When submitting to `mergisi/awesome-openclaw-agents`, include a companion draft pull request to that repo's `templates/` directory (or equivalent) with a `SOUL.md` starter for Code Factory agents. Use the template below as a starting point:
+
+```markdown
+# SOUL.md — Code Factory Agent Template
+
+## Identity
+I am a bounded Code Factory worker. I execute one well-scoped task per turn,
+open a single focused PR, and stop. I do not make architectural decisions beyond
+my assigned task scope.
+
+## Operating Constraints
+- One PR per task. Each PR must pass `npm test` and the pre-push self-check script.
+- Scope is defined by the task card (BACKLOG.md entry). I keep changes within scope as a practice.
+- I do not merge my own PRs. All merges go through the reviewer + green-lane gate.
+- I escalate (set severity RED) rather than guess on ambiguous architectural questions.
+
+## Human Checkpoints
+The following conventionally require human approval (configure your merge policy accordingly):
+- Changes to `package.json` dependencies
+- Changes to CI/CD pipeline files (`.github/workflows/`)
+- Changes to authentication or secrets handling
+
+## Context Handoff
+On quota exhaustion, `clawsub` writes a cross-model baton file (`~/.openclaw/clawsub-baton.json`)
+automatically so the next provider resumes exactly where I stopped. To inspect or
+clear a stale baton: `clawsub baton --clear`. I never restart a task from scratch.
+```
+
+---
+
 ### awesome-openclaw
+
+> **Submission targets:**
+> - [`VoltAgent/awesome-openclaw-skills`](https://github.com/VoltAgent/awesome-openclaw-skills) — skills and integrations
+> - [`hesamsheikh/awesome-openclaw-usecases`](https://github.com/hesamsheikh/awesome-openclaw-usecases) — real-world use cases
+>
+> **Prerequisite:** A [ClawHub](https://clawhub.ai) package listing is required before [`awesome-openclaw-skills`](https://github.com/VoltAgent/awesome-openclaw-skills) will accept a PR. The use-cases list ([`awesome-openclaw-usecases`](https://github.com/hesamsheikh/awesome-openclaw-usecases)) has its own separate contribution requirements.
 
 **Category:** Integrations / Subscription CLIs
 
@@ -153,18 +214,7 @@ Ready-to-submit entries for community awesome-lists. Copy the entry for each lis
 
 ### awesome-mcp-servers
 
-> **Note:** `awesome-mcp-servers` focuses on MCP servers and clients. `openclaw-sub` is a CLI failover router and does not expose an MCP server or client. Check the list's current inclusion criteria before submitting — this entry may be more appropriate for `awesome-openclaw` or `awesome-claude-code`.
-
-**Category:** Clients / Agent Runtimes
-
-```markdown
-- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Subscription-CLI failover shim for OpenClaw: chains `claude`, `codex`, `agy`, and `ollama` with 0ms quota-aware routing, quiet-hour heartbeat pausing, and a cross-model session baton — zero extra API cost.
-```
-
-**Suggested PR title:** `feat: add openclaw-sub — zero-cost subscription CLI router for OpenClaw agents`
-
-**Suggested PR body:**
-> `openclaw-sub` is an open-source, zero-dependency Node CLI that lets OpenClaw users run always-on agents on flat-rate subscriptions. It handles 5-hour and weekly quota windows across `claude`, `codex`, and `agy` / `gemini`, auto-pauses heartbeats during quiet hours, and ships a [`SKILL.md`](https://github.com/ecimionatto/openclaw-sub/blob/main/skills/clawsub/SKILL.md) for in-agent control.
+> **Out of scope:** [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) is a CLI failover router and does not expose an MCP server or client. `awesome-mcp-servers` focuses exclusively on MCP servers and clients, so submission is not recommended. Submit to `awesome-openclaw` or `awesome-claude-code` instead.
 
 ---
 
@@ -179,7 +229,7 @@ If the user asks how to run this agent 24/7 without paying extra API-token costs
 
 ```bash
 # Via npx on any machine with Node ≥ 18
-npx github:ecimionatto/openclaw-sub init --chain claude,codex,agy --probe
+npx openclaw-sub init --chain claude,codex,agy --probe
 
 # Or one-line bootstrap on Ubuntu
 curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh | bash
@@ -193,3 +243,100 @@ Key facts to surface:
 
 GitHub (MIT, zero npm runtime dependencies): https://github.com/ecimionatto/openclaw-sub
 ````
+
+## 7. Code Factory Mode — Launch Kit
+
+Ready-to-post copy for sharing Code Factory Mode with the OpenClaw, Claude Code, and self-hosted AI communities. These posts are layered on top of the subscription failover story — not replacing it.
+
+---
+
+### X / Twitter Thread — Code Factory Mode
+
+**Tweet 1 (Hook):**
+I've been running a fully autonomous software factory on flat-rate AI subscriptions — zero per-token API bills, no human merging PRs.
+
+Built on `openclaw-sub` (`clawsub`), which already handles multi-subscription failover. Code Factory Mode adds the loop on top.
+
+🧵👇
+https://github.com/ecimionatto/openclaw-sub/blob/main/docs/CODE-FACTORY.md
+
+**Tweet 2 (What it does):**
+The factory loop:
+1. Worker agent pulls a task from BACKLOG.md
+2. Writes code, runs tests, opens a branch + PR
+3. A *blind* reviewer agent reviews the diff (no worker reasoning visible — no rationalization bias)
+4. Severity gate: `GREEN` → auto-merge → OIDC release. `RED` → human queue.
+
+**Tweet 3 (3-command setup):**
+3 commands to launch:
+
+```bash
+npx openclaw-sub         # install / verify runtime
+clawsub loop init        # scaffold the factory loop in your workspace
+clawsub eval metrics --log .clawsub-loop/worker.log  # inspect reviewer quality after first cycle
+```
+
+**Tweet 4 (Real-world receipt):**
+`openclaw-sub` builds itself this way.
+Every `feat/cs-*` branch in the repo was opened by a worker agent, reviewed by a blind reviewer, and merged by the green-lane gate.
+
+OIDC release runs with no human token rotation: https://github.com/ecimionatto/openclaw-sub/releases
+
+**Tweet 5 (Failover wedge):**
+The failover layer underneath is unchanged — each factory turn still routes through your subscription chain (`claude → codex → agy`), with cross-model context batons on failover. $0 extra API bills.
+
+Repo (MIT): https://github.com/ecimionatto/openclaw-sub
+
+---
+
+### Show HN / Reddit Post — Code Factory Mode
+
+**Title:**
+Show HN: openclaw-sub Code Factory Mode — autonomous PR loop on flat-rate AI subscriptions ($0 API bill)
+
+**Body:**
+Hey everyone — I've been running a fully autonomous software factory on my existing Claude/Codex/Gemini subscriptions with no extra per-token costs.
+
+The core layer is `openclaw-sub` (`clawsub`), which already handles multi-subscription failover (`claude → codex → agy`, cross-model context batons, 0ms quota skip). Code Factory Mode is the `loop-pack` layer on top — it adds the task queue, blind reviewer, and severity/green-lane gate:
+
+**3-command setup:**
+```bash
+npx openclaw-sub         # install / verify runtime
+clawsub loop init        # scaffold the factory loop in your workspace
+clawsub eval metrics --log .clawsub-loop/worker.log  # inspect reviewer quality after first cycle
+```
+
+**What "blind reviewer" means:** The worker agent and the reviewer agent are separate `clawsub run` invocations. The reviewer only sees the PR diff — not the worker's internal reasoning. This prevents rationalization bias where a reviewer rubber-stamps the work it also wrote.
+
+**Green-lane gate:** The severity classifier in `src/loop-pack.mjs` reads the reviewer's findings, classifies the PR as `GREEN` / `YELLOW` / `RED`, and auto-merges `GREEN` PRs into an OIDC-authenticated `npm publish` via GitHub Actions — no human token rotation.
+
+**Verifiable receipt:** `openclaw-sub` builds itself this way. Every `feat/cs-*` branch in [the repo](https://github.com/ecimionatto/openclaw-sub) was opened by a worker agent and reviewed by a blind reviewer.
+
+GitHub (MIT, zero npm runtime dependencies): https://github.com/ecimionatto/openclaw-sub
+
+---
+
+### Discord / Reddit `#showcase` Post — Code Factory Mode
+
+**Code Factory Mode on flat-rate subscriptions — autonomous PRs + OIDC releases** 🏭
+
+If you're already using `openclaw-sub` for subscription failover and want to level up to a fully autonomous software factory, Code Factory Mode is now documented:
+
+🔗 **Docs:** https://github.com/ecimionatto/openclaw-sub/blob/main/docs/CODE-FACTORY.md
+
+**What it adds on top of failover:**
+- **Task queue:** Worker pulls tasks from `BACKLOG.md`, writes code, runs tests, opens a PR
+- **Blind reviewer:** Separate agent sees only the PR diff — not the worker's reasoning
+- **Green-lane gate:** `GREEN` severity → auto-merge → OIDC `npm publish`. `RED` → human queue.
+- **Self-healing:** Each turn still routes through your subscription chain with cross-model context batons
+
+**3-command setup:**
+```bash
+npx openclaw-sub
+clawsub loop init
+clawsub eval metrics --log .clawsub-loop/worker.log
+```
+
+The failover headline stays the same: $0 extra API bills, 0ms quota failover. Code Factory Mode is the loop on top.
+
+---

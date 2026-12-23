@@ -18,6 +18,7 @@ tags:
 permissions:
   - read_files
   - run_commands
+compatibility: "Node >=22.20 for npx skills add; Node >=18 for clawsub install-skill (bundled fallback)"
 ---
 
 # `clawsub` (`openclaw-sub`) Agent Skill
@@ -107,6 +108,15 @@ The session state is stored in `~/.openclaw/clawsub-baton.json` (overridden by `
 
 ## 5. Installing This Skill
 
+> **Node.js prerequisites**
+>
+> | Installation path | Minimum Node |
+> | :--- | :--- |
+> | `npx skills add` (vercel-labs/skills) | **≥ 22.20** |
+> | `clawsub install-skill` and all runtime commands | **≥ 18** |
+>
+> On Node 18–22.19, skip `npx skills add` and use `clawsub install-skill` instead.
+
 ### Via OpenClaw (ClawHub)
 ```bash
 openclaw skills install git:ecimionatto/openclaw-sub
@@ -140,3 +150,9 @@ The workspace defaults to `config.workspace` if set, otherwise the current direc
    - Fix: keep file operations inside `--workspace` or enable auto-approve in `~/.gemini/antigravity-cli/settings.json` on the host.
 3. **Morning standup fails with `usage_limit_reached`:**
    - Ensure `quotaReservationWindows` (`06:30-08:45`, `19:00-21:30`) are enabled in `~/.openclaw/clawsub.json` so overnight background heartbeats pause before scheduled briefings.
+
+---
+
+## 7. Code Factory Mode (Autonomous PR Loop)
+
+Run `clawsub loop init` in your workspace to initialize the autonomous factory scaffolding. Full setup, architecture diagram, and real-repo receipts: [`docs/CODE-FACTORY.md`](https://github.com/ecimionatto/openclaw-sub/blob/main/docs/CODE-FACTORY.md).
