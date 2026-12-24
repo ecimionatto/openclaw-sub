@@ -335,16 +335,25 @@ export function inspectOpenClawJson(parsed, opts = {}) {
 }
 
 /**
- * After a config.patch timeout, calls config.get once to check whether the patch committed.
+ * After a config.patch timeout, calls config.get once to read back saved values.
  * Never resends the patch. Returns additive verification metadata only; raw config is not exposed.
+ *
+ * verifyResult semantics:
+ *   'committed'  — all intended keys now hold the desired value in saved config
+ *   'unchanged'  — all intended keys still hold their pre-patch values; patch did not commit
+ *   'unknown'    — state indeterminate (readback failed, keys missing/malformed, partial match,
+ *                  or concurrent change); inspect config before retrying
+ *
+ * Runtime application is never verified regardless of verifyResult — restart OpenClaw.
  *
  * @param {Function} spawnFn
  * @param {string} bin
  * @param {number} timeoutMs
  * @param {string[]} patches - keys that were intended to be patched
+ * @param {object} prePatchEntries - entries snapshot from config.get before the patch
  * @returns {{ result: 'timeout', verifyResult: 'committed'|'unchanged'|'unknown', verifiedKeys?: string[], unchangedKeys?: string[] }}
  */
-function verifyAfterPatchTimeout(spawnFn, bin, timeoutMs, patches) {
+function verifyAfterPatchTimeout(spawnFn, bin, timeoutMs, patches, prePatchEntries) {
   const readback = spawnFn(bin, ["gateway", "call", "config.get", "--json"], {
     timeout: timeoutMs,
     killSignal: "SIGKILL",
@@ -366,30 +375,75 @@ function verifyAfterPatchTimeout(spawnFn, bin, timeoutMs, patches) {
     return { result: "timeout", verifyResult: "unknown" };
   }
 
-  const entries = parsed.resolved?.plugins?.entries;
-  if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
+  const readbackEntries = parsed.resolved?.plugins?.entries;
+  if (!readbackEntries || typeof readbackEntries !== "object" || Array.isArray(readbackEntries)) {
     return { result: "timeout", verifyResult: "unknown" };
   }
 
   const verifiedKeys = [];
   const unchangedKeys = [];
+  const unknownKeys = [];
   for (const patchKey of patches) {
     const providerId = patchKey.split(".")[2];
-    const sc = entries[providerId]?.config?.sessionCatalog;
-    if (sc?.enabled === false) {
+
+    if (!(providerId in readbackEntries)) {
+      unknownKeys.push(patchKey);
+      continue;
+    }
+    const readbackSc = readbackEntries[providerId]?.config?.sessionCatalog;
+    if (!readbackSc || typeof readbackSc !== "object" || Array.isArray(readbackSc)) {
+      unknownKeys.push(patchKey);
+      continue;
+    }
+    if (readbackSc.enabled === false) {
       verifiedKeys.push(patchKey);
-    } else {
+      continue;
+    }
+    const preEnabled = prePatchEntries?.[providerId]?.config?.sessionCatalog?.enabled;
+    if ("enabled" in readbackSc && readbackSc.enabled === preEnabled) {
       unchangedKeys.push(patchKey);
+    } else {
+      unknownKeys.push(patchKey);
     }
   }
 
-  if (unchangedKeys.length === 0) {
+  if (unknownKeys.length > 0) {
+    return { result: "timeout", verifyResult: "unknown" };
+  }
+  if (verifiedKeys.length === patches.length) {
     return { result: "timeout", verifyResult: "committed", verifiedKeys };
   }
-  if (verifiedKeys.length === 0) {
+  if (unchangedKeys.length === patches.length) {
     return { result: "timeout", verifyResult: "unchanged", unchangedKeys };
   }
-  return { result: "timeout", verifyResult: "committed", verifiedKeys, unchangedKeys };
+  return { result: "timeout", verifyResult: "unknown", verifiedKeys, unchangedKeys };
+}
+
+/**
+ * Formats a patchSessionCatalogNative timeout result for human and JSON CLI output.
+ *
+ * verifyResult 'committed': desired values are saved; runtime application is unverified.
+ * verifyResult 'unchanged': patch did not commit; saved values are unchanged.
+ * verifyResult 'unknown':   state indeterminate; inspect config before retrying.
+ *
+ * @param {{ verifyResult: 'committed'|'unchanged'|'unknown', verifiedKeys?: string[], unchangedKeys?: string[] }} patchResult
+ * @returns {{ human: string, json: { result: 'timeout', verifyResult: string, verifiedKeys?: string[], unchangedKeys?: string[] } }}
+ */
+export function formatPatchNativeTimeoutOutput(patchResult) {
+  const { verifyResult, verifiedKeys, unchangedKeys } = patchResult;
+  const json = { result: "timeout", verifyResult };
+  if (verifiedKeys?.length) json.verifiedKeys = verifiedKeys;
+  if (unchangedKeys?.length) json.unchangedKeys = unchangedKeys;
+
+  let human;
+  if (verifyResult === "committed") {
+    human = "config.patch timed out; readback confirms desired values are saved. Runtime application is unverified — restart OpenClaw or reload config before assuming changes are live.";
+  } else if (verifyResult === "unchanged") {
+    human = "config.patch timed out; readback shows saved values are unchanged. The patch did not commit — inspect config and retry.";
+  } else {
+    human = "config.patch timed out; readback could not determine patch state. Inspect config before retrying.";
+  }
+  return { human, json };
 }
 
 /**
@@ -397,8 +451,9 @@ function verifyAfterPatchTimeout(spawnFn, bin, timeoutMs, patches) {
  * Uses baseHash for optimistic concurrency — no direct-file fallback.
  *
  * Recovery: on conflict, re-fetch the config before retrying. On timeout, one bounded config.get
- * verifies whether the patch committed before the deadline; see verifyResult in the return value.
- * Changes take effect on the next OpenClaw restart or config reload.
+ * reads back saved values only — runtime application is never verified. verifyResult 'committed'
+ * means desired values are saved; 'unchanged' means the patch did not commit; 'unknown' means
+ * state is indeterminate. Always inspect config before retrying.
  *
  * @param {{
  *   openclawBin?: string,
@@ -460,7 +515,7 @@ export function patchSessionCatalogNative(opts = {}) {
     encoding: "utf8",
   });
 
-  if (patchResult.error?.code === "ETIMEDOUT") return verifyAfterPatchTimeout(spawnFn, bin, timeoutMs, patches);
+  if (patchResult.error?.code === "ETIMEDOUT") return verifyAfterPatchTimeout(spawnFn, bin, timeoutMs, patches, entries);
 
   if (patchResult.status !== 0 || patchResult.error) {
     if (/config changed since last load/i.test(patchResult.stderr || "")) return { result: "conflict" };
