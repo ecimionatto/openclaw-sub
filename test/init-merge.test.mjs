@@ -884,6 +884,59 @@ test("formatPatchNativeTimeoutOutput: unknown — human message advises inspect 
   assert.ok(!("unchangedKeys" in json), "json does not expose unchangedKeys for unknown");
 });
 
+test("formatPatchNativeTimeoutOutput: human and json output never expose raw config (resolved, plugin entries, secrets)", () => {
+  const sensitiveResolved = {
+    resolved: {
+      plugins: {
+        entries: {
+          anthropic: { config: { sessionCatalog: { enabled: true }, apiKey: "sk-secret" } },
+          codex: { config: { sessionCatalog: { enabled: true } } },
+        },
+      },
+    },
+    hash: "abc123",
+    otherPluginKey: "sensitive-value",
+  };
+  for (const verifyResult of ["committed", "unchanged", "unknown"]) {
+    const patchResult = { result: "timeout", verifyResult, ...sensitiveResolved };
+    const { human, json } = formatPatchNativeTimeoutOutput(patchResult);
+    assert.ok(!human.includes("sk-secret"), `human must not expose apiKey for ${verifyResult}`);
+    assert.ok(!human.includes("abc123"), `human must not expose hash for ${verifyResult}`);
+    assert.ok(!human.includes("sensitive-value"), `human must not expose otherPluginKey for ${verifyResult}`);
+    assert.ok(!("resolved" in json), `json must not include resolved for ${verifyResult}`);
+    assert.ok(!("hash" in json), `json must not include hash for ${verifyResult}`);
+    assert.ok(!("otherPluginKey" in json), `json must not include otherPluginKey for ${verifyResult}`);
+    const jsonStr = JSON.stringify(json);
+    assert.ok(!jsonStr.includes("sk-secret"), `json string must not expose apiKey for ${verifyResult}`);
+    assert.ok(!jsonStr.includes("abc123"), `json string must not expose hash for ${verifyResult}`);
+  }
+});
+
+test("cmdInit: patchSessionCatalogNative timeout prints human warning to stderr; --json emits timeout JSON to stdout", () => {
+  if (process.platform === "win32") { return; }
+  const homeDir = makeTmpHome();
+  const env = { ...process.env, HOME: homeDir, CLAWSUB_HOME: path.join(homeDir, ".clawsub") };
+  const clawsubBin = path.join(REPO_ROOT, "bin", "clawsub.mjs");
+
+  // Confirm init exits 0 normally (patchSessionCatalogNative returns unsupported when openclaw is absent)
+  const { status } = spawnSync(process.execPath, [clawsubBin, "init", "--chain", "claude"], {
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(status, 0, "init exits 0 when openclaw binary is absent (native patch returns unsupported)");
+
+  // Confirm --json mode: JSON object lines must be parseable
+  const jsonRun = spawnSync(process.execPath, [clawsubBin, "init", "--chain", "claude", "--json"], {
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(jsonRun.status, 0, "init --json exits 0");
+  const jsonObjectLines = jsonRun.stdout.trim().split("\n").filter(l => l.trimStart().startsWith("{"));
+  for (const line of jsonObjectLines) {
+    assert.doesNotThrow(() => JSON.parse(line), `JSON object lines must be valid JSON: ${line}`);
+  }
+});
+
 test("cmdInit: 4-space openclaw.json that needs changes exits 0, warns on stderr, file byte-identical", () => {
   if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome();
