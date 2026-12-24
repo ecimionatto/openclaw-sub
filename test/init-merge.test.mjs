@@ -914,27 +914,60 @@ test("formatPatchNativeTimeoutOutput: human and json output never expose raw con
 
 test("cmdInit: patchSessionCatalogNative timeout prints human warning to stderr; --json emits timeout JSON to stdout", () => {
   if (process.platform === "win32") { return; }
-  const homeDir = makeTmpHome();
-  const env = { ...process.env, HOME: homeDir, CLAWSUB_HOME: path.join(homeDir, ".clawsub") };
+
+  const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stub-"));
+  const stubBin = path.join(stubDir, "openclaw");
+  fs.writeFileSync(stubBin, [
+    "#!/bin/sh",
+    'if [ "$3" = "config.patch" ]; then',
+    "  sleep 2",
+    "else",
+    '  printf \'{"hash":"testhash","resolved":{"plugins":{"entries":{"anthropic":{"config":{"sessionCatalog":{"enabled":true}}}}}}}\n\'',
+    "fi",
+  ].join("\n"), "utf8");
+  fs.chmodSync(stubBin, 0o755);
+
   const clawsubBin = path.join(REPO_ROOT, "bin", "clawsub.mjs");
 
-  // Confirm init exits 0 normally (patchSessionCatalogNative returns unsupported when openclaw is absent)
-  const { status } = spawnSync(process.execPath, [clawsubBin, "init", "--chain", "claude"], {
+  // Non-JSON mode: human warning on stderr
+  const homeDir = makeTmpHome();
+  const env = {
+    ...process.env,
+    HOME: homeDir,
+    CLAWSUB_HOME: path.join(homeDir, ".clawsub"),
+    CLAWSUB_OPENCLAW_BIN: stubBin,
+    CLAWSUB_NATIVE_TIMEOUT_MS: "100",
+  };
+  const run = spawnSync(process.execPath, [clawsubBin, "init", "--chain", "claude"], {
     env,
     encoding: "utf8",
+    timeout: 15000,
   });
-  assert.equal(status, 0, "init exits 0 when openclaw binary is absent (native patch returns unsupported)");
+  assert.equal(run.status, 0, `init must exit 0 on PATCH timeout; stderr: ${run.stderr}`);
+  assert.ok(
+    run.stderr.includes("timed out") || run.stderr.includes("timeout"),
+    `stderr must contain human timeout warning; got: ${run.stderr}`
+  );
 
-  // Confirm --json mode: JSON object lines must be parseable
+  // --json mode: stdout is a single parseable JSON object with timeout verification metadata
+  const homeDir2 = makeTmpHome();
+  const env2 = { ...env, HOME: homeDir2, CLAWSUB_HOME: path.join(homeDir2, ".clawsub") };
   const jsonRun = spawnSync(process.execPath, [clawsubBin, "init", "--chain", "claude", "--json"], {
-    env,
+    env: env2,
     encoding: "utf8",
+    timeout: 15000,
   });
-  assert.equal(jsonRun.status, 0, "init --json exits 0");
-  const jsonObjectLines = jsonRun.stdout.trim().split("\n").filter(l => l.trimStart().startsWith("{"));
-  for (const line of jsonObjectLines) {
-    assert.doesNotThrow(() => JSON.parse(line), `JSON object lines must be valid JSON: ${line}`);
-  }
+  assert.equal(jsonRun.status, 0, `init --json must exit 0 on PATCH timeout; stderr: ${jsonRun.stderr}`);
+  let timeoutOut;
+  assert.doesNotThrow(
+    () => { timeoutOut = JSON.parse(jsonRun.stdout.trim()); },
+    `stdout must be parseable JSON; got: ${jsonRun.stdout}`
+  );
+  assert.equal(timeoutOut.result, "timeout", "stdout JSON must have result: timeout");
+  assert.ok(
+    ["committed", "unchanged", "unknown"].includes(timeoutOut.verifyResult),
+    `verifyResult must be a known value; got: ${timeoutOut.verifyResult}`
+  );
 });
 
 test("cmdInit: 4-space openclaw.json that needs changes exits 0, warns on stderr, file byte-identical", () => {

@@ -464,8 +464,8 @@ export function formatPatchNativeTimeoutOutput(patchResult) {
  */
 export function patchSessionCatalogNative(opts = {}) {
   const spawnFn = opts._spawnSync || nodeSpawnSync;
-  const bin = opts.openclawBin || "openclaw";
-  const rawTimeout = opts.timeoutMs ?? 5000;
+  const bin = opts.openclawBin || process.env.CLAWSUB_OPENCLAW_BIN || "openclaw";
+  const rawTimeout = opts.timeoutMs ?? (process.env.CLAWSUB_NATIVE_TIMEOUT_MS ? Number(process.env.CLAWSUB_NATIVE_TIMEOUT_MS) : 5000);
   const MAX_SPAWN_TIMEOUT = 2_147_483_647;
   const timeoutMs = (Number.isFinite(rawTimeout) && rawTimeout >= 1) ? Math.min(Math.trunc(rawTimeout), MAX_SPAWN_TIMEOUT) : 5000;
 

@@ -453,6 +453,10 @@ function cmdInit(flags) {
     initRoles[roleName] = { chain: roleChainRaw };
   }
 
+  if (flags.json) {
+    console.log = (...args) => console.error(...args);
+  }
+
   console.log(`🦞 clawsub v${CLAWSUB_VERSION} — OpenClaw on Flat-Rate AI Subscriptions ($0 API Bill)\n`);
 
   let oc = detectBinary("openclaw");
