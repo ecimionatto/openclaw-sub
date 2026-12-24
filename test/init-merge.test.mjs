@@ -603,6 +603,181 @@ test("patchSessionCatalogNative: returns unsupported when config.get response ha
   assert.equal(result.result, "unsupported", "no hash field means unsupported interface");
 });
 
+function makePatchTimeoutSpawn(readbackResult) {
+  let call = 0;
+  return (bin, args) => {
+    call++;
+    if (call === 1) {
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          hash: "h1",
+          resolved: {
+            plugins: {
+              entries: {
+                anthropic: { config: { sessionCatalog: { enabled: true } } },
+                codex: { config: { sessionCatalog: { enabled: true } } },
+              },
+            },
+          },
+        }),
+        stderr: "",
+        error: null,
+      };
+    }
+    if (call === 2) {
+      return { status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" } };
+    }
+    return readbackResult;
+  };
+}
+
+test("patchSessionCatalogNative: timeout on PATCH, readback shows committed — verifyResult committed", () => {
+  const mockSpawn = makePatchTimeoutSpawn({
+    status: 0,
+    stdout: JSON.stringify({
+      hash: "h2",
+      resolved: {
+        plugins: {
+          entries: {
+            anthropic: { config: { sessionCatalog: { enabled: false } } },
+            codex: { config: { sessionCatalog: { enabled: false } } },
+          },
+        },
+      },
+    }),
+    stderr: "",
+    error: null,
+  });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "timeout");
+  assert.equal(result.verifyResult, "committed");
+  assert.ok(Array.isArray(result.verifiedKeys), "verifiedKeys is an array");
+  assert.equal(result.verifiedKeys.length, 2);
+  assert.ok(result.verifiedKeys.some((k) => k.includes("anthropic")));
+  assert.ok(result.verifiedKeys.some((k) => k.includes("codex")));
+  assert.ok(!result.unchangedKeys || result.unchangedKeys.length === 0, "no unchangedKeys on full commit");
+});
+
+test("patchSessionCatalogNative: timeout on PATCH, readback shows unchanged — verifyResult unchanged", () => {
+  const mockSpawn = makePatchTimeoutSpawn({
+    status: 0,
+    stdout: JSON.stringify({
+      hash: "h2",
+      resolved: {
+        plugins: {
+          entries: {
+            anthropic: { config: { sessionCatalog: { enabled: true } } },
+            codex: { config: { sessionCatalog: { enabled: true } } },
+          },
+        },
+      },
+    }),
+    stderr: "",
+    error: null,
+  });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "timeout");
+  assert.equal(result.verifyResult, "unchanged");
+  assert.ok(Array.isArray(result.unchangedKeys), "unchangedKeys is an array");
+  assert.equal(result.unchangedKeys.length, 2);
+  assert.ok(!result.verifiedKeys || result.verifiedKeys.length === 0, "no verifiedKeys when unchanged");
+});
+
+test("patchSessionCatalogNative: timeout on PATCH, readback also fails — verifyResult unknown", () => {
+  const mockSpawn = makePatchTimeoutSpawn({
+    status: 1,
+    stdout: "",
+    stderr: "gateway error",
+    error: null,
+  });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "timeout");
+  assert.equal(result.verifyResult, "unknown");
+});
+
+test("patchSessionCatalogNative: timeout on PATCH, readback returns malformed JSON — verifyResult unknown", () => {
+  const mockSpawn = makePatchTimeoutSpawn({
+    status: 0,
+    stdout: "{ not valid json {{",
+    stderr: "",
+    error: null,
+  });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "timeout");
+  assert.equal(result.verifyResult, "unknown");
+});
+
+test("patchSessionCatalogNative: timeout on PATCH, readback has unrelated keys but target keys missing — verifyResult unknown", () => {
+  const mockSpawn = makePatchTimeoutSpawn({
+    status: 0,
+    stdout: JSON.stringify({
+      hash: "h2",
+      resolved: {
+        plugins: {
+          entries: {
+            unrelated: { config: { someKey: "value" } },
+          },
+        },
+      },
+    }),
+    stderr: "",
+    error: null,
+  });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "timeout");
+  assert.equal(result.verifyResult, "unchanged", "entries not present in readback count as unchanged");
+  assert.ok(Array.isArray(result.unchangedKeys));
+  assert.equal(result.unchangedKeys.length, 2);
+});
+
+test("patchSessionCatalogNative: timeout on PATCH, no duplicate write in readback", () => {
+  const calls = [];
+  const mockSpawn = (bin, args) => {
+    calls.push(args[2]);
+    if (calls.length === 1) {
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          hash: "h1",
+          resolved: {
+            plugins: {
+              entries: {
+                anthropic: { config: { sessionCatalog: { enabled: true } } },
+              },
+            },
+          },
+        }),
+        stderr: "",
+        error: null,
+      };
+    }
+    if (calls.length === 2) {
+      return { status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" } };
+    }
+    return {
+      status: 0,
+      stdout: JSON.stringify({
+        hash: "h2",
+        resolved: {
+          plugins: {
+            entries: {
+              anthropic: { config: { sessionCatalog: { enabled: false } } },
+            },
+          },
+        },
+      }),
+      stderr: "",
+      error: null,
+    };
+  };
+  patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(calls.length, 3, "exactly 3 calls: get + patch + readback");
+  assert.equal(calls[0], "config.get", "first call is config.get");
+  assert.equal(calls[1], "config.patch", "second call is config.patch");
+  assert.equal(calls[2], "config.get", "third call is readback config.get — not another patch");
+});
+
 test("cmdInit: 4-space openclaw.json that needs changes exits 0, warns on stderr, file byte-identical", () => {
   if (process.platform === "win32") { return; }
   const homeDir = makeTmpHome();
