@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeOpenClawJson, patchSessionCatalogNative } from "../src/openclaw-config.mjs";
+import { writeOpenClawJson, patchSessionCatalogNative, formatPatchNativeTimeoutOutput } from "../src/openclaw-config.mjs";
 
 const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "../..");
 
@@ -601,6 +601,373 @@ test("patchSessionCatalogNative: returns unsupported when config.get response ha
   });
   const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
   assert.equal(result.result, "unsupported", "no hash field means unsupported interface");
+});
+
+function makePatchTimeoutSpawn(readbackResult) {
+  let call = 0;
+  return (bin, args) => {
+    call++;
+    if (call === 1) {
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          hash: "h1",
+          resolved: {
+            plugins: {
+              entries: {
+                anthropic: { config: { sessionCatalog: { enabled: true } } },
+                codex: { config: { sessionCatalog: { enabled: true } } },
+              },
+            },
+          },
+        }),
+        stderr: "",
+        error: null,
+      };
+    }
+    if (call === 2) {
+      return { status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" } };
+    }
+    return readbackResult;
+  };
+}
+
+test("patchSessionCatalogNative: timeout on PATCH, readback shows committed — verifyResult committed", () => {
+  const mockSpawn = makePatchTimeoutSpawn({
+    status: 0,
+    stdout: JSON.stringify({
+      hash: "h2",
+      resolved: {
+        plugins: {
+          entries: {
+            anthropic: { config: { sessionCatalog: { enabled: false } } },
+            codex: { config: { sessionCatalog: { enabled: false } } },
+          },
+        },
+      },
+    }),
+    stderr: "",
+    error: null,
+  });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "timeout");
+  assert.equal(result.verifyResult, "committed");
+  assert.ok(Array.isArray(result.verifiedKeys), "verifiedKeys is an array");
+  assert.equal(result.verifiedKeys.length, 2);
+  assert.ok(result.verifiedKeys.some((k) => k.includes("anthropic")));
+  assert.ok(result.verifiedKeys.some((k) => k.includes("codex")));
+  assert.ok(!result.unchangedKeys || result.unchangedKeys.length === 0, "no unchangedKeys on full commit");
+});
+
+test("patchSessionCatalogNative: timeout on PATCH, readback shows unchanged — verifyResult unchanged", () => {
+  const mockSpawn = makePatchTimeoutSpawn({
+    status: 0,
+    stdout: JSON.stringify({
+      hash: "h2",
+      resolved: {
+        plugins: {
+          entries: {
+            anthropic: { config: { sessionCatalog: { enabled: true } } },
+            codex: { config: { sessionCatalog: { enabled: true } } },
+          },
+        },
+      },
+    }),
+    stderr: "",
+    error: null,
+  });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "timeout");
+  assert.equal(result.verifyResult, "unchanged");
+  assert.ok(Array.isArray(result.unchangedKeys), "unchangedKeys is an array");
+  assert.equal(result.unchangedKeys.length, 2);
+  assert.ok(!result.verifiedKeys || result.verifiedKeys.length === 0, "no verifiedKeys when unchanged");
+});
+
+test("patchSessionCatalogNative: timeout on PATCH, readback also fails — verifyResult unknown", () => {
+  const mockSpawn = makePatchTimeoutSpawn({
+    status: 1,
+    stdout: "",
+    stderr: "gateway error",
+    error: null,
+  });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "timeout");
+  assert.equal(result.verifyResult, "unknown");
+});
+
+test("patchSessionCatalogNative: timeout on PATCH, readback returns malformed JSON — verifyResult unknown", () => {
+  const mockSpawn = makePatchTimeoutSpawn({
+    status: 0,
+    stdout: "{ not valid json {{",
+    stderr: "",
+    error: null,
+  });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "timeout");
+  assert.equal(result.verifyResult, "unknown");
+});
+
+test("patchSessionCatalogNative: timeout on PATCH, readback has unrelated keys but target keys missing — verifyResult unknown", () => {
+  const mockSpawn = makePatchTimeoutSpawn({
+    status: 0,
+    stdout: JSON.stringify({
+      hash: "h2",
+      resolved: {
+        plugins: {
+          entries: {
+            unrelated: { config: { someKey: "value" } },
+          },
+        },
+      },
+    }),
+    stderr: "",
+    error: null,
+  });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "timeout");
+  assert.equal(result.verifyResult, "unknown", "target keys missing from readback cannot be classified as unchanged");
+});
+
+test("patchSessionCatalogNative: timeout on PATCH, no duplicate write in readback", () => {
+  const calls = [];
+  const mockSpawn = (bin, args) => {
+    calls.push(args[2]);
+    if (calls.length === 1) {
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          hash: "h1",
+          resolved: {
+            plugins: {
+              entries: {
+                anthropic: { config: { sessionCatalog: { enabled: true } } },
+              },
+            },
+          },
+        }),
+        stderr: "",
+        error: null,
+      };
+    }
+    if (calls.length === 2) {
+      return { status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" } };
+    }
+    return {
+      status: 0,
+      stdout: JSON.stringify({
+        hash: "h2",
+        resolved: {
+          plugins: {
+            entries: {
+              anthropic: { config: { sessionCatalog: { enabled: false } } },
+            },
+          },
+        },
+      }),
+      stderr: "",
+      error: null,
+    };
+  };
+  patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(calls.length, 3, "exactly 3 calls: get + patch + readback");
+  assert.equal(calls[0], "config.get", "first call is config.get");
+  assert.equal(calls[1], "config.patch", "second call is config.patch");
+  assert.equal(calls[2], "config.get", "third call is readback config.get — not another patch");
+});
+
+test("patchSessionCatalogNative: timeout on PATCH, partial commit (one committed one unchanged) — verifyResult unknown", () => {
+  const mockSpawn = makePatchTimeoutSpawn({
+    status: 0,
+    stdout: JSON.stringify({
+      hash: "h2",
+      resolved: {
+        plugins: {
+          entries: {
+            anthropic: { config: { sessionCatalog: { enabled: false } } },
+            codex: { config: { sessionCatalog: { enabled: true } } },
+          },
+        },
+      },
+    }),
+    stderr: "",
+    error: null,
+  });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "timeout");
+  assert.equal(result.verifyResult, "unknown", "partial commit cannot be classified as committed");
+});
+
+test("patchSessionCatalogNative: timeout on PATCH, readback target has malformed sessionCatalog value — verifyResult unknown", () => {
+  const mockSpawn = makePatchTimeoutSpawn({
+    status: 0,
+    stdout: JSON.stringify({
+      hash: "h2",
+      resolved: {
+        plugins: {
+          entries: {
+            anthropic: { config: { sessionCatalog: "corrupted" } },
+            codex: { config: { sessionCatalog: { enabled: false } } },
+          },
+        },
+      },
+    }),
+    stderr: "",
+    error: null,
+  });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "timeout");
+  assert.equal(result.verifyResult, "unknown", "malformed sessionCatalog value must report unknown");
+});
+
+test("patchSessionCatalogNative: timeout on PATCH, readback target has concurrent change (enabled changed to null) — verifyResult unknown", () => {
+  const mockSpawn = makePatchTimeoutSpawn({
+    status: 0,
+    stdout: JSON.stringify({
+      hash: "h2",
+      resolved: {
+        plugins: {
+          entries: {
+            anthropic: { config: { sessionCatalog: { enabled: null } } },
+            codex: { config: { sessionCatalog: { enabled: true } } },
+          },
+        },
+      },
+    }),
+    stderr: "",
+    error: null,
+  });
+  const result = patchSessionCatalogNative({ _spawnSync: mockSpawn });
+  assert.equal(result.result, "timeout");
+  assert.equal(result.verifyResult, "unknown", "concurrent change to unexpected value must report unknown");
+});
+
+test("formatPatchNativeTimeoutOutput: committed — human message mentions saved values and unverified runtime; json has verifiedKeys", () => {
+  const patchResult = {
+    result: "timeout",
+    verifyResult: "committed",
+    verifiedKeys: ["plugins.entries.anthropic.config.sessionCatalog.enabled"],
+  };
+  const { human, json } = formatPatchNativeTimeoutOutput(patchResult);
+  assert.ok(typeof human === "string" && human.length > 0, "human message is non-empty string");
+  assert.ok(human.toLowerCase().includes("saved") || human.toLowerCase().includes("commit"), "human message describes persisted state");
+  assert.ok(human.toLowerCase().includes("unverified") || human.toLowerCase().includes("restart"), "human message notes runtime is unverified");
+  assert.equal(json.result, "timeout");
+  assert.equal(json.verifyResult, "committed");
+  assert.ok(Array.isArray(json.verifiedKeys), "json includes verifiedKeys");
+  assert.ok(!("unchangedKeys" in json), "json does not expose unchangedKeys when committed");
+});
+
+test("formatPatchNativeTimeoutOutput: unchanged — human message mentions patch did not commit; json has unchangedKeys", () => {
+  const patchResult = {
+    result: "timeout",
+    verifyResult: "unchanged",
+    unchangedKeys: ["plugins.entries.anthropic.config.sessionCatalog.enabled"],
+  };
+  const { human, json } = formatPatchNativeTimeoutOutput(patchResult);
+  assert.ok(typeof human === "string" && human.length > 0, "human message is non-empty string");
+  assert.ok(human.toLowerCase().includes("unchanged") || human.toLowerCase().includes("did not commit"), "human message describes unchanged state");
+  assert.equal(json.result, "timeout");
+  assert.equal(json.verifyResult, "unchanged");
+  assert.ok(Array.isArray(json.unchangedKeys), "json includes unchangedKeys");
+  assert.ok(!("verifiedKeys" in json), "json does not expose verifiedKeys when unchanged");
+});
+
+test("formatPatchNativeTimeoutOutput: unknown — human message advises inspect before retry; json omits keys", () => {
+  const patchResult = { result: "timeout", verifyResult: "unknown" };
+  const { human, json } = formatPatchNativeTimeoutOutput(patchResult);
+  assert.ok(typeof human === "string" && human.length > 0, "human message is non-empty string");
+  assert.ok(human.toLowerCase().includes("inspect") || human.toLowerCase().includes("indeterminate") || human.toLowerCase().includes("could not"), "human message advises inspection");
+  assert.equal(json.result, "timeout");
+  assert.equal(json.verifyResult, "unknown");
+  assert.ok(!("verifiedKeys" in json), "json does not expose verifiedKeys for unknown");
+  assert.ok(!("unchangedKeys" in json), "json does not expose unchangedKeys for unknown");
+});
+
+test("formatPatchNativeTimeoutOutput: human and json output never expose raw config (resolved, plugin entries, secrets)", () => {
+  const sensitiveResolved = {
+    resolved: {
+      plugins: {
+        entries: {
+          anthropic: { config: { sessionCatalog: { enabled: true }, apiKey: "sk-secret" } },
+          codex: { config: { sessionCatalog: { enabled: true } } },
+        },
+      },
+    },
+    hash: "abc123",
+    otherPluginKey: "sensitive-value",
+  };
+  for (const verifyResult of ["committed", "unchanged", "unknown"]) {
+    const patchResult = { result: "timeout", verifyResult, ...sensitiveResolved };
+    const { human, json } = formatPatchNativeTimeoutOutput(patchResult);
+    assert.ok(!human.includes("sk-secret"), `human must not expose apiKey for ${verifyResult}`);
+    assert.ok(!human.includes("abc123"), `human must not expose hash for ${verifyResult}`);
+    assert.ok(!human.includes("sensitive-value"), `human must not expose otherPluginKey for ${verifyResult}`);
+    assert.ok(!("resolved" in json), `json must not include resolved for ${verifyResult}`);
+    assert.ok(!("hash" in json), `json must not include hash for ${verifyResult}`);
+    assert.ok(!("otherPluginKey" in json), `json must not include otherPluginKey for ${verifyResult}`);
+    const jsonStr = JSON.stringify(json);
+    assert.ok(!jsonStr.includes("sk-secret"), `json string must not expose apiKey for ${verifyResult}`);
+    assert.ok(!jsonStr.includes("abc123"), `json string must not expose hash for ${verifyResult}`);
+  }
+});
+
+test("cmdInit: patchSessionCatalogNative timeout prints human warning to stderr; --json emits timeout JSON to stdout", () => {
+  if (process.platform === "win32") { return; }
+
+  const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stub-"));
+  const stubBin = path.join(stubDir, "openclaw");
+  fs.writeFileSync(stubBin, [
+    "#!/bin/sh",
+    'if [ "$3" = "config.patch" ]; then',
+    "  sleep 2",
+    "else",
+    '  printf \'{"hash":"testhash","resolved":{"plugins":{"entries":{"anthropic":{"config":{"sessionCatalog":{"enabled":true}}}}}}}\n\'',
+    "fi",
+  ].join("\n"), "utf8");
+  fs.chmodSync(stubBin, 0o755);
+
+  const clawsubBin = path.join(REPO_ROOT, "bin", "clawsub.mjs");
+
+  // Non-JSON mode: human warning on stderr
+  const homeDir = makeTmpHome();
+  const env = {
+    ...process.env,
+    HOME: homeDir,
+    CLAWSUB_HOME: path.join(homeDir, ".clawsub"),
+    CLAWSUB_OPENCLAW_BIN: stubBin,
+    CLAWSUB_NATIVE_TIMEOUT_MS: "100",
+  };
+  const run = spawnSync(process.execPath, [clawsubBin, "init", "--chain", "claude"], {
+    env,
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(run.status, 0, `init must exit 0 on PATCH timeout; stderr: ${run.stderr}`);
+  assert.ok(
+    run.stderr.includes("timed out") || run.stderr.includes("timeout"),
+    `stderr must contain human timeout warning; got: ${run.stderr}`
+  );
+
+  // --json mode: stdout is a single parseable JSON object with timeout verification metadata
+  const homeDir2 = makeTmpHome();
+  const env2 = { ...env, HOME: homeDir2, CLAWSUB_HOME: path.join(homeDir2, ".clawsub") };
+  const jsonRun = spawnSync(process.execPath, [clawsubBin, "init", "--chain", "claude", "--json"], {
+    env: env2,
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(jsonRun.status, 0, `init --json must exit 0 on PATCH timeout; stderr: ${jsonRun.stderr}`);
+  let timeoutOut;
+  assert.doesNotThrow(
+    () => { timeoutOut = JSON.parse(jsonRun.stdout.trim()); },
+    `stdout must be parseable JSON; got: ${jsonRun.stdout}`
+  );
+  assert.equal(timeoutOut.result, "timeout", "stdout JSON must have result: timeout");
+  assert.ok(
+    ["committed", "unchanged", "unknown"].includes(timeoutOut.verifyResult),
+    `verifyResult must be a known value; got: ${timeoutOut.verifyResult}`
+  );
 });
 
 test("cmdInit: 4-space openclaw.json that needs changes exits 0, warns on stderr, file byte-identical", () => {

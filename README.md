@@ -201,6 +201,27 @@ claude login && codex login && agy
 npx openclaw-sub init --chain claude,codex,agy --install-openclaw --install-skill --probe
 ```
 
+### Native Config Patching via Gateway
+
+During `clawsub init`, if OpenClaw is running, `clawsub` tries to patch `sessionCatalog` settings in
+OpenClaw's live native config via `openclaw gateway call config.patch`. This is a best-effort step —
+it is skipped silently when the OpenClaw gateway binary is absent or the gateway is not running.
+
+**If the gateway call times out**, `clawsub` performs a single bounded `config.get` readback to
+classify the patch state before reporting one of three outcomes:
+
+| `verifyResult` | Meaning | What to do |
+|---|---|---|
+| `committed` | Desired values are saved. | Restart OpenClaw or reload its config to apply changes at runtime. |
+| `unchanged` | Patch did not commit. Saved values are unchanged. | Inspect `~/.openclaw/openclaw.json` and retry `clawsub init`. |
+| `unknown` | State indeterminate (readback also timed out or returned unexpected data). | Inspect `~/.openclaw/openclaw.json` manually before retrying. |
+
+> **Important:** readback only observes saved values in the config file — it never verifies that
+> OpenClaw has applied the changes at runtime. Even a `committed` result means you should restart
+> OpenClaw (or run `openclaw reload`) before assuming the new settings are live.
+
+---
+
 ### Option C: Native OpenClaw Plugin Install
 
 If you already have OpenClaw installed and prefer its native plugin system:

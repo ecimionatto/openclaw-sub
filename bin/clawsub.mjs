@@ -9,7 +9,7 @@ import {
   loadBatonStore,
   saveBatonStore,
 } from "../src/baton.mjs";
-import { generateOpenClawIntegration, runDoctor, writeOpenClawJson } from "../src/openclaw-config.mjs";
+import { generateOpenClawIntegration, runDoctor, writeOpenClawJson, patchSessionCatalogNative, formatPatchNativeTimeoutOutput } from "../src/openclaw-config.mjs";
 import { buildRoleMatrix, captureHarnessContext, formatWizardPreview, planWizard, runWizard, TIERED_PROVIDER_MODELS } from "../src/onboarding.mjs";
 import { PROVIDERS, detectBinary, inspectProvider, probeProvider, formatAuthRemediation, probeCodexCapabilities } from "../src/providers.mjs";
 import { buildAllInventory, buildProviderInventory, formatInventoryHuman, loadInventoryCache, saveInventoryCache, getCacheKey, getAuthSignature, getResolvedBinarySignature, isCacheStale } from "../src/inventory.mjs";
@@ -453,6 +453,10 @@ function cmdInit(flags) {
     initRoles[roleName] = { chain: roleChainRaw };
   }
 
+  if (flags.json) {
+    console.log = (...args) => console.error(...args);
+  }
+
   console.log(`🦞 clawsub v${CLAWSUB_VERSION} — OpenClaw on Flat-Rate AI Subscriptions ($0 API Bill)\n`);
 
   let oc = detectBinary("openclaw");
@@ -593,6 +597,22 @@ function cmdInit(flags) {
     console.warn(`  ⚠ openclaw.json:    ${ocWrite.warning}`);
   } else {
     console.log(`  ✓ openclaw.json:    ${ocWrite.jsonPath} (already up-to-date, no-op)`);
+  }
+
+  const nativeResult = patchSessionCatalogNative();
+  if (nativeResult.result === "ok") {
+    console.log(`  ✓ Native config:    sessionCatalog patched via gateway (${nativeResult.patches?.join(", ") || ""})`);
+  } else if (nativeResult.result === "noop") {
+    console.log("  ✓ Native config:    sessionCatalog already correct (no-op)");
+  } else if (nativeResult.result === "conflict") {
+    console.warn("  ⚠ Native config:    config.patch conflict — re-fetch config and retry.");
+  } else if (nativeResult.result === "timeout") {
+    const { human, json: timeoutJson } = formatPatchNativeTimeoutOutput(nativeResult);
+    if (flags.json) {
+      process.stdout.write(JSON.stringify(timeoutJson) + "\n");
+    } else {
+      console.warn(`  ⚠ Native config:    ${human}`);
+    }
   }
   console.log(`  ✓ Config saved:     ${stateDir}/clawsub.json`);
   console.log(`  ✓ Profile saved:    ${integration.profilePath}`);
