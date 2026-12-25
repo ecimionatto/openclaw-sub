@@ -12,12 +12,11 @@
   "license": "MIT",
   "install": {
     "npx": "npx openclaw-sub@latest init",
-    "ubuntu_bootstrapper": "curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/bootstrap-ubuntu.sh | bash"
+    "ubuntu_bootstrapper": "curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh | bash"
   },
   "skill_path": "skills/clawsub/SKILL.md",
   "agent_skill_paths": [
-    "skills/clawsub/SKILL.md",
-    ".agents/skills/clawsub/SKILL.md"
+    "skills/clawsub/SKILL.md"
   ],
   "discovery": {
     "llms_txt": "llms.txt",
