@@ -3636,9 +3636,19 @@ test("clawsub status --short --json emits JSON with short field containing cooli
 });
 
 // ── check-install-docs.mjs tests ──────────────────────────────────────────
+function makeMinimalManifestFixture(tmpDir) {
+  fs.mkdirSync(path.join(tmpDir, ".well-known"), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmpDir, ".well-known", "agent.json"),
+    JSON.stringify({ version: "1.0.0", install: {}, agent_skill_paths: [] })
+  );
+  fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ version: "1.0.0" }));
+}
+
 test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=published regardless of doc content", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chkdocs-"));
   try {
+    makeMinimalManifestFixture(tmpDir);
     fs.writeFileSync(path.join(tmpDir, "README.md"), "npx openclaw-sub init\n");
     const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [scriptPath], {
@@ -3654,6 +3664,7 @@ test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=published regardle
 test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=404 and no bare npx openclaw-sub in repo docs", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chkdocs404-"));
   try {
+    makeMinimalManifestFixture(tmpDir);
     fs.writeFileSync(path.join(tmpDir, "README.md"), "npx github:ecimionatto/openclaw-sub init\n");
     const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [scriptPath], {
@@ -3669,6 +3680,7 @@ test("check-install-docs: passes when CLAWSUB_REGISTRY_STATUS=404 and no bare np
 test("check-install-docs: exits 1 when CLAWSUB_REGISTRY_STATUS=404 and a doc contains bare npx openclaw-sub", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chkdocs2-"));
   try {
+    makeMinimalManifestFixture(tmpDir);
     fs.writeFileSync(path.join(tmpDir, "README.md"), "npx openclaw-sub badline\n");
     const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [scriptPath], {
@@ -3808,6 +3820,162 @@ test("check-install-docs: passes with valid agent.json manifest (all local targe
       encoding: "utf8",
     });
     assert.equal(result.status, 0, `should pass with valid manifest; stderr: ${result.stderr}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("check-install-docs: fails when agent.json is missing", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chkmissing-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ version: "1.0.0" }));
+    const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [scriptPath], {
+      env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "published", CLAWSUB_ROOT: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, `should fail when agent.json missing; stderr: ${result.stderr}`);
+    assert.ok(result.stderr.includes("agent.json missing"), `stderr must mention agent.json missing: ${result.stderr}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("check-install-docs: fails when package.json is missing", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chknopkg-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".well-known"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, ".well-known", "agent.json"),
+      JSON.stringify({ version: "1.0.0", install: {}, agent_skill_paths: [] })
+    );
+    const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [scriptPath], {
+      env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "published", CLAWSUB_ROOT: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, `should fail when package.json missing; stderr: ${result.stderr}`);
+    assert.ok(result.stderr.includes("package.json missing"), `stderr must mention package.json missing: ${result.stderr}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("check-install-docs: fails when runtime.min_version mismatches engines.node", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chkruntime-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".well-known"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, ".well-known", "agent.json"),
+      JSON.stringify({
+        version: "1.0.0",
+        install: {},
+        agent_skill_paths: [],
+        runtime: { platform: "node", min_version: "16.0.0" },
+      })
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({ version: "1.0.0", engines: { node: ">=18.0.0" } })
+    );
+    const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [scriptPath], {
+      env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "published", CLAWSUB_ROOT: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, `should fail for runtime mismatch; stderr: ${result.stderr}`);
+    assert.ok(
+      result.stderr.includes("16.0.0") && result.stderr.includes("18.0.0"),
+      `stderr must show both versions: ${result.stderr}`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("check-install-docs: fails when ubuntu_bootstrapper URL has no parseable repo path", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chknopath-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".well-known"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, ".well-known", "agent.json"),
+      JSON.stringify({
+        version: "1.0.0",
+        install: { ubuntu_bootstrapper: "https://example.com/no-branch-in-url.sh" },
+        agent_skill_paths: [],
+      })
+    );
+    fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ version: "1.0.0" }));
+    const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [scriptPath], {
+      env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "published", CLAWSUB_ROOT: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, `should fail for unparseable bootstrapper URL; stderr: ${result.stderr}`);
+    assert.ok(
+      result.stderr.includes("no parseable repo path"),
+      `stderr must mention unparseable path: ${result.stderr}`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("check-install-docs: fails when canonical skill_path is missing while agent_skill_paths is valid", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chkcanon-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".well-known"), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, "skills", "clawsub"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "skills", "clawsub", "SKILL.md"), "# skill\n");
+    fs.writeFileSync(
+      path.join(tmpDir, ".well-known", "agent.json"),
+      JSON.stringify({
+        version: "1.0.0",
+        install: {},
+        skill_path: "skills/nonexistent/SKILL.md",
+        agent_skill_paths: ["skills/clawsub/SKILL.md"],
+      })
+    );
+    fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ version: "1.0.0" }));
+    const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [scriptPath], {
+      env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "published", CLAWSUB_ROOT: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, `should fail for missing canonical skill_path; stderr: ${result.stderr}`);
+    assert.ok(
+      result.stderr.includes("skill_path missing"),
+      `stderr must mention skill_path missing: ${result.stderr}`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("check-install-docs: fails when discovery target is missing on disk", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chkdiscovery-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".well-known"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, ".well-known", "agent.json"),
+      JSON.stringify({
+        version: "1.0.0",
+        install: {},
+        agent_skill_paths: [],
+        discovery: { llms_txt: "llms.txt" },
+      })
+    );
+    fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ version: "1.0.0" }));
+    const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [scriptPath], {
+      env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "published", CLAWSUB_ROOT: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, `should fail for missing discovery target; stderr: ${result.stderr}`);
+    assert.ok(
+      result.stderr.includes("discovery.llms_txt"),
+      `stderr must name the missing discovery key: ${result.stderr}`
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

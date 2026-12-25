@@ -84,33 +84,66 @@ function checkManifest(root) {
   try {
     agentData = JSON.parse(readFileSync(agentJsonPath, "utf8"));
   } catch (err) {
-    if (err.code !== "ENOENT") {
-      findings.push(`agent.json unreadable: ${err.message}`);
-    }
+    findings.push(
+      err.code === "ENOENT"
+        ? "agent.json missing"
+        : `agent.json unreadable: ${err.message}`
+    );
     return findings;
   }
 
-  let pkgVersion;
+  let pkg;
   try {
-    pkgVersion = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
-  } catch {}
-  if (pkgVersion && agentData.version !== pkgVersion) {
+    pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  } catch (err) {
     findings.push(
-      `agent.json version "${agentData.version}" does not match package.json version "${pkgVersion}"`
+      err.code === "ENOENT"
+        ? "package.json missing"
+        : `package.json unreadable: ${err.message}`
     );
+    return findings;
+  }
+
+  if (pkg.version && agentData.version !== pkg.version) {
+    findings.push(
+      `agent.json version "${agentData.version}" does not match package.json version "${pkg.version}"`
+    );
+  }
+
+  const pkgEnginesNode = pkg.engines?.node;
+  const manifestMinVersion = agentData.runtime?.min_version;
+  if (pkgEnginesNode && manifestMinVersion) {
+    const normalizedEngines = pkgEnginesNode.replace(/^>=/, "");
+    if (normalizedEngines !== manifestMinVersion) {
+      findings.push(
+        `agent.json runtime.min_version "${manifestMinVersion}" does not match package.json engines.node "${pkgEnginesNode}"`
+      );
+    }
   }
 
   const bootstrapUrl = agentData?.install?.ubuntu_bootstrapper;
   if (bootstrapUrl) {
     const repoPath = extractRepoPath(bootstrapUrl);
-    if (repoPath && !existsSync(join(root, repoPath))) {
+    if (!repoPath) {
+      findings.push(`ubuntu_bootstrapper URL has no parseable repo path: ${bootstrapUrl}`);
+    } else if (!existsSync(join(root, repoPath))) {
       findings.push(`ubuntu_bootstrapper target missing: ${repoPath} (from ${bootstrapUrl})`);
     }
+  }
+
+  if (agentData.skill_path && !existsSync(join(root, agentData.skill_path))) {
+    findings.push(`skill_path missing on disk: ${agentData.skill_path}`);
   }
 
   for (const skillPath of agentData.agent_skill_paths ?? []) {
     if (!existsSync(join(root, skillPath))) {
       findings.push(`agent_skill_paths entry missing on disk: ${skillPath}`);
+    }
+  }
+
+  for (const [key, relPath] of Object.entries(agentData.discovery ?? {})) {
+    if (typeof relPath === "string" && !existsSync(join(root, relPath))) {
+      findings.push(`discovery.${key} target missing on disk: ${relPath}`);
     }
   }
 
