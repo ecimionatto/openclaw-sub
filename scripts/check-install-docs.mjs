@@ -139,10 +139,9 @@ function checkManifest(root) {
     }
   }
 
-  const hasSkillPaths = (agentData.agent_skill_paths ?? []).length > 0;
-  if (hasSkillPaths && !agentData.skill_path) {
-    findings.push(`skill_path absent (required when agent_skill_paths is non-empty)`);
-  } else if (agentData.skill_path && !existsSync(join(root, agentData.skill_path))) {
+  if (!agentData.skill_path) {
+    findings.push(`skill_path absent (required)`);
+  } else if (!existsSync(join(root, agentData.skill_path))) {
     findings.push(`skill_path missing on disk: ${agentData.skill_path}`);
   }
 

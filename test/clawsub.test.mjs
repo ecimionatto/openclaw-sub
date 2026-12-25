@@ -3639,7 +3639,9 @@ test("clawsub status --short --json emits JSON with short field containing cooli
 function makeMinimalManifestFixture(tmpDir) {
   fs.mkdirSync(path.join(tmpDir, ".well-known"), { recursive: true });
   fs.mkdirSync(path.join(tmpDir, "scripts"), { recursive: true });
+  fs.mkdirSync(path.join(tmpDir, "skills", "clawsub"), { recursive: true });
   fs.writeFileSync(path.join(tmpDir, "scripts", "install-ubuntu.sh"), "#!/bin/bash\n");
+  fs.writeFileSync(path.join(tmpDir, "skills", "clawsub", "SKILL.md"), "# skill\n");
   fs.writeFileSync(
     path.join(tmpDir, ".well-known", "agent.json"),
     JSON.stringify({
@@ -3648,6 +3650,7 @@ function makeMinimalManifestFixture(tmpDir) {
         ubuntu_bootstrapper:
           "curl -fsSL https://raw.githubusercontent.com/owner/repo/main/scripts/install-ubuntu.sh | bash",
       },
+      skill_path: "skills/clawsub/SKILL.md",
       agent_skill_paths: [],
     })
   );
@@ -3980,6 +3983,39 @@ test("check-install-docs: fails when ubuntu_bootstrapper is absent from install"
     assert.ok(
       result.stderr.includes("ubuntu_bootstrapper missing"),
       `stderr must mention ubuntu_bootstrapper missing: ${result.stderr}`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("check-install-docs: fails when skill_path is absent with empty agent_skill_paths", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-chkskillreq-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, ".well-known"), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, "scripts"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "scripts", "install-ubuntu.sh"), "#!/bin/bash\n");
+    fs.writeFileSync(
+      path.join(tmpDir, ".well-known", "agent.json"),
+      JSON.stringify({
+        version: "1.0.0",
+        install: {
+          ubuntu_bootstrapper:
+            "curl -fsSL https://raw.githubusercontent.com/owner/repo/main/scripts/install-ubuntu.sh | bash",
+        },
+        agent_skill_paths: [],
+      })
+    );
+    fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ version: "1.0.0" }));
+    const scriptPath = fileURLToPath(new URL("../scripts/check-install-docs.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [scriptPath], {
+      env: { ...process.env, CLAWSUB_REGISTRY_STATUS: "published", CLAWSUB_ROOT: tmpDir },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, `should fail when skill_path absent; stderr: ${result.stderr}`);
+    assert.ok(
+      result.stderr.includes("skill_path absent"),
+      `stderr must mention skill_path absent: ${result.stderr}`
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
