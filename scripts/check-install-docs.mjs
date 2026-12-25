@@ -10,7 +10,7 @@
  * Override root dir:  set CLAWSUB_ROOT=<path> or pass as first argument
  */
 import { execSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -68,6 +68,60 @@ function findBadLines(root) {
     });
   }
   return findings;
+}
+
+// Extracts the repo-relative path from a raw.githubusercontent.com URL.
+// e.g. https://raw.githubusercontent.com/owner/repo/main/scripts/foo.sh → scripts/foo.sh
+function extractRepoPath(url) {
+  const m = url.match(/\/(?:main|master|HEAD)\/(.+?)(?:\s|$)/);
+  return m ? m[1] : null;
+}
+
+function checkManifest(root) {
+  const findings = [];
+  const agentJsonPath = join(root, ".well-known", "agent.json");
+  let agentData;
+  try {
+    agentData = JSON.parse(readFileSync(agentJsonPath, "utf8"));
+  } catch (err) {
+    if (err.code !== "ENOENT") {
+      findings.push(`agent.json unreadable: ${err.message}`);
+    }
+    return findings;
+  }
+
+  let pkgVersion;
+  try {
+    pkgVersion = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+  } catch {}
+  if (pkgVersion && agentData.version !== pkgVersion) {
+    findings.push(
+      `agent.json version "${agentData.version}" does not match package.json version "${pkgVersion}"`
+    );
+  }
+
+  const bootstrapUrl = agentData?.install?.ubuntu_bootstrapper;
+  if (bootstrapUrl) {
+    const repoPath = extractRepoPath(bootstrapUrl);
+    if (repoPath && !existsSync(join(root, repoPath))) {
+      findings.push(`ubuntu_bootstrapper target missing: ${repoPath} (from ${bootstrapUrl})`);
+    }
+  }
+
+  for (const skillPath of agentData.agent_skill_paths ?? []) {
+    if (!existsSync(join(root, skillPath))) {
+      findings.push(`agent_skill_paths entry missing on disk: ${skillPath}`);
+    }
+  }
+
+  return findings;
+}
+
+const manifestFindings = checkManifest(ROOT);
+if (manifestFindings.length > 0) {
+  console.error("check-install-docs: FAIL — agent.json manifest has broken local targets:");
+  for (const msg of manifestFindings) console.error(`  ${msg}`);
+  process.exit(1);
 }
 
 if (isPublished()) {
