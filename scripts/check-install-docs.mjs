@@ -112,17 +112,25 @@ function checkManifest(root) {
 
   const pkgEnginesNode = pkg.engines?.node;
   const manifestMinVersion = agentData.runtime?.min_version;
-  if (pkgEnginesNode && manifestMinVersion) {
-    const normalizedEngines = pkgEnginesNode.replace(/^>=/, "");
-    if (normalizedEngines !== manifestMinVersion) {
+  if (pkgEnginesNode) {
+    if (!manifestMinVersion) {
       findings.push(
-        `agent.json runtime.min_version "${manifestMinVersion}" does not match package.json engines.node "${pkgEnginesNode}"`
+        `agent.json runtime.min_version missing (package.json engines.node is "${pkgEnginesNode}")`
       );
+    } else {
+      const normalizedEngines = pkgEnginesNode.replace(/^>=/, "");
+      if (normalizedEngines !== manifestMinVersion) {
+        findings.push(
+          `agent.json runtime.min_version "${manifestMinVersion}" does not match package.json engines.node "${pkgEnginesNode}"`
+        );
+      }
     }
   }
 
   const bootstrapUrl = agentData?.install?.ubuntu_bootstrapper;
-  if (bootstrapUrl) {
+  if (!bootstrapUrl) {
+    findings.push(`ubuntu_bootstrapper missing or empty`);
+  } else {
     const repoPath = extractRepoPath(bootstrapUrl);
     if (!repoPath) {
       findings.push(`ubuntu_bootstrapper URL has no parseable repo path: ${bootstrapUrl}`);
@@ -131,7 +139,10 @@ function checkManifest(root) {
     }
   }
 
-  if (agentData.skill_path && !existsSync(join(root, agentData.skill_path))) {
+  const hasSkillPaths = (agentData.agent_skill_paths ?? []).length > 0;
+  if (hasSkillPaths && !agentData.skill_path) {
+    findings.push(`skill_path absent (required when agent_skill_paths is non-empty)`);
+  } else if (agentData.skill_path && !existsSync(join(root, agentData.skill_path))) {
     findings.push(`skill_path missing on disk: ${agentData.skill_path}`);
   }
 
