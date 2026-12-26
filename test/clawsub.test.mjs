@@ -5672,7 +5672,7 @@ test("probeProvider: success result includes command, model, homeDir, workspace"
 });
 
 test("probeProvider: quota error not misclassified as auth (token-limit text)", () => {
-  const mockRunner = () => ({ exitCode: 1, stdout: "", stderr: "Error 429: token limit exceeded, quota over limit", latencyMs: 30, error: null });
+  const mockRunner = () => ({ exitCode: 1, stdout: "", stderr: "Error: HTTP 429 token limit exceeded, quota_exceeded", latencyMs: 30, error: null });
   const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
   assert.equal(result.status, "quota", `token-limit error must classify as quota, got: ${result.status}`);
 });
@@ -5740,6 +5740,90 @@ test("probeProvider: secret in stderr is redacted in detail field", () => {
   assert.ok(result.detail, "result must have detail field");
   assert.ok(!result.detail.includes(fakeToken), "detail must not contain the raw secret token");
   assert.ok(result.detail.includes("[REDACTED]"), "detail must contain [REDACTED] in place of token");
+});
+
+test("probeProvider: quota — RESOURCE_EXHAUSTED (gRPC) in stderr", () => {
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "gRPC error: RESOURCE_EXHAUSTED for model",
+    latencyMs: 30,
+    error: null,
+  });
+  const result = probeProvider("agy", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "quota", `RESOURCE_EXHAUSTED must classify as quota; got: ${result.status}`);
+});
+
+test("probeProvider: auth — refresh_token_reused in stderr", () => {
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "error: refresh_token_reused",
+    latencyMs: 30,
+    error: null,
+  });
+  const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "auth", `refresh_token_reused must classify as auth; got: ${result.status}`);
+});
+
+test("probeProvider: auth — invalid_grant in stderr", () => {
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: '{"error":"invalid_grant"}',
+    latencyMs: 30,
+    error: null,
+  });
+  const result = probeProvider("codex", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "auth", `invalid_grant must classify as auth; got: ${result.status}`);
+});
+
+test("probeProvider: auth — UNAUTHENTICATED (case-sensitive gRPC) in stderr", () => {
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "UNAUTHENTICATED: request rejected",
+    latencyMs: 30,
+    error: null,
+  });
+  const result = probeProvider("agy", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "auth", `UNAUTHENTICATED must classify as auth; got: ${result.status}`);
+});
+
+test("probeProvider: ordinary prose does not classify as auth or quota", () => {
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "Here is a helpful response about software engineering.",
+    stderr: "",
+    latencyMs: 30,
+    error: null,
+  });
+  const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "unavailable", `ordinary prose must classify as unavailable; got: ${result.status}`);
+});
+
+test("probeProvider: success still takes precedence over quota-looking stdout", () => {
+  const mockRunner = () => ({
+    exitCode: 0,
+    stdout: "RESOURCE_EXHAUSTED note in output but exit 0",
+    stderr: "",
+    latencyMs: 30,
+    error: null,
+  });
+  const result = probeProvider("claude", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "success", `exit 0 must remain success even with quota text; got: ${result.status}`);
+});
+
+test("probeProvider: timeout still takes precedence over auth-looking output", () => {
+  const mockRunner = () => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "UNAUTHENTICATED: timed out",
+    latencyMs: 10000,
+    error: "spawnSync ETIMEDOUT",
+  });
+  const result = probeProvider("agy", { commandRunner: mockRunner, timeoutMs: 5000 });
+  assert.equal(result.status, "timeout", `timeout error must remain timeout even with auth text; got: ${result.status}`);
 });
 
 test("probeProvider: failure result includes identity fields (command, model, homeDir, workspace)", () => {

@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isAuthError, isQuotaError } from "./quota.mjs";
 
 /**
  * Built-in subscription CLI provider definitions.
@@ -342,11 +343,11 @@ export function probeProvider(providerId, opts = {}) {
 
   const stdout = result.stdout ?? "";
   const stderr = result.stderr ?? "";
-  const combined = `${stdout} ${stderr}`.toLowerCase();
-  if (/quota|rate.?limit|429|over.?limit/.test(combined)) {
+  const combined = `${stdout} ${stderr}`;
+  if (isQuotaError(combined)) {
     return { providerId, status: "quota", checkedAt, exitCode: result.exitCode, detail: "quota exceeded", ...identityFields, command: selectedBinary };
   }
-  if (/auth(?!or\b)|login|unauthorized|401|403|not.?logged|credential|sign.in/.test(combined)) {
+  if (isAuthError(combined)) {
     return { providerId, status: "auth", checkedAt, exitCode: result.exitCode, detail: "authentication required", ...identityFields, command: selectedBinary };
   }
 
