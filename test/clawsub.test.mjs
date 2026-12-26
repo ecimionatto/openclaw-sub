@@ -5746,7 +5746,7 @@ test("probeProvider: quota — RESOURCE_EXHAUSTED (gRPC) in stderr", () => {
   const mockRunner = () => ({
     exitCode: 1,
     stdout: "",
-    stderr: "RESOURCE_EXHAUSTED: quota exceeded for model",
+    stderr: "gRPC error: RESOURCE_EXHAUSTED for model",
     latencyMs: 30,
     error: null,
   });
@@ -5758,7 +5758,7 @@ test("probeProvider: auth — refresh_token_reused in stderr", () => {
   const mockRunner = () => ({
     exitCode: 1,
     stdout: "",
-    stderr: "OAuth error: refresh_token_reused - token already consumed",
+    stderr: "error: refresh_token_reused",
     latencyMs: 30,
     error: null,
   });
@@ -5770,7 +5770,7 @@ test("probeProvider: auth — invalid_grant in stderr", () => {
   const mockRunner = () => ({
     exitCode: 1,
     stdout: "",
-    stderr: '{"error":"invalid_grant","error_description":"Token has been expired or revoked"}',
+    stderr: '{"error":"invalid_grant"}',
     latencyMs: 30,
     error: null,
   });
@@ -5782,7 +5782,7 @@ test("probeProvider: auth — UNAUTHENTICATED (case-sensitive gRPC) in stderr", 
   const mockRunner = () => ({
     exitCode: 1,
     stdout: "",
-    stderr: "UNAUTHENTICATED: Request had invalid authentication credentials",
+    stderr: "UNAUTHENTICATED: request rejected",
     latencyMs: 30,
     error: null,
   });
