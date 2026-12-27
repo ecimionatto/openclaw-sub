@@ -8098,6 +8098,143 @@ test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=0 omits gateway/systemd/linger 
   assert.ok(!out.includes("loginctl enable-linger"), `ENABLE_SYSTEMD=0 must not run loginctl; got:\n${out.slice(0, 500)}`);
 });
 
+// ── CS-95: install-ubuntu.sh USER unset / id-un fallback ─────────────────────
+
+function makeIdStub(tmpBin, { exitCode = 0, stdout = "stubuser", logFile = null } = {}) {
+  const stubId = path.join(tmpBin, "id");
+  const logLine = logFile ? `echo "invoked" >> '${logFile}'\n` : "";
+  const script = exitCode === 0
+    ? `#!/bin/sh\n${logLine}echo '${stdout}'\nexit 0\n`
+    : `#!/bin/sh\n${logLine}exit ${exitCode}\n`;
+  fs.writeFileSync(stubId, script);
+  fs.chmodSync(stubId, 0o755);
+}
+
+function runInstallerWithStub(tmpBin, extraEnv = {}) {
+  const baseEnv = { ...process.env };
+  delete baseEnv.USER;
+  delete baseEnv.SUDO_USER;
+  return spawnSync("bash", [installScript], {
+    encoding: "utf8",
+    env: {
+      ...baseEnv,
+      PATH: `${tmpBin}:${process.env.PATH || "/usr/bin:/bin"}`,
+      DRY_RUN: "1",
+      ENABLE_SYSTEMD: "1",
+      INSTALL_PROVIDER_CLIS: "0",
+      CLAWSUB_WORKSPACE: "/tmp/test-clawsub-stubid",
+      HOME: process.env.HOME || "/tmp",
+      ...extraEnv,
+    },
+  });
+}
+
+test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=1 unset USER uses id -un for exact linger command", () => {
+  if (process.platform === "win32") { return; }
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stubbin-"));
+  try {
+    makeIdStub(tmpBin, { stdout: "stubuser" });
+    const result = runInstallerWithStub(tmpBin);
+    assert.equal(result.status, 0, `installer must not abort when USER is unset; output:\n${result.stdout + result.stderr}`);
+    const out = result.stdout + result.stderr;
+    assert.ok(out.includes("[dry-run] loginctl enable-linger stubuser"), `must print exact linger with stubuser; got:\n${out.slice(0, 500)}`);
+    assert.ok(!out.includes("Could not resolve"), `must not warn when id -un succeeds; got:\n${out.slice(0, 500)}`);
+  } finally {
+    fs.rmSync(tmpBin, { recursive: true, force: true });
+  }
+});
+
+test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=1 empty USER uses id -un for exact linger command", () => {
+  if (process.platform === "win32") { return; }
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stubbin-"));
+  try {
+    makeIdStub(tmpBin, { stdout: "stubuser" });
+    const result = runInstallerWithStub(tmpBin, { USER: "" });
+    assert.equal(result.status, 0, `installer must not abort when USER is empty; output:\n${result.stdout + result.stderr}`);
+    const out = result.stdout + result.stderr;
+    assert.ok(out.includes("[dry-run] loginctl enable-linger stubuser"), `must print exact linger with stubuser; got:\n${out.slice(0, 500)}`);
+  } finally {
+    fs.rmSync(tmpBin, { recursive: true, force: true });
+  }
+});
+
+test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=1 matching USER uses id -un for exact linger command", () => {
+  if (process.platform === "win32") { return; }
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stubbin-"));
+  try {
+    makeIdStub(tmpBin, { stdout: "stubuser" });
+    const result = runInstallerWithStub(tmpBin, { USER: "stubuser" });
+    assert.equal(result.status, 0, `installer must not abort when USER matches identity; output:\n${result.stdout + result.stderr}`);
+    const out = result.stdout + result.stderr;
+    assert.ok(out.includes("[dry-run] loginctl enable-linger stubuser"), `must print exact linger with stubuser; got:\n${out.slice(0, 500)}`);
+  } finally {
+    fs.rmSync(tmpBin, { recursive: true, force: true });
+  }
+});
+
+test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=1 stale USER uses id -un not USER for linger", () => {
+  if (process.platform === "win32") { return; }
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stubbin-"));
+  try {
+    makeIdStub(tmpBin, { stdout: "stubuser" });
+    const result = runInstallerWithStub(tmpBin, { USER: "staleuser", SUDO_USER: "sudouser" });
+    assert.equal(result.status, 0, `installer must not abort; output:\n${result.stdout + result.stderr}`);
+    const out = result.stdout + result.stderr;
+    assert.ok(out.includes("[dry-run] loginctl enable-linger stubuser"), `must use id -un (stubuser) not USER/SUDO_USER; got:\n${out.slice(0, 500)}`);
+    assert.ok(!out.includes("enable-linger staleuser"), `must not use stale USER; got:\n${out.slice(0, 500)}`);
+    assert.ok(!out.includes("enable-linger sudouser"), `must not use SUDO_USER; got:\n${out.slice(0, 500)}`);
+  } finally {
+    fs.rmSync(tmpBin, { recursive: true, force: true });
+  }
+});
+
+test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=1 failed id-un warns and skips linger even when USER is nonempty", () => {
+  if (process.platform === "win32") { return; }
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stubbin-"));
+  try {
+    makeIdStub(tmpBin, { exitCode: 1 });
+    const result = runInstallerWithStub(tmpBin, { USER: "staleuser" });
+    assert.equal(result.status, 0, `installer must not abort when id fails; output:\n${result.stdout + result.stderr}`);
+    const out = result.stdout + result.stderr;
+    assert.ok(out.includes("Could not resolve"), `must warn about failed id -un; got:\n${out.slice(0, 600)}`);
+    assert.ok(!out.includes("[dry-run] loginctl enable-linger"), `must not run linger when id -un fails; got:\n${out.slice(0, 600)}`);
+  } finally {
+    fs.rmSync(tmpBin, { recursive: true, force: true });
+  }
+});
+
+test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=0 performs no identity lookup or linger", () => {
+  if (process.platform === "win32") { return; }
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stubbin-"));
+  const idLog = path.join(os.tmpdir(), `clawsub-idlog-${Date.now()}.txt`);
+  try {
+    makeIdStub(tmpBin, { exitCode: 1, logFile: idLog });
+    const baseEnv = { ...process.env };
+    delete baseEnv.USER;
+    const result = spawnSync("bash", [installScript], {
+      encoding: "utf8",
+      env: {
+        ...baseEnv,
+        PATH: `${tmpBin}:${process.env.PATH || "/usr/bin:/bin"}`,
+        DRY_RUN: "1",
+        ENABLE_SYSTEMD: "0",
+        INSTALL_PROVIDER_CLIS: "0",
+        CLAWSUB_WORKSPACE: "/tmp/test-clawsub-nosystemd",
+        HOME: process.env.HOME || "/tmp",
+      },
+    });
+    assert.equal(result.status, 0, `installer must not abort with ENABLE_SYSTEMD=0; output:\n${result.stdout + result.stderr}`);
+    const out = result.stdout + result.stderr;
+    assert.ok(!out.includes("loginctl enable-linger"), `ENABLE_SYSTEMD=0 must not run loginctl; got:\n${out.slice(0, 600)}`);
+    assert.ok(!out.includes("Could not resolve"), `ENABLE_SYSTEMD=0 must not attempt identity lookup; got:\n${out.slice(0, 600)}`);
+    const invocations = fs.existsSync(idLog) ? fs.readFileSync(idLog, "utf8").trim() : "";
+    assert.equal(invocations, "", `ENABLE_SYSTEMD=0 must not invoke id -un; got ${invocations.split("\n").length} invocation(s)`);
+  } finally {
+    fs.rmSync(tmpBin, { recursive: true, force: true });
+    if (fs.existsSync(idLog)) { fs.rmSync(idLog); }
+  }
+});
+
 // ── CS-79: failureReason wording, timed_out handoff, atomic baton ────────────
 
 test("recordMidTurnCreditExhaustion stores failureReason; defaults to quota_exhausted", () => {
