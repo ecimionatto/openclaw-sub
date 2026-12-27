@@ -8100,11 +8100,12 @@ test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=0 omits gateway/systemd/linger 
 
 // ── CS-95: install-ubuntu.sh USER unset / id-un fallback ─────────────────────
 
-function makeIdStub(tmpBin, { exitCode = 0, stdout = "stubuser" } = {}) {
+function makeIdStub(tmpBin, { exitCode = 0, stdout = "stubuser", logFile = null } = {}) {
   const stubId = path.join(tmpBin, "id");
+  const logLine = logFile ? `echo "invoked" >> '${logFile}'\n` : "";
   const script = exitCode === 0
-    ? `#!/bin/sh\necho '${stdout}'\nexit 0\n`
-    : `#!/bin/sh\nexit ${exitCode}\n`;
+    ? `#!/bin/sh\n${logLine}echo '${stdout}'\nexit 0\n`
+    : `#!/bin/sh\n${logLine}exit ${exitCode}\n`;
   fs.writeFileSync(stubId, script);
   fs.chmodSync(stubId, 0o755);
 }
@@ -8157,6 +8158,20 @@ test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=1 empty USER uses id -un for ex
   }
 });
 
+test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=1 matching USER uses id -un for exact linger command", () => {
+  if (process.platform === "win32") { return; }
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stubbin-"));
+  try {
+    makeIdStub(tmpBin, { stdout: "stubuser" });
+    const result = runInstallerWithStub(tmpBin, { USER: "stubuser" });
+    assert.equal(result.status, 0, `installer must not abort when USER matches identity; output:\n${result.stdout + result.stderr}`);
+    const out = result.stdout + result.stderr;
+    assert.ok(out.includes("[dry-run] loginctl enable-linger stubuser"), `must print exact linger with stubuser; got:\n${out.slice(0, 500)}`);
+  } finally {
+    fs.rmSync(tmpBin, { recursive: true, force: true });
+  }
+});
+
 test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=1 stale USER uses id -un not USER for linger", () => {
   if (process.platform === "win32") { return; }
   const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stubbin-"));
@@ -8191,8 +8206,9 @@ test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=1 failed id-un warns and skips 
 test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=0 performs no identity lookup or linger", () => {
   if (process.platform === "win32") { return; }
   const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stubbin-"));
+  const idLog = path.join(os.tmpdir(), `clawsub-idlog-${Date.now()}.txt`);
   try {
-    makeIdStub(tmpBin, { exitCode: 1 });
+    makeIdStub(tmpBin, { exitCode: 1, logFile: idLog });
     const baseEnv = { ...process.env };
     delete baseEnv.USER;
     const result = spawnSync("bash", [installScript], {
@@ -8211,8 +8227,11 @@ test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=0 performs no identity lookup o
     const out = result.stdout + result.stderr;
     assert.ok(!out.includes("loginctl enable-linger"), `ENABLE_SYSTEMD=0 must not run loginctl; got:\n${out.slice(0, 600)}`);
     assert.ok(!out.includes("Could not resolve"), `ENABLE_SYSTEMD=0 must not attempt identity lookup; got:\n${out.slice(0, 600)}`);
+    const invocations = fs.existsSync(idLog) ? fs.readFileSync(idLog, "utf8").trim() : "";
+    assert.equal(invocations, "", `ENABLE_SYSTEMD=0 must not invoke id -un; got ${invocations.split("\n").length} invocation(s)`);
   } finally {
     fs.rmSync(tmpBin, { recursive: true, force: true });
+    if (fs.existsSync(idLog)) { fs.rmSync(idLog); }
   }
 });
 
