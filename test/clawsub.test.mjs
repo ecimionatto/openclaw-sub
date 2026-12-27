@@ -8148,6 +8148,7 @@ test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=1 empty USER does not abort", (
 });
 
 test("install-ubuntu.sh DRY_RUN=1 ENABLE_SYSTEMD=1 failed id-un warns and skips linger without aborting", () => {
+  if (process.platform === "win32") { return; }
   const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stubbin-"));
   const stubId = path.join(tmpBin, "id");
   fs.writeFileSync(stubId, "#!/bin/sh\nexit 1\n");
