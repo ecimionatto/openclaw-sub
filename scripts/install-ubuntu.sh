@@ -26,10 +26,6 @@ INSTALL_PROVIDER_CLIS="${INSTALL_PROVIDER_CLIS:-1}"
 ENABLE_SYSTEMD="${ENABLE_SYSTEMD:-1}"
 DRY_RUN="${DRY_RUN:-0}"
 
-# Resolve effective username without trusting $USER (may be unset in containers / su sessions).
-# id -un reads from the kernel UID, not the env, and is safe when USER is unset or empty.
-EFFECTIVE_USER="${USER:-$(id -un 2>/dev/null || true)}"
-
 log()  { printf "\033[1;34m[clawsub-ubuntu]\033[0m %s\n" "$*"; }
 ok()   { printf "\033[1;32m  ✓\033[0m %s\n" "$*"; }
 warn() { printf "\033[1;33m  ⚠\033[0m %s\n" "$*"; }
@@ -148,23 +144,25 @@ run_cmd clawsub init --chain "$CLAWSUB_CHAIN" --workspace "$CLAWSUB_WORKSPACE" -
 # 6. Chain gateway install + systemd unit + linger (non-fatal in containers)
 if [[ "$ENABLE_SYSTEMD" == "1" ]]; then
   log "[6/6] Setting up gateway service, systemd auto-start, and linger..."
+  _LINGER_USER=""
+  if _id_out="$(id -un 2>/dev/null)" && [[ -n "$_id_out" ]]; then
+    _LINGER_USER="$_id_out"
+  else
+    warn "Could not resolve effective username (id -un failed); skipping loginctl enable-linger"
+  fi
   if [[ "$DRY_RUN" == "1" ]]; then
     printf "  [dry-run] openclaw gateway install\n"
     printf "  [dry-run] clawsub install-systemd --enable\n"
-    if [[ -n "$EFFECTIVE_USER" ]]; then
-      printf "  [dry-run] loginctl enable-linger %s\n" "$EFFECTIVE_USER"
-    else
-      warn "Could not resolve effective username (USER unset, id -un failed); skipping loginctl enable-linger"
+    if [[ -n "$_LINGER_USER" ]]; then
+      printf "  [dry-run] loginctl enable-linger %s\n" "$_LINGER_USER"
     fi
   else
     if command -v openclaw >/dev/null 2>&1; then
       openclaw gateway install || warn "openclaw gateway install failed (non-fatal — container or no openclaw?)"
     fi
     clawsub install-systemd --enable || warn "clawsub install-systemd --enable failed (non-fatal — no systemd user bus?)"
-    if [[ -n "$EFFECTIVE_USER" ]]; then
-      loginctl enable-linger "$EFFECTIVE_USER" || warn "loginctl enable-linger failed (non-fatal — container or no systemd?); retry with: loginctl enable-linger $EFFECTIVE_USER"
-    else
-      warn "Could not resolve effective username (USER unset, id -un failed); skipping loginctl enable-linger"
+    if [[ -n "$_LINGER_USER" ]]; then
+      loginctl enable-linger "$_LINGER_USER" || warn "loginctl enable-linger failed (non-fatal — container or no systemd?); retry with: loginctl enable-linger $_LINGER_USER"
     fi
   fi
   ok "Service setup complete (or skipped where unsupported)"
