@@ -9854,3 +9854,316 @@ test("normalizeRoles: role with model:null in chain does not throw", () => {
   assert.ok(result.reviewer, "reviewer role must be present");
   assert.equal(result.reviewer.chainEntries[0].model, undefined, "model:null normalized to undefined");
 });
+
+// CS-96: docs accuracy guards — snippet-level checks that reject contradictory promises
+test("SOCIALIZATION.md — Cooldown Fast-Skip snippet uses 'same-turn' and no bare 'in 0ms' or '0ms quota failover' remains", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  const cooldownIdx = content.indexOf("Cooldown Fast-Skip");
+  assert.ok(cooldownIdx !== -1, "Must have a Cooldown Fast-Skip section");
+  const cooldownSnippet = content.slice(cooldownIdx, cooldownIdx + 600);
+  assert.ok(cooldownSnippet.includes("same-turn"), "Cooldown Fast-Skip section must use same-turn bounded language");
+  assert.ok(!content.includes("in 0ms"), 'No "in 0ms" unqualified claim should remain in SOCIALIZATION.md');
+  assert.ok(!content.includes("0ms quota failover"), 'No "0ms quota failover" unqualified claim should remain in SOCIALIZATION.md');
+  // Conditional failover: must qualify with availability of a healthy authenticated route
+  assert.ok(
+    cooldownSnippet.includes("healthy") && cooldownSnippet.includes("authenticated") && cooldownSnippet.includes("when") && cooldownSnippet.includes("available"),
+    "Cooldown Fast-Skip section must qualify failover with availability of a healthy authenticated route (healthy, authenticated, when, available independently)"
+  );
+  // Distinguish cached skips from newly encountered quota errors
+  assert.ok(
+    cooldownSnippet.includes("cached") && (cooldownSnippet.includes("newly") || cooldownSnippet.includes("mid-turn")),
+    "Cooldown Fast-Skip section must distinguish cached quota skips from newly encountered quota errors"
+  );
+});
+
+test("SOCIALIZATION.md — BENCHMARKS.md links are absolute GitHub URLs, not relative paths", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  assert.ok(!content.includes("](./BENCHMARKS.md)"), "SOCIALIZATION.md must not use relative ./BENCHMARKS.md links");
+  // Validate complete benchmark URL (not just disconnected substrings)
+  const fullBenchmarkUrl = "https://github.com/ecimionatto/openclaw-sub/blob/main/docs/BENCHMARKS.md";
+  assert.ok(
+    content.includes(fullBenchmarkUrl),
+    `SOCIALIZATION.md must contain the full absolute benchmark URL: ${fullBenchmarkUrl}`
+  );
+});
+
+test("BENCHMARKS.md — methodology version note asserts 2026-12-27, v0.3.0, and evidence revision 422ec93 together", () => {
+  const content = fs.readFileSync(new URL("../docs/BENCHMARKS.md", import.meta.url), "utf8");
+  const versionLine = content.split("\n").find(l => l.includes("Methodology version") || l.includes("methodology version"));
+  assert.ok(versionLine, "BENCHMARKS.md must include a methodology version note");
+  assert.ok(
+    versionLine.includes("2026-12-27") && versionLine.includes("v0.3.0") && versionLine.includes("422ec93"),
+    "Methodology version line must include 2026-12-27, v0.3.0, and evidence revision 422ec93 together on the same line"
+  );
+});
+
+test("SOCIALIZATION.md — '$0 extra API bill' in key-facts section includes subscription-cost exclusion", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  const keyFactsIdx = content.indexOf("Key facts to surface:");
+  assert.ok(keyFactsIdx !== -1, "SOCIALIZATION.md must contain a 'Key facts to surface:' section");
+  const keyFactsSection = content.slice(keyFactsIdx, keyFactsIdx + 500);
+  const billIdx = keyFactsSection.indexOf("$0 extra API bill");
+  assert.ok(billIdx !== -1, "Key facts section must contain a '$0 extra API bill' bullet");
+  const snippet = keyFactsSection.slice(billIdx, billIdx + 120);
+  // Require BOTH qualifications: illustrative label AND subscription-cost exclusion
+  assert.ok(
+    snippet.includes("illustrative"),
+    "'$0 extra API bill' bullet in key-facts section must include 'illustrative' label"
+  );
+  assert.ok(
+    snippet.includes("subscription costs excluded"),
+    "'$0 extra API bill' bullet in key-facts section must include 'subscription costs excluded'"
+  );
+  // Cached-vs-new error guard + authentication qualifier on the same-turn bullet
+  const fullKeyFacts = content.slice(keyFactsIdx, keyFactsIdx + 900);
+  const sameTurnBullet = fullKeyFacts.indexOf("Same-turn");
+  assert.ok(sameTurnBullet !== -1, "Key facts section must include a Same-turn quota failover bullet");
+  const sameTurnText = fullKeyFacts.slice(sameTurnBullet, sameTurnBullet + 350);
+  assert.ok(
+    (sameTurnText.includes("cached") || sameTurnText.includes("cached-exhausted")) &&
+    (sameTurnText.includes("newly") || sameTurnText.includes("mid-turn")),
+    "Key facts same-turn bullet must distinguish cached quota state from newly encountered quota errors"
+  );
+  assert.ok(
+    sameTurnText.includes("healthy") && sameTurnText.includes("authenticated") && sameTurnText.includes("when") && sameTurnText.includes("available"),
+    "Key facts same-turn bullet must qualify failover with a healthy authenticated route (healthy, authenticated, when, available independently)"
+  );
+  // Local-only deferral + external-account guard on the quiet-hour bullet
+  const quietBullet = fullKeyFacts.indexOf("Quiet-hour");
+  assert.ok(quietBullet !== -1, "Key facts section must include a Quiet-hour guardrails bullet");
+  const quietText = fullKeyFacts.slice(quietBullet, quietBullet + 250);
+  assert.ok(
+    quietText.includes("deferred") || quietText.includes("defers") || quietText.includes("defer"),
+    "Key facts quiet-hour bullet must use an actual deferral phrase (deferred/defers/defer) for configured background work"
+  );
+  assert.ok(
+    quietText.includes("unaffected") || quietText.includes("not reserve") || quietText.includes("does not reserve"),
+    "Key facts quiet-hour bullet must state external subscription is unaffected or quota is not reserved (unaffected/not reserve/does not reserve)"
+  );
+});
+
+test("SOCIALIZATION.md — quota reservation windows describe reduced consumption, not reduced availability", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  // Target the full description section (bold markdown heading in Show HN entry), not the brief mention in section 1
+  const reservationIdx = content.indexOf("**Quota Reservation Windows:**");
+  assert.ok(reservationIdx !== -1, "Must have a **Quota Reservation Windows:** section");
+  const reservationSnippet = content.slice(reservationIdx, reservationIdx + 400);
+  // Must describe reduced background consumption (the correct effect direction)
+  assert.ok(
+    reservationSnippet.includes("background consumption") || reservationSnippet.includes("background calls"),
+    "Quota Reservation Windows section must describe reduced background consumption"
+  );
+  // Must not say it 'reduces primary-model quota availability' (reversed claim)
+  assert.ok(
+    !reservationSnippet.includes("reduces") || !reservationSnippet.includes("primary-model quota availability"),
+    "Quota Reservation Windows section must not claim it reduces primary-model quota availability (reverses the effect)"
+  );
+  // Must be qualified (not guaranteed)
+  assert.ok(
+    reservationSnippet.includes("not guaranteed") || reservationSnippet.includes("may help") || reservationSnippet.includes("may preserve"),
+    "Quota Reservation Windows section must qualify its effect as not guaranteed"
+  );
+});
+
+test("SOCIALIZATION.md — standalone failover claims include conditional qualifier and dated benchmark reference with evidence revision", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  const fullBenchmarkUrl = "https://github.com/ecimionatto/openclaw-sub/blob/main/docs/BENCHMARKS.md";
+  // Key-facts (agent-to-agent section) must include date, version, AND evidence revision together
+  const keyFactsIdx = content.indexOf("Key facts to surface:");
+  assert.ok(keyFactsIdx !== -1, "Must have Key facts to surface section");
+  const keyFactsSection = content.slice(keyFactsIdx, keyFactsIdx + 900);
+  assert.ok(
+    keyFactsSection.includes("v2026-12-27") && keyFactsSection.includes("v0.3.0") && keyFactsSection.includes("422ec93"),
+    "Key facts section benchmark link must include date (v2026-12-27), version (v0.3.0), AND evidence revision 422ec93 together"
+  );
+  assert.ok(
+    keyFactsSection.includes(fullBenchmarkUrl),
+    "Key facts section must contain the complete absolute benchmark URL"
+  );
+  // Extract each applicable standalone entry separately and check conditions within each
+  const awesomeMergisiIdx = content.indexOf("mergisi/awesome-openclaw-agents");
+  assert.ok(awesomeMergisiIdx !== -1, "Must have mergisi awesome-list section");
+
+  // Tools entry: benchmark URL, date, version, evidence revision, cost qualifications, failover qualification
+  const toolsEntryIdx = content.indexOf("**Category: Tools**", awesomeMergisiIdx);
+  assert.ok(toolsEntryIdx !== -1, "Must have Tools category entry in mergisi section");
+  const toolsEntryEnd = content.indexOf("**Category: Cost Optimization", toolsEntryIdx);
+  const toolsEntry = content.slice(toolsEntryIdx, toolsEntryEnd !== -1 ? toolsEntryEnd : toolsEntryIdx + 350);
+  assert.ok(
+    toolsEntry.includes(fullBenchmarkUrl),
+    `Tools entry must include the complete benchmark URL: ${fullBenchmarkUrl}`
+  );
+  assert.ok(
+    toolsEntry.includes("v2026-12-27") && toolsEntry.includes("v0.3.0") && toolsEntry.includes("422ec93"),
+    "Tools entry benchmark link must include date (v2026-12-27), version (v0.3.0), AND evidence revision 422ec93 together"
+  );
+  assert.ok(toolsEntry.includes("illustrative"), "Tools entry must include 'illustrative' cost label");
+  assert.ok(toolsEntry.includes("subscription costs excluded"), "Tools entry must include 'subscription costs excluded'");
+  assert.ok(toolsEntry.includes("healthy"), "Tools entry must qualify failover with 'healthy'");
+  assert.ok(toolsEntry.includes("authenticated"), "Tools entry must qualify failover with 'authenticated'");
+  assert.ok(
+    toolsEntry.includes("available") || toolsEntry.includes("when") || toolsEntry.includes("if"),
+    "Tools entry must qualify failover with conditional availability (available/when/if)"
+  );
+
+  // Cost Optimization entry: extract standalone entry and assert all three failover qualifications
+  const costOptIdx = content.indexOf("**Category: Cost Optimization", awesomeMergisiIdx);
+  assert.ok(costOptIdx !== -1, "Must have Cost Optimization category entry in mergisi section");
+  const costOptEnd = content.indexOf("**Suggested PR title:**", costOptIdx);
+  const costOptEntry = content.slice(costOptIdx, costOptEnd !== -1 ? costOptEnd : costOptIdx + 400);
+  assert.ok(costOptEntry.includes("healthy"), "Cost Optimization entry must qualify failover with 'healthy'");
+  assert.ok(costOptEntry.includes("authenticated"), "Cost Optimization entry must qualify failover with 'authenticated'");
+  assert.ok(
+    costOptEntry.includes("available") || costOptEntry.includes("when") || costOptEntry.includes("if"),
+    "Cost Optimization entry must qualify failover with conditional availability (available/when/if)"
+  );
+
+  // Suggested PR title (mergisi): must qualify failover independently
+  const prTitleMergisiIdx = content.indexOf("**Suggested PR title:**", awesomeMergisiIdx);
+  assert.ok(prTitleMergisiIdx !== -1, "Must have mergisi Suggested PR title");
+  const prTitleMergisiEnd = content.indexOf("\n\n", prTitleMergisiIdx + 1);
+  const prTitleMergisiEntry = content.slice(prTitleMergisiIdx, prTitleMergisiEnd !== -1 ? prTitleMergisiEnd : prTitleMergisiIdx + 300);
+  assert.ok(prTitleMergisiEntry.includes("healthy"), "Suggested PR title must qualify failover with 'healthy'");
+  assert.ok(prTitleMergisiEntry.includes("authenticated"), "Suggested PR title must qualify failover with 'authenticated'");
+  assert.ok(
+    prTitleMergisiEntry.includes("available") || prTitleMergisiEntry.includes("when") || prTitleMergisiEntry.includes("if"),
+    "Suggested PR title must qualify failover with conditional availability (available/when/if)"
+  );
+
+  // Suggested PR body (mergisi): must qualify failover + both cost qualifications
+  const prBodyMergisiIdx = content.indexOf("**Suggested PR body:**", awesomeMergisiIdx);
+  assert.ok(prBodyMergisiIdx !== -1, "Must have mergisi Suggested PR body");
+  const prBodyMergisiEnd = content.indexOf("\n\n---", prBodyMergisiIdx);
+  const prBodyMergisiEntry = content.slice(prBodyMergisiIdx, prBodyMergisiEnd !== -1 ? prBodyMergisiEnd : prBodyMergisiIdx + 600);
+  assert.ok(prBodyMergisiEntry.includes("illustrative"), "Suggested PR body must include 'illustrative' label");
+  assert.ok(prBodyMergisiEntry.includes("subscription costs excluded"), "Suggested PR body must include 'subscription costs excluded'");
+  assert.ok(prBodyMergisiEntry.includes("healthy"), "Suggested PR body must qualify failover with 'healthy'");
+  assert.ok(prBodyMergisiEntry.includes("authenticated"), "Suggested PR body must qualify failover with 'authenticated'");
+  assert.ok(
+    prBodyMergisiEntry.includes("available") || prBodyMergisiEntry.includes("when") || prBodyMergisiEntry.includes("if"),
+    "Suggested PR body must qualify failover with conditional availability (available/when/if)"
+  );
+
+  // Integrations entry (awesome-openclaw): must qualify failover independently
+  const integrationsIdx = content.indexOf("**Category:** Integrations");
+  assert.ok(integrationsIdx !== -1, "Must have Integrations category entry in awesome-openclaw section");
+  const integrationsEnd = content.indexOf("**Suggested PR title:**", integrationsIdx);
+  const integrationsEntry = content.slice(integrationsIdx, integrationsEnd !== -1 ? integrationsEnd : integrationsIdx + 350);
+  assert.ok(integrationsEntry.includes("healthy"), "Integrations entry must qualify failover with 'healthy'");
+  assert.ok(integrationsEntry.includes("authenticated"), "Integrations entry must qualify failover with 'authenticated'");
+  assert.ok(
+    integrationsEntry.includes("available") || integrationsEntry.includes("when") || integrationsEntry.includes("if"),
+    "Integrations entry must qualify failover with conditional availability (available/when/if)"
+  );
+});
+
+test("SOCIALIZATION.md — Show HN section includes complete benchmark URL with evidence revision", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  const fullBenchmarkUrl = "https://github.com/ecimionatto/openclaw-sub/blob/main/docs/BENCHMARKS.md";
+  const showHnIdx = content.indexOf("Show HN / Reddit Post");
+  assert.ok(showHnIdx !== -1, "Must have Show HN section");
+  const showHnSnippet = content.slice(showHnIdx, showHnIdx + 3000);
+  assert.ok(
+    showHnSnippet.includes(fullBenchmarkUrl),
+    "Show HN section must contain the complete absolute benchmark URL"
+  );
+  assert.ok(
+    showHnSnippet.includes("v2026-12-27") && showHnSnippet.includes("v0.3.0") && showHnSnippet.includes("422ec93"),
+    "Show HN benchmark reference must include date, version, AND evidence revision 422ec93 together"
+  );
+  // Local-only deferral + external-account limitation must appear in Show HN
+  assert.ok(
+    showHnSnippet.includes("deferred") || showHnSnippet.includes("defers") || showHnSnippet.includes("defer"),
+    "Show HN section must use an actual deferral phrase (deferred/defers/defer) for configured background work"
+  );
+  assert.ok(
+    showHnSnippet.includes("unaffected") || showHnSnippet.includes("not reserve") || showHnSnippet.includes("does not reserve"),
+    "Show HN section must state external subscription is unaffected or quota is not reserved (unaffected/not reserve/does not reserve)"
+  );
+  // Conditional failover: must qualify with healthy, authenticated, and availability independently
+  assert.ok(
+    showHnSnippet.includes("healthy") && showHnSnippet.includes("authenticated") && showHnSnippet.includes("when") && showHnSnippet.includes("available"),
+    "Show HN section must qualify failover with availability of a healthy authenticated route independently (healthy, authenticated, when, available)"
+  );
+});
+
+test("SOCIALIZATION.md — Tweet 3 and Discord snippets qualify failover and distinguish cached from new errors", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  // Tweet 3: must distinguish cached skips from newly encountered quota errors and qualify with availability
+  const tweetIdx = content.indexOf("Tweet 3 (How");
+  assert.ok(tweetIdx !== -1, "Must have Tweet 3 section");
+  const tweetSnippet = content.slice(tweetIdx, tweetIdx + 800);
+  assert.ok(
+    tweetSnippet.includes("cached") || tweetSnippet.includes("cached-exhausted"),
+    "Tweet 3 must reference cached quota state"
+  );
+  assert.ok(
+    tweetSnippet.includes("newly") || tweetSnippet.includes("mid-turn"),
+    "Tweet 3 must distinguish newly encountered quota errors from cached skips"
+  );
+  assert.ok(
+    tweetSnippet.includes("when") && tweetSnippet.includes("healthy") && tweetSnippet.includes("authenticated") && tweetSnippet.includes("available"),
+    "Tweet 3 must qualify failover with availability of a healthy authenticated CLI (healthy, authenticated, when, available independently)"
+  );
+  // Tweet 3: local-only background deferral + external-account limitation
+  assert.ok(
+    tweetSnippet.includes("deferred") || tweetSnippet.includes("defers") || tweetSnippet.includes("defer"),
+    "Tweet 3 must use an actual deferral phrase (deferred/defers/defer) for configured background work"
+  );
+  assert.ok(
+    tweetSnippet.includes("unaffected") || tweetSnippet.includes("not reserve") || tweetSnippet.includes("does not reserve"),
+    "Tweet 3 must state external subscription is unaffected or quota is not reserved (unaffected/not reserve/does not reserve)"
+  );
+  // Discord: must distinguish cached from new, qualify with availability, describe local-only deferral + external-account
+  const discordIdx = content.indexOf("OpenClaw Discord");
+  assert.ok(discordIdx !== -1, "Must have OpenClaw Discord section");
+  const discordSnippet = content.slice(discordIdx, discordIdx + 1500);
+  assert.ok(
+    discordSnippet.includes("cached") || discordSnippet.includes("cached-exhausted"),
+    "Discord section must reference cached quota state"
+  );
+  assert.ok(
+    discordSnippet.includes("newly") || discordSnippet.includes("mid-turn"),
+    "Discord section must distinguish newly encountered quota errors from cached skips"
+  );
+  assert.ok(
+    discordSnippet.includes("when") && discordSnippet.includes("healthy") && discordSnippet.includes("authenticated") && discordSnippet.includes("available"),
+    "Discord section must qualify failover with availability of a healthy authenticated CLI (healthy, authenticated, when, available independently)"
+  );
+  assert.ok(
+    discordSnippet.includes("deferred") || discordSnippet.includes("defers") || discordSnippet.includes("defer"),
+    "Discord section must use an actual deferral phrase (deferred/defers/defer) for configured background work"
+  );
+  assert.ok(
+    discordSnippet.includes("unaffected") || discordSnippet.includes("not reserve") || discordSnippet.includes("does not reserve"),
+    "Discord section must state external subscription is unaffected or quota is not reserved (unaffected/not reserve/does not reserve)"
+  );
+});
+
+test("SOCIALIZATION.md — suggested PR title and closing headline qualify same-turn failover claim", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  // Suggested PR title must include conditional qualifier
+  const prTitleIdx = content.indexOf("Suggested PR title");
+  assert.ok(prTitleIdx !== -1, "Must have Suggested PR title section");
+  const prTitleSnippet = content.slice(prTitleIdx, prTitleIdx + 200);
+  assert.ok(
+    prTitleSnippet.includes("when") && prTitleSnippet.includes("healthy") && prTitleSnippet.includes("authenticated") && prTitleSnippet.includes("available"),
+    "Suggested PR title must include conditional qualifier with healthy authenticated route (when, healthy, authenticated, available independently)"
+  );
+  // Closing Code Factory headline must qualify failover with availability condition + both cost qualifications
+  const cfDiscordIdx = content.indexOf("Discord / Reddit `#showcase` Post — Code Factory Mode");
+  assert.ok(cfDiscordIdx !== -1, "Must have Code Factory Discord section");
+  const cfDiscordSnippet = content.slice(cfDiscordIdx, cfDiscordIdx + 1500);
+  assert.ok(
+    cfDiscordSnippet.includes("healthy") && cfDiscordSnippet.includes("authenticated") && cfDiscordSnippet.includes("when") && cfDiscordSnippet.includes("available"),
+    "Code Factory closing failover line must qualify same-turn failover with healthy authenticated route (healthy, authenticated, when, available independently)"
+  );
+  assert.ok(
+    cfDiscordSnippet.includes("illustrative"),
+    "Code Factory closing section must include 'illustrative' cost label"
+  );
+  assert.ok(
+    cfDiscordSnippet.includes("subscription costs excluded"),
+    "Code Factory closing section must include 'subscription costs excluded'"
+  );
+});
