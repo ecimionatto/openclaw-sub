@@ -9866,8 +9866,8 @@ test("SOCIALIZATION.md — Cooldown Fast-Skip snippet uses 'same-turn' and no ba
   assert.ok(!content.includes("0ms quota failover"), 'No "0ms quota failover" unqualified claim should remain in SOCIALIZATION.md');
   // Conditional failover: must qualify with availability of a healthy authenticated route
   assert.ok(
-    cooldownSnippet.includes("when") && cooldownSnippet.includes("authenticated") && (cooldownSnippet.includes("healthy") || cooldownSnippet.includes("available")),
-    "Cooldown Fast-Skip section must qualify failover with availability of a healthy authenticated route"
+    cooldownSnippet.includes("healthy") && cooldownSnippet.includes("authenticated") && cooldownSnippet.includes("when") && cooldownSnippet.includes("available"),
+    "Cooldown Fast-Skip section must qualify failover with availability of a healthy authenticated route (healthy, authenticated, when, available independently)"
   );
   // Distinguish cached skips from newly encountered quota errors
   assert.ok(
@@ -9925,20 +9925,20 @@ test("SOCIALIZATION.md — '$0 extra API bill' in key-facts section includes sub
     "Key facts same-turn bullet must distinguish cached quota state from newly encountered quota errors"
   );
   assert.ok(
-    sameTurnText.includes("authenticated"),
-    "Key facts same-turn bullet must qualify failover with an authenticated route"
+    sameTurnText.includes("healthy") && sameTurnText.includes("authenticated") && sameTurnText.includes("when") && sameTurnText.includes("available"),
+    "Key facts same-turn bullet must qualify failover with a healthy authenticated route (healthy, authenticated, when, available independently)"
   );
   // Local-only deferral + external-account guard on the quiet-hour bullet
   const quietBullet = fullKeyFacts.indexOf("Quiet-hour");
   assert.ok(quietBullet !== -1, "Key facts section must include a Quiet-hour guardrails bullet");
   const quietText = fullKeyFacts.slice(quietBullet, quietBullet + 250);
   assert.ok(
-    quietText.includes("locally") || quietText.includes("local"),
-    "Key facts quiet-hour bullet must describe background calls as deferred locally"
+    quietText.includes("background") && quietText.includes("locally"),
+    "Key facts quiet-hour bullet must describe background calls as deferred locally (phrase: background + locally)"
   );
   assert.ok(
-    quietText.includes("external") || quietText.includes("unaffected"),
-    "Key facts quiet-hour bullet must state external subscription account is unaffected"
+    quietText.includes("external subscription"),
+    "Key facts quiet-hour bullet must state external subscription account/quota is unaffected (phrase: external subscription)"
   );
 });
 
@@ -10010,6 +10010,11 @@ test("SOCIALIZATION.md — standalone failover claims include conditional qualif
     prBodySnippet.includes("subscription costs excluded"),
     "Suggested PR body must include 'subscription costs excluded'"
   );
+  // Awesome-list entry must qualify failover with healthy, authenticated, and availability independently
+  assert.ok(
+    awesomeSnippet.includes("healthy") && awesomeSnippet.includes("authenticated") && awesomeSnippet.includes("when") && awesomeSnippet.includes("available"),
+    "Awesome-list section must qualify failover with availability of a healthy authenticated route independently (healthy, authenticated, when, available)"
+  );
 });
 
 test("SOCIALIZATION.md — Show HN section includes complete benchmark URL with evidence revision", () => {
@@ -10028,12 +10033,17 @@ test("SOCIALIZATION.md — Show HN section includes complete benchmark URL with 
   );
   // Local-only deferral + external-account limitation must appear in Show HN
   assert.ok(
-    showHnSnippet.includes("locally") || showHnSnippet.includes("local"),
-    "Show HN section must describe background quota calls as deferred locally"
+    showHnSnippet.includes("background") && showHnSnippet.includes("locally"),
+    "Show HN section must describe background calls as deferred locally (phrase: background + locally)"
   );
   assert.ok(
-    showHnSnippet.includes("external") || showHnSnippet.includes("unaffected"),
-    "Show HN section must state external subscription account usage is unaffected"
+    showHnSnippet.toLowerCase().includes("external subscription"),
+    "Show HN section must state external subscription account/quota is unaffected (phrase: external subscription)"
+  );
+  // Conditional failover: must qualify with healthy, authenticated, and availability independently
+  assert.ok(
+    showHnSnippet.includes("healthy") && showHnSnippet.includes("authenticated") && showHnSnippet.includes("when") && showHnSnippet.includes("available"),
+    "Show HN section must qualify failover with availability of a healthy authenticated route independently (healthy, authenticated, when, available)"
   );
 });
 
@@ -10052,17 +10062,17 @@ test("SOCIALIZATION.md — Tweet 3 and Discord snippets qualify failover and dis
     "Tweet 3 must distinguish newly encountered quota errors from cached skips"
   );
   assert.ok(
-    tweetSnippet.includes("when") && tweetSnippet.includes("authenticated") && (tweetSnippet.includes("available") || tweetSnippet.includes("healthy")),
-    "Tweet 3 must qualify failover with availability of a healthy authenticated CLI"
+    tweetSnippet.includes("when") && tweetSnippet.includes("healthy") && tweetSnippet.includes("authenticated") && tweetSnippet.includes("available"),
+    "Tweet 3 must qualify failover with availability of a healthy authenticated CLI (healthy, authenticated, when, available independently)"
   );
   // Tweet 3: local-only background deferral + external-account limitation
   assert.ok(
-    tweetSnippet.includes("locally") || tweetSnippet.includes("local"),
-    "Tweet 3 must describe background calls as deferred locally"
+    tweetSnippet.includes("background") && tweetSnippet.includes("locally"),
+    "Tweet 3 must describe background calls as deferred locally (phrase: background + locally)"
   );
   assert.ok(
-    tweetSnippet.includes("external") || tweetSnippet.includes("unaffected"),
-    "Tweet 3 must state external subscription account is unaffected"
+    tweetSnippet.includes("external subscription"),
+    "Tweet 3 must state external subscription account is unaffected (phrase: external subscription)"
   );
   // Discord: must distinguish cached from new, qualify with availability, describe local-only deferral + external-account
   const discordIdx = content.indexOf("OpenClaw Discord");
@@ -10077,16 +10087,16 @@ test("SOCIALIZATION.md — Tweet 3 and Discord snippets qualify failover and dis
     "Discord section must distinguish newly encountered quota errors from cached skips"
   );
   assert.ok(
-    discordSnippet.includes("when") && discordSnippet.includes("authenticated") && (discordSnippet.includes("available") || discordSnippet.includes("healthy")),
-    "Discord section must qualify failover with availability of a healthy authenticated CLI"
+    discordSnippet.includes("when") && discordSnippet.includes("healthy") && discordSnippet.includes("authenticated") && discordSnippet.includes("available"),
+    "Discord section must qualify failover with availability of a healthy authenticated CLI (healthy, authenticated, when, available independently)"
   );
   assert.ok(
-    discordSnippet.includes("locally") || discordSnippet.includes("local"),
-    "Discord section must describe background quota deferral as local-only"
+    discordSnippet.includes("background") && discordSnippet.includes("locally"),
+    "Discord section must describe background calls as deferred locally (phrase: background + locally)"
   );
   assert.ok(
-    discordSnippet.includes("external") || discordSnippet.includes("unaffected"),
-    "Discord section must state external subscription account is unaffected"
+    discordSnippet.includes("external subscription"),
+    "Discord section must state external subscription account/quota is unaffected (phrase: external subscription)"
   );
 });
 
@@ -10097,17 +10107,16 @@ test("SOCIALIZATION.md — suggested PR title and closing headline qualify same-
   assert.ok(prTitleIdx !== -1, "Must have Suggested PR title section");
   const prTitleSnippet = content.slice(prTitleIdx, prTitleIdx + 200);
   assert.ok(
-    prTitleSnippet.includes("when") && prTitleSnippet.includes("authenticated") && prTitleSnippet.includes("available"),
-    "Suggested PR title must include conditional qualifier with authenticated route (when ... authenticated ... available)"
+    prTitleSnippet.includes("when") && prTitleSnippet.includes("healthy") && prTitleSnippet.includes("authenticated") && prTitleSnippet.includes("available"),
+    "Suggested PR title must include conditional qualifier with healthy authenticated route (when, healthy, authenticated, available independently)"
   );
   // Closing Code Factory headline must qualify failover with availability condition + both cost qualifications
   const cfDiscordIdx = content.indexOf("Discord / Reddit `#showcase` Post — Code Factory Mode");
   assert.ok(cfDiscordIdx !== -1, "Must have Code Factory Discord section");
   const cfDiscordSnippet = content.slice(cfDiscordIdx, cfDiscordIdx + 1500);
   assert.ok(
-    cfDiscordSnippet.includes("same-turn quota failover when") ||
-    (cfDiscordSnippet.includes("same-turn") && cfDiscordSnippet.includes("when") && cfDiscordSnippet.includes("available")),
-    "Code Factory closing failover line must qualify same-turn failover with availability condition"
+    cfDiscordSnippet.includes("healthy") && cfDiscordSnippet.includes("authenticated") && cfDiscordSnippet.includes("when") && cfDiscordSnippet.includes("available"),
+    "Code Factory closing failover line must qualify same-turn failover with healthy authenticated route (healthy, authenticated, when, available independently)"
   );
   assert.ok(
     cfDiscordSnippet.includes("illustrative"),
