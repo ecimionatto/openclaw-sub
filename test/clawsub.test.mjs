@@ -9937,17 +9937,22 @@ test("SOCIALIZATION.md — quota reservation windows describe reduced consumptio
   );
 });
 
-test("SOCIALIZATION.md — standalone failover claims include conditional qualifier and dated benchmark reference", () => {
+test("SOCIALIZATION.md — standalone failover claims include conditional qualifier and dated benchmark reference with evidence revision", () => {
   const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
-  // Key-facts (agent-to-agent section) must include dated methodology reference
+  const fullBenchmarkUrl = "https://github.com/ecimionatto/openclaw-sub/blob/main/docs/BENCHMARKS.md";
+  // Key-facts (agent-to-agent section) must include date, version, AND evidence revision together
   const keyFactsIdx = content.indexOf("Key facts to surface:");
   assert.ok(keyFactsIdx !== -1, "Must have Key facts to surface section");
-  const keyFactsSection = content.slice(keyFactsIdx, keyFactsIdx + 600);
+  const keyFactsSection = content.slice(keyFactsIdx, keyFactsIdx + 900);
   assert.ok(
-    keyFactsSection.includes("v2026-12-27") || keyFactsSection.includes("v0.3.0"),
-    "Key facts section benchmark link must include dated version/evidence reference"
+    keyFactsSection.includes("v2026-12-27") && keyFactsSection.includes("v0.3.0") && keyFactsSection.includes("422ec93"),
+    "Key facts section benchmark link must include date (v2026-12-27), version (v0.3.0), AND evidence revision 422ec93 together"
   );
-  // Awesome-list entry (mergisi category) must include benchmark URL and dated reference
+  assert.ok(
+    keyFactsSection.includes(fullBenchmarkUrl),
+    "Key facts section must contain the complete absolute benchmark URL"
+  );
+  // Awesome-list entry must include benchmark URL, date, version, AND evidence revision
   const awesomeIdx = content.indexOf("mergisi/awesome-openclaw-agents");
   assert.ok(awesomeIdx !== -1, "Must have mergisi awesome-list section");
   const awesomeSnippet = content.slice(awesomeIdx, awesomeIdx + 1200);
@@ -9956,15 +9961,93 @@ test("SOCIALIZATION.md — standalone failover claims include conditional qualif
     "Awesome-list section must include a BENCHMARKS.md reference"
   );
   assert.ok(
-    awesomeSnippet.includes("v2026-12-27") || awesomeSnippet.includes("v0.3.0"),
-    "Awesome-list section must include a dated version reference"
+    awesomeSnippet.includes("v2026-12-27") && awesomeSnippet.includes("v0.3.0") && awesomeSnippet.includes("422ec93"),
+    "Awesome-list section must include date (v2026-12-27), version (v0.3.0), AND evidence revision 422ec93 together"
   );
-  // Awesome-list PR body must include illustrative cost qualification
+  // Awesome-list PR body must include BOTH cost qualifications
   const prBodyIdx = content.indexOf("Suggested PR body");
   assert.ok(prBodyIdx !== -1, "Must have a Suggested PR body section");
-  const prBodySnippet = content.slice(prBodyIdx, prBodyIdx + 400);
+  const prBodySnippet = content.slice(prBodyIdx, prBodyIdx + 500);
+  assert.ok(prBodySnippet.includes("illustrative"), "Suggested PR body must include 'illustrative' label");
   assert.ok(
-    prBodySnippet.includes("illustrative") || prBodySnippet.includes("subscription costs excluded"),
-    "Suggested PR body must include illustrative cost qualification or subscription-cost exclusion"
+    prBodySnippet.includes("subscription costs excluded"),
+    "Suggested PR body must include 'subscription costs excluded'"
+  );
+});
+
+test("SOCIALIZATION.md — Show HN section includes complete benchmark URL with evidence revision", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  const fullBenchmarkUrl = "https://github.com/ecimionatto/openclaw-sub/blob/main/docs/BENCHMARKS.md";
+  const showHnIdx = content.indexOf("Show HN / Reddit Post");
+  assert.ok(showHnIdx !== -1, "Must have Show HN section");
+  const showHnSnippet = content.slice(showHnIdx, showHnIdx + 3000);
+  assert.ok(
+    showHnSnippet.includes(fullBenchmarkUrl),
+    "Show HN section must contain the complete absolute benchmark URL"
+  );
+  assert.ok(
+    showHnSnippet.includes("v2026-12-27") && showHnSnippet.includes("v0.3.0") && showHnSnippet.includes("422ec93"),
+    "Show HN benchmark reference must include date, version, AND evidence revision 422ec93 together"
+  );
+});
+
+test("SOCIALIZATION.md — Tweet 3 and Discord snippets qualify failover and distinguish cached from new errors", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  // Tweet 3: must distinguish cached skips from newly encountered quota errors and qualify with availability
+  const tweetIdx = content.indexOf("Tweet 3 (How");
+  assert.ok(tweetIdx !== -1, "Must have Tweet 3 section");
+  const tweetSnippet = content.slice(tweetIdx, tweetIdx + 500);
+  assert.ok(
+    tweetSnippet.includes("cached") || tweetSnippet.includes("cached-exhausted"),
+    "Tweet 3 must reference cached quota state"
+  );
+  assert.ok(
+    tweetSnippet.includes("newly") || tweetSnippet.includes("mid-turn"),
+    "Tweet 3 must distinguish newly encountered quota errors from cached skips"
+  );
+  assert.ok(
+    tweetSnippet.includes("when") && (tweetSnippet.includes("available") || tweetSnippet.includes("healthy")),
+    "Tweet 3 must qualify failover with availability of a healthy authenticated CLI"
+  );
+  // Discord: must distinguish cached from new, qualify with availability, describe local-only deferral
+  const discordIdx = content.indexOf("OpenClaw Discord");
+  assert.ok(discordIdx !== -1, "Must have OpenClaw Discord section");
+  const discordSnippet = content.slice(discordIdx, discordIdx + 1500);
+  assert.ok(
+    discordSnippet.includes("cached") || discordSnippet.includes("cached-exhausted"),
+    "Discord section must reference cached quota state"
+  );
+  assert.ok(
+    discordSnippet.includes("newly") || discordSnippet.includes("mid-turn"),
+    "Discord section must distinguish newly encountered quota errors from cached skips"
+  );
+  assert.ok(
+    discordSnippet.includes("when") && (discordSnippet.includes("available") || discordSnippet.includes("healthy")),
+    "Discord section must qualify failover with availability of a healthy authenticated CLI"
+  );
+  assert.ok(
+    discordSnippet.includes("locally") || discordSnippet.includes("local"),
+    "Discord section must describe background quota deferral as local-only"
+  );
+});
+
+test("SOCIALIZATION.md — suggested PR title and closing headline qualify same-turn failover claim", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  // Suggested PR title must include conditional qualifier
+  const prTitleIdx = content.indexOf("Suggested PR title");
+  assert.ok(prTitleIdx !== -1, "Must have Suggested PR title section");
+  const prTitleSnippet = content.slice(prTitleIdx, prTitleIdx + 200);
+  assert.ok(
+    prTitleSnippet.includes("when") && prTitleSnippet.includes("available"),
+    "Suggested PR title must include conditional qualifier (when ... available)"
+  );
+  // Closing Code Factory headline must qualify failover with availability condition
+  const cfDiscordIdx = content.indexOf("Discord / Reddit `#showcase` Post — Code Factory Mode");
+  assert.ok(cfDiscordIdx !== -1, "Must have Code Factory Discord section");
+  const cfDiscordSnippet = content.slice(cfDiscordIdx, cfDiscordIdx + 1500);
+  assert.ok(
+    cfDiscordSnippet.includes("same-turn quota failover when") ||
+    (cfDiscordSnippet.includes("same-turn") && cfDiscordSnippet.includes("when") && cfDiscordSnippet.includes("available")),
+    "Code Factory closing failover line must qualify same-turn failover with availability condition"
   );
 });
