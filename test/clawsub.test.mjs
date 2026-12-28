@@ -9854,3 +9854,36 @@ test("normalizeRoles: role with model:null in chain does not throw", () => {
   assert.ok(result.reviewer, "reviewer role must be present");
   assert.equal(result.reviewer.chainEntries[0].model, undefined, "model:null normalized to undefined");
 });
+
+// CS-96: docs accuracy guards
+test("SOCIALIZATION.md — failover described with 'same-turn' bounded language", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  assert.ok(
+    content.includes("same-turn"),
+    'SOCIALIZATION.md must use "same-turn" bounded failover language, not unqualified "0ms quota failover"'
+  );
+});
+
+test("SOCIALIZATION.md — links to BENCHMARKS.md for methodology", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  assert.ok(
+    content.includes("BENCHMARKS.md"),
+    "SOCIALIZATION.md must link to BENCHMARKS.md so readers can verify claims"
+  );
+});
+
+test("BENCHMARKS.md — has dated methodology version note", () => {
+  const content = fs.readFileSync(new URL("../docs/BENCHMARKS.md", import.meta.url), "utf8");
+  assert.ok(
+    content.includes("Methodology version") || content.includes("methodology version"),
+    "BENCHMARKS.md must include a dated methodology version note"
+  );
+});
+
+test("SOCIALIZATION.md — cost examples mention subscription costs excluded", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  assert.ok(
+    content.includes("subscription") && (content.includes("already pay") || content.includes("excluded") || content.includes("illustrative")),
+    "SOCIALIZATION.md must acknowledge subscription costs in cost framing"
+  );
+});

@@ -2,6 +2,8 @@
 
 Concrete numbers comparing three setups for running an always-on OpenClaw personal agent.
 
+> **Methodology version:** 2026-12-27 · `clawsub` v0.3.0 (branch `main` @ 422ec93). Numbers derived from the reproduction commands in the [Reproduction Commands](#reproduction-commands) section using the token heuristic `CHARS_PER_TOKEN = 4` from `src/savings.mjs`. API prices sourced from provider documentation as of this date; they may change. Subscription costs are not included in the savings estimate — see [Savings Estimate Disclosure](#savings-estimate-disclosure).
+
 ---
 
 ## 30-Day Workload Model
