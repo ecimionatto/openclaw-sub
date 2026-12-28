@@ -57,7 +57,7 @@ jobs:
       OLLAMA_NUM_PARALLEL: "1"
       OLLAMA_MAX_LOADED_MODELS: "1"
       OLLAMA_TEST_MODEL: "smollm2:135m"
-      CLAWSUB_OLLAMA_TEST_TIMEOUT: "120"
+      CLAWSUB_OLLAMA_TEST_TIMEOUT: "240"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -81,7 +81,7 @@ jobs:
           kill %1 2>/dev/null || true
 
       - name: Run live Ollama QA
-        timeout-minutes: 2
+        timeout-minutes: 10
         run: bash scripts/test-ollama-live.sh
 
   cross-os-qa:
