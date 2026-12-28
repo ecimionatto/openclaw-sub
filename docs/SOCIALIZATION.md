@@ -127,7 +127,7 @@ Ready-to-submit entries for community awesome-lists. Copy the entry for each lis
 **Category: Cost Optimization & Multi-Provider**
 
 ```markdown
-- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Replace metered API keys with your existing Claude/Codex/Gemini subscriptions. Chains `claude → codex → agy → ollama`, parses exact quota-reset timestamps, and fast-skips exhausted providers (cached state, no network call). Includes Code Factory Mode (loop-pack) for bounded autonomous PR workflows.
+- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Replace metered API keys with your existing Claude/Codex/Gemini subscriptions. Chains `claude → codex → agy → ollama`, parses exact quota-reset timestamps, fast-skips cached-exhausted CLIs (no network call), and routes to the next healthy authenticated provider within the same turn — when one is available. Includes Code Factory Mode (loop-pack) for bounded autonomous PR workflows.
 ```
 
 **Suggested PR title:** `feat: add openclaw-sub — quota failover (same-turn when healthy authenticated route available) + Code Factory on flat-rate subscriptions`

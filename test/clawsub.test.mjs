@@ -10006,9 +10006,17 @@ test("SOCIALIZATION.md — standalone failover claims include conditional qualif
     "Tools entry must qualify failover with conditional availability (available/when/if)"
   );
 
-  // Cost Optimization entry: verify it exists (no same-turn failover claim, so no availability guard needed)
+  // Cost Optimization entry: extract standalone entry and assert all three failover qualifications
   const costOptIdx = content.indexOf("**Category: Cost Optimization", awesomeMergisiIdx);
   assert.ok(costOptIdx !== -1, "Must have Cost Optimization category entry in mergisi section");
+  const costOptEnd = content.indexOf("**Suggested PR title:**", costOptIdx);
+  const costOptEntry = content.slice(costOptIdx, costOptEnd !== -1 ? costOptEnd : costOptIdx + 400);
+  assert.ok(costOptEntry.includes("healthy"), "Cost Optimization entry must qualify failover with 'healthy'");
+  assert.ok(costOptEntry.includes("authenticated"), "Cost Optimization entry must qualify failover with 'authenticated'");
+  assert.ok(
+    costOptEntry.includes("available") || costOptEntry.includes("when") || costOptEntry.includes("if"),
+    "Cost Optimization entry must qualify failover with conditional availability (available/when/if)"
+  );
 
   // Suggested PR title (mergisi): must qualify failover independently
   const prTitleMergisiIdx = content.indexOf("**Suggested PR title:**", awesomeMergisiIdx);
