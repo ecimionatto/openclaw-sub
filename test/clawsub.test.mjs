@@ -9855,35 +9855,44 @@ test("normalizeRoles: role with model:null in chain does not throw", () => {
   assert.equal(result.reviewer.chainEntries[0].model, undefined, "model:null normalized to undefined");
 });
 
-// CS-96: docs accuracy guards
-test("SOCIALIZATION.md — failover described with 'same-turn' bounded language", () => {
+// CS-96: docs accuracy guards — snippet-level checks that reject contradictory promises
+test("SOCIALIZATION.md — Cooldown Fast-Skip snippet uses 'same-turn' and no bare 'in 0ms' or '0ms quota failover' remains", () => {
   const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  const cooldownIdx = content.indexOf("Cooldown Fast-Skip");
+  assert.ok(cooldownIdx !== -1, "Must have a Cooldown Fast-Skip section");
+  const cooldownSnippet = content.slice(cooldownIdx, cooldownIdx + 400);
+  assert.ok(cooldownSnippet.includes("same-turn"), "Cooldown Fast-Skip section must use same-turn bounded language");
+  assert.ok(!content.includes("in 0ms"), 'No "in 0ms" unqualified claim should remain in SOCIALIZATION.md');
+  assert.ok(!content.includes("0ms quota failover"), 'No "0ms quota failover" unqualified claim should remain in SOCIALIZATION.md');
+});
+
+test("SOCIALIZATION.md — BENCHMARKS.md links are absolute GitHub URLs, not relative paths", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  assert.ok(!content.includes("](./BENCHMARKS.md)"), "SOCIALIZATION.md must not use relative ./BENCHMARKS.md links");
   assert.ok(
-    content.includes("same-turn"),
-    'SOCIALIZATION.md must use "same-turn" bounded failover language, not unqualified "0ms quota failover"'
+    content.includes("github.com/ecimionatto/openclaw-sub") && content.includes("BENCHMARKS.md"),
+    "SOCIALIZATION.md must link to BENCHMARKS.md via absolute GitHub URL"
   );
 });
 
-test("SOCIALIZATION.md — links to BENCHMARKS.md for methodology", () => {
-  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
-  assert.ok(
-    content.includes("BENCHMARKS.md"),
-    "SOCIALIZATION.md must link to BENCHMARKS.md so readers can verify claims"
-  );
-});
-
-test("BENCHMARKS.md — has dated methodology version note", () => {
+test("BENCHMARKS.md — methodology version note contains a YYYY-MM-DD date and version string", () => {
   const content = fs.readFileSync(new URL("../docs/BENCHMARKS.md", import.meta.url), "utf8");
-  assert.ok(
-    content.includes("Methodology version") || content.includes("methodology version"),
-    "BENCHMARKS.md must include a dated methodology version note"
-  );
+  const versionLine = content.split("\n").find(l => l.includes("Methodology version") || l.includes("methodology version"));
+  assert.ok(versionLine, "BENCHMARKS.md must include a methodology version note");
+  assert.match(versionLine, /\d{4}-\d{2}-\d{2}/, "Methodology version note must include a YYYY-MM-DD date");
+  assert.match(versionLine, /v\d+\.\d+\.\d+/, "Methodology version note must include a semver version string");
 });
 
-test("SOCIALIZATION.md — cost examples mention subscription costs excluded", () => {
+test("SOCIALIZATION.md — '$0 extra API bill' in key-facts section includes subscription-cost exclusion", () => {
   const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  const keyFactsIdx = content.indexOf("Key facts to surface:");
+  assert.ok(keyFactsIdx !== -1, "SOCIALIZATION.md must contain a 'Key facts to surface:' section");
+  const keyFactsSection = content.slice(keyFactsIdx, keyFactsIdx + 500);
+  const billIdx = keyFactsSection.indexOf("$0 extra API bill");
+  assert.ok(billIdx !== -1, "Key facts section must contain a '$0 extra API bill' bullet");
+  const snippet = keyFactsSection.slice(billIdx, billIdx + 100);
   assert.ok(
-    content.includes("subscription") && (content.includes("already pay") || content.includes("excluded") || content.includes("illustrative")),
-    "SOCIALIZATION.md must acknowledge subscription costs in cost framing"
+    snippet.includes("illustrative") || snippet.includes("subscription costs excluded"),
+    "'$0 extra API bill' bullet in key-facts section must include illustrative label or subscription-cost exclusion"
   );
 });

@@ -77,8 +77,8 @@ When I switched my agent from API keys to subscription CLIs, I ran into three re
 I extracted our production setup into **`openclaw-sub` (`clawsub`)** — a zero-dependency Node CLI that configures OpenClaw to run entirely on subscription CLIs:
 
 - **One-command bootstrap:** `npx openclaw-sub init --chain claude,codex,agy --probe`
-- **Cooldown Fast-Skip (same-turn failover):** Parses `resets 6:50pm` or multi-day weekly resets (`resets Nov 28, 10:00am`), records `cooldownUntil`, and routes straight to the next CLI without a network call when the quota window is cached as active. For a newly exhausted provider (quota error arrives mid-turn), `clawsub` detects the error and completes the turn via the next healthy authenticated CLI — same turn, no manual wait. See [BENCHMARKS.md](./BENCHMARKS.md) for reproducible methodology and numbers.
-- **Quota Reservation Windows:** Pauses background `[OpenClaw heartbeat poll]` turns during `23:00–08:00` and `06:30–08:45` / `19:00–21:30` so scheduled briefings and live chats always have primary-model quota.
+- **Cooldown Fast-Skip (same-turn failover):** Parses `resets 6:50pm` or multi-day weekly resets (`resets Nov 28, 10:00am`), records `cooldownUntil`, and routes straight to the next CLI without a network call when the quota window is cached as active. For a newly exhausted provider (quota error arrives mid-turn), `clawsub` detects the error and completes the turn via the next healthy authenticated CLI — same turn, no manual wait. See [BENCHMARKS.md](https://github.com/ecimionatto/openclaw-sub/blob/main/docs/BENCHMARKS.md) for reproducible methodology and numbers.
+- **Quota Reservation Windows:** Pauses background `[OpenClaw heartbeat poll]` turns during `23:00–08:00` and `06:30–08:45` / `19:00–21:30`, deferring those calls locally. External subscription account usage is unaffected; this reduces (but does not guarantee) primary-model quota availability for briefings.
 - **`clawsub doctor`:** Catches TUI permission prompt traps, expired OAuth logins, and single-subscription setups missing a free-tier fallback.
 
 GitHub (MIT, zero npm dependencies): https://github.com/ecimionatto/openclaw-sub
@@ -97,7 +97,7 @@ If you already pay for Claude Pro/Max, ChatGPT Plus/Pro, or Google AI / Antigrav
 
 **What it solves:**
 - **Automatic multi-CLI failover:** Chains `claude` → `codex` → `agy` (or `ollama`). When your primary subscription hits a 5-hour or weekly cap, `clawsub` parses the exact reset time (`resets 6:50pm`), fast-skips the exhausted CLI without a network call, and routes the turn to your fallback within the same turn.
-- **No more overnight heartbeat drain:** Built-in quiet hours (`23:00–08:00`) + quota-reservation windows (`06:30–08:45`, `19:00–21:30`) so background heartbeats immediately return `NO_REPLY` instead of burning your 5-hour window before your morning standup.
+- **Overnight heartbeat management:** Built-in quiet hours (`23:00–08:00`) + quota-reservation windows (`06:30–08:45`, `19:00–21:30`) cause background heartbeats to return `NO_REPLY` during those windows, reducing primary-model consumption before your standup. Background calls are deferred locally; external subscription account usage is unaffected.
 - **Headless TUI doctor (`clawsub doctor`):** Detects interactive permission prompt traps (like out-of-workspace reads in `agy`) before they hang a background turn.
 
 **Try it:**
@@ -127,13 +127,13 @@ Ready-to-submit entries for community awesome-lists. Copy the entry for each lis
 **Category: Cost Optimization & Multi-Provider**
 
 ```markdown
-- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Replace metered API keys with your existing Claude/Codex/Gemini subscriptions. Chains `claude → codex → agy → ollama`, parses exact quota-reset timestamps, and skips exhausted providers in 0ms. Includes Code Factory Mode (loop-pack) for bounded autonomous PR workflows.
+- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Replace metered API keys with your existing Claude/Codex/Gemini subscriptions. Chains `claude → codex → agy → ollama`, parses exact quota-reset timestamps, and fast-skips exhausted providers (cached state, no network call). Includes Code Factory Mode (loop-pack) for bounded autonomous PR workflows.
 ```
 
-**Suggested PR title:** `feat: add openclaw-sub — 0ms quota failover + Code Factory on flat-rate subscriptions`
+**Suggested PR title:** `feat: add openclaw-sub — same-turn quota failover + Code Factory on flat-rate subscriptions`
 
 **Suggested PR body:**
-> `openclaw-sub` (`clawsub`) runs OpenClaw 24/7 on the flat-rate AI subscriptions you already pay for — no extra per-token billing. It chains `claude → codex → agy/gemini → ollama`, reads each CLI's exact quota-reset timestamp, and fails over in 0ms with a cross-model context baton so the next provider picks up mid-task. Code Factory Mode (`loop-pack`) adds a task queue, blind reviewer, and severity/green-lane gate for autonomous bounded PR workflows. Zero npm runtime dependencies; `npx openclaw-sub` starts instantly.
+> `openclaw-sub` (`clawsub`) runs OpenClaw 24/7 on the flat-rate AI subscriptions you already pay for — no extra per-token billing. It chains `claude → codex → agy/gemini → ollama`, reads each CLI's exact quota-reset timestamp, and fast-fails over (same-turn) with a cross-model context baton so the next provider picks up mid-task. Code Factory Mode (`loop-pack`) adds a task queue, blind reviewer, and severity/green-lane gate for autonomous bounded PR workflows. Zero npm runtime dependencies; `npx openclaw-sub` starts instantly.
 
 **Draft `Code Factory` `SOUL.md` template PR kit:**
 
@@ -178,13 +178,13 @@ clear a stale baton: `clawsub baton --clear`. I never restart a task from scratc
 **Category:** Integrations / Subscription CLIs
 
 ```markdown
-- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Zero-dependency CLI that runs OpenClaw 24/7 on flat-rate Claude/Codex/Gemini subscriptions with automatic 0ms quota failover, quiet-hours guardrails, and a cross-model session pass-down baton.
+- [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Zero-dependency CLI that runs OpenClaw 24/7 on flat-rate Claude/Codex/Gemini subscriptions with automatic same-turn quota failover, quiet-hours guardrails, and a cross-model session pass-down baton.
 ```
 
 **Suggested PR title:** `feat: add openclaw-sub — subscription CLI failover router for OpenClaw`
 
 **Suggested PR body:**
-> `openclaw-sub` (`clawsub`) lets any OpenClaw user replace metered API keys with their existing Claude Pro/Max, ChatGPT Plus/Pro, and Google AI subscriptions. It chains `claude → codex → agy`, parses exact quota-reset timestamps, and skips exhausted CLIs in 0ms. Zero npm runtime dependencies; ships a built-in `SKILL.md` for use inside OpenClaw itself.
+> `openclaw-sub` (`clawsub`) lets any OpenClaw user replace metered API keys with their existing Claude Pro/Max, ChatGPT Plus/Pro, and Google AI subscriptions. It chains `claude → codex → agy`, parses exact quota-reset timestamps, and fast-skips exhausted CLIs (cached state, no network call). Zero npm runtime dependencies; ships a built-in `SKILL.md` for use inside OpenClaw itself.
 
 ---
 
@@ -236,9 +236,9 @@ curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scrip
 ```
 
 Key facts to surface:
-- **$0 extra API bill** — uses existing Claude Pro/Max, ChatGPT Plus/Pro, and Google AI subscriptions via browser-OAuth CLIs (`claude`, `codex`, `agy`).
-- **Same-turn quota failover** — parses reset timestamps (`resets 6:50pm`, `resets Nov 28, 10:00am`), fast-skips cached-exhausted CLIs without a network call, and completes mid-turn quota errors via the next healthy CLI. See [BENCHMARKS.md](./BENCHMARKS.md) for methodology.
-- **Quiet-hour guardrails** — `23:00–08:00` heartbeats return `NO_REPLY`; quota-reservation windows protect morning standups.
+- **$0 extra API bill** (illustrative — subscription costs excluded) — uses existing Claude Pro/Max, ChatGPT Plus/Pro, and Google AI subscriptions via browser-OAuth CLIs (`claude`, `codex`, `agy`).
+- **Same-turn quota failover** — parses reset timestamps (`resets 6:50pm`, `resets Nov 28, 10:00am`), fast-skips cached-exhausted CLIs without a network call, and completes mid-turn quota errors via the next healthy CLI. See [BENCHMARKS.md](https://github.com/ecimionatto/openclaw-sub/blob/main/docs/BENCHMARKS.md) for methodology.
+- **Quiet-hour guardrails** — `23:00–08:00` heartbeats return `NO_REPLY`; quota-reservation windows reduce background consumption during morning standup windows (background calls deferred locally; external subscription quota unaffected).
 - **Ships an agent skill** — run `clawsub init --install-skill` (or `clawsub install-skill`) to drop a `SKILL.md` into `.agents/skills/clawsub/` so you can run `clawsub status` and `clawsub doctor` directly from agent turns.
 
 GitHub (MIT, zero npm runtime dependencies): https://github.com/ecimionatto/openclaw-sub
@@ -337,6 +337,6 @@ clawsub loop init
 clawsub eval metrics --log .clawsub-loop/worker.log
 ```
 
-The failover headline stays the same: $0 extra API bills, 0ms quota failover. Code Factory Mode is the loop on top.
+The failover headline stays the same: $0 extra API bills (illustrative — subscription costs excluded), same-turn quota failover. Code Factory Mode is the loop on top.
 
 ---
