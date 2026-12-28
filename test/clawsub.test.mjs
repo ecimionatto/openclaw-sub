@@ -9864,9 +9864,9 @@ test("SOCIALIZATION.md — Cooldown Fast-Skip snippet uses 'same-turn' and no ba
   assert.ok(cooldownSnippet.includes("same-turn"), "Cooldown Fast-Skip section must use same-turn bounded language");
   assert.ok(!content.includes("in 0ms"), 'No "in 0ms" unqualified claim should remain in SOCIALIZATION.md');
   assert.ok(!content.includes("0ms quota failover"), 'No "0ms quota failover" unqualified claim should remain in SOCIALIZATION.md');
-  // Conditional failover: must qualify with availability of a healthy route
+  // Conditional failover: must qualify with availability of a healthy authenticated route
   assert.ok(
-    cooldownSnippet.includes("when") && (cooldownSnippet.includes("healthy") || cooldownSnippet.includes("available")),
+    cooldownSnippet.includes("when") && cooldownSnippet.includes("authenticated") && (cooldownSnippet.includes("healthy") || cooldownSnippet.includes("available")),
     "Cooldown Fast-Skip section must qualify failover with availability of a healthy authenticated route"
   );
   // Distinguish cached skips from newly encountered quota errors
@@ -9887,12 +9887,14 @@ test("SOCIALIZATION.md — BENCHMARKS.md links are absolute GitHub URLs, not rel
   );
 });
 
-test("BENCHMARKS.md — methodology version note contains a YYYY-MM-DD date and version string", () => {
+test("BENCHMARKS.md — methodology version note asserts 2026-12-27, v0.3.0, and evidence revision 422ec93 together", () => {
   const content = fs.readFileSync(new URL("../docs/BENCHMARKS.md", import.meta.url), "utf8");
   const versionLine = content.split("\n").find(l => l.includes("Methodology version") || l.includes("methodology version"));
   assert.ok(versionLine, "BENCHMARKS.md must include a methodology version note");
-  assert.match(versionLine, /\d{4}-\d{2}-\d{2}/, "Methodology version note must include a YYYY-MM-DD date");
-  assert.match(versionLine, /v\d+\.\d+\.\d+/, "Methodology version note must include a semver version string");
+  assert.ok(
+    versionLine.includes("2026-12-27") && versionLine.includes("v0.3.0") && versionLine.includes("422ec93"),
+    "Methodology version line must include 2026-12-27, v0.3.0, and evidence revision 422ec93 together on the same line"
+  );
 });
 
 test("SOCIALIZATION.md — '$0 extra API bill' in key-facts section includes subscription-cost exclusion", () => {
@@ -9911,6 +9913,32 @@ test("SOCIALIZATION.md — '$0 extra API bill' in key-facts section includes sub
   assert.ok(
     snippet.includes("subscription costs excluded"),
     "'$0 extra API bill' bullet in key-facts section must include 'subscription costs excluded'"
+  );
+  // Cached-vs-new error guard + authentication qualifier on the same-turn bullet
+  const fullKeyFacts = content.slice(keyFactsIdx, keyFactsIdx + 900);
+  const sameTurnBullet = fullKeyFacts.indexOf("Same-turn");
+  assert.ok(sameTurnBullet !== -1, "Key facts section must include a Same-turn quota failover bullet");
+  const sameTurnText = fullKeyFacts.slice(sameTurnBullet, sameTurnBullet + 350);
+  assert.ok(
+    (sameTurnText.includes("cached") || sameTurnText.includes("cached-exhausted")) &&
+    (sameTurnText.includes("newly") || sameTurnText.includes("mid-turn")),
+    "Key facts same-turn bullet must distinguish cached quota state from newly encountered quota errors"
+  );
+  assert.ok(
+    sameTurnText.includes("authenticated"),
+    "Key facts same-turn bullet must qualify failover with an authenticated route"
+  );
+  // Local-only deferral + external-account guard on the quiet-hour bullet
+  const quietBullet = fullKeyFacts.indexOf("Quiet-hour");
+  assert.ok(quietBullet !== -1, "Key facts section must include a Quiet-hour guardrails bullet");
+  const quietText = fullKeyFacts.slice(quietBullet, quietBullet + 250);
+  assert.ok(
+    quietText.includes("locally") || quietText.includes("local"),
+    "Key facts quiet-hour bullet must describe background calls as deferred locally"
+  );
+  assert.ok(
+    quietText.includes("external") || quietText.includes("unaffected"),
+    "Key facts quiet-hour bullet must state external subscription account is unaffected"
   );
 });
 
@@ -9957,12 +9985,21 @@ test("SOCIALIZATION.md — standalone failover claims include conditional qualif
   assert.ok(awesomeIdx !== -1, "Must have mergisi awesome-list section");
   const awesomeSnippet = content.slice(awesomeIdx, awesomeIdx + 1200);
   assert.ok(
-    awesomeSnippet.includes("BENCHMARKS.md"),
-    "Awesome-list section must include a BENCHMARKS.md reference"
+    awesomeSnippet.includes(fullBenchmarkUrl),
+    `Awesome-list section must include the complete benchmark URL (not just 'BENCHMARKS.md'): ${fullBenchmarkUrl}`
   );
   assert.ok(
     awesomeSnippet.includes("v2026-12-27") && awesomeSnippet.includes("v0.3.0") && awesomeSnippet.includes("422ec93"),
     "Awesome-list section must include date (v2026-12-27), version (v0.3.0), AND evidence revision 422ec93 together"
+  );
+  // Awesome-list entry must include BOTH cost qualifications independently
+  assert.ok(
+    awesomeSnippet.includes("illustrative"),
+    "Awesome-list section must include 'illustrative' cost label"
+  );
+  assert.ok(
+    awesomeSnippet.includes("subscription costs excluded"),
+    "Awesome-list section must include 'subscription costs excluded'"
   );
   // Awesome-list PR body must include BOTH cost qualifications
   const prBodyIdx = content.indexOf("Suggested PR body");
@@ -9989,6 +10026,15 @@ test("SOCIALIZATION.md — Show HN section includes complete benchmark URL with 
     showHnSnippet.includes("v2026-12-27") && showHnSnippet.includes("v0.3.0") && showHnSnippet.includes("422ec93"),
     "Show HN benchmark reference must include date, version, AND evidence revision 422ec93 together"
   );
+  // Local-only deferral + external-account limitation must appear in Show HN
+  assert.ok(
+    showHnSnippet.includes("locally") || showHnSnippet.includes("local"),
+    "Show HN section must describe background quota calls as deferred locally"
+  );
+  assert.ok(
+    showHnSnippet.includes("external") || showHnSnippet.includes("unaffected"),
+    "Show HN section must state external subscription account usage is unaffected"
+  );
 });
 
 test("SOCIALIZATION.md — Tweet 3 and Discord snippets qualify failover and distinguish cached from new errors", () => {
@@ -9996,7 +10042,7 @@ test("SOCIALIZATION.md — Tweet 3 and Discord snippets qualify failover and dis
   // Tweet 3: must distinguish cached skips from newly encountered quota errors and qualify with availability
   const tweetIdx = content.indexOf("Tweet 3 (How");
   assert.ok(tweetIdx !== -1, "Must have Tweet 3 section");
-  const tweetSnippet = content.slice(tweetIdx, tweetIdx + 500);
+  const tweetSnippet = content.slice(tweetIdx, tweetIdx + 800);
   assert.ok(
     tweetSnippet.includes("cached") || tweetSnippet.includes("cached-exhausted"),
     "Tweet 3 must reference cached quota state"
@@ -10006,10 +10052,19 @@ test("SOCIALIZATION.md — Tweet 3 and Discord snippets qualify failover and dis
     "Tweet 3 must distinguish newly encountered quota errors from cached skips"
   );
   assert.ok(
-    tweetSnippet.includes("when") && (tweetSnippet.includes("available") || tweetSnippet.includes("healthy")),
+    tweetSnippet.includes("when") && tweetSnippet.includes("authenticated") && (tweetSnippet.includes("available") || tweetSnippet.includes("healthy")),
     "Tweet 3 must qualify failover with availability of a healthy authenticated CLI"
   );
-  // Discord: must distinguish cached from new, qualify with availability, describe local-only deferral
+  // Tweet 3: local-only background deferral + external-account limitation
+  assert.ok(
+    tweetSnippet.includes("locally") || tweetSnippet.includes("local"),
+    "Tweet 3 must describe background calls as deferred locally"
+  );
+  assert.ok(
+    tweetSnippet.includes("external") || tweetSnippet.includes("unaffected"),
+    "Tweet 3 must state external subscription account is unaffected"
+  );
+  // Discord: must distinguish cached from new, qualify with availability, describe local-only deferral + external-account
   const discordIdx = content.indexOf("OpenClaw Discord");
   assert.ok(discordIdx !== -1, "Must have OpenClaw Discord section");
   const discordSnippet = content.slice(discordIdx, discordIdx + 1500);
@@ -10022,12 +10077,16 @@ test("SOCIALIZATION.md — Tweet 3 and Discord snippets qualify failover and dis
     "Discord section must distinguish newly encountered quota errors from cached skips"
   );
   assert.ok(
-    discordSnippet.includes("when") && (discordSnippet.includes("available") || discordSnippet.includes("healthy")),
+    discordSnippet.includes("when") && discordSnippet.includes("authenticated") && (discordSnippet.includes("available") || discordSnippet.includes("healthy")),
     "Discord section must qualify failover with availability of a healthy authenticated CLI"
   );
   assert.ok(
     discordSnippet.includes("locally") || discordSnippet.includes("local"),
     "Discord section must describe background quota deferral as local-only"
+  );
+  assert.ok(
+    discordSnippet.includes("external") || discordSnippet.includes("unaffected"),
+    "Discord section must state external subscription account is unaffected"
   );
 });
 
@@ -10038,10 +10097,10 @@ test("SOCIALIZATION.md — suggested PR title and closing headline qualify same-
   assert.ok(prTitleIdx !== -1, "Must have Suggested PR title section");
   const prTitleSnippet = content.slice(prTitleIdx, prTitleIdx + 200);
   assert.ok(
-    prTitleSnippet.includes("when") && prTitleSnippet.includes("available"),
-    "Suggested PR title must include conditional qualifier (when ... available)"
+    prTitleSnippet.includes("when") && prTitleSnippet.includes("authenticated") && prTitleSnippet.includes("available"),
+    "Suggested PR title must include conditional qualifier with authenticated route (when ... authenticated ... available)"
   );
-  // Closing Code Factory headline must qualify failover with availability condition
+  // Closing Code Factory headline must qualify failover with availability condition + both cost qualifications
   const cfDiscordIdx = content.indexOf("Discord / Reddit `#showcase` Post — Code Factory Mode");
   assert.ok(cfDiscordIdx !== -1, "Must have Code Factory Discord section");
   const cfDiscordSnippet = content.slice(cfDiscordIdx, cfDiscordIdx + 1500);
@@ -10049,5 +10108,13 @@ test("SOCIALIZATION.md — suggested PR title and closing headline qualify same-
     cfDiscordSnippet.includes("same-turn quota failover when") ||
     (cfDiscordSnippet.includes("same-turn") && cfDiscordSnippet.includes("when") && cfDiscordSnippet.includes("available")),
     "Code Factory closing failover line must qualify same-turn failover with availability condition"
+  );
+  assert.ok(
+    cfDiscordSnippet.includes("illustrative"),
+    "Code Factory closing section must include 'illustrative' cost label"
+  );
+  assert.ok(
+    cfDiscordSnippet.includes("subscription costs excluded"),
+    "Code Factory closing section must include 'subscription costs excluded'"
   );
 });

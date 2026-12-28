@@ -130,7 +130,7 @@ Ready-to-submit entries for community awesome-lists. Copy the entry for each lis
 - [openclaw-sub](https://github.com/ecimionatto/openclaw-sub) — Replace metered API keys with your existing Claude/Codex/Gemini subscriptions. Chains `claude → codex → agy → ollama`, parses exact quota-reset timestamps, and fast-skips exhausted providers (cached state, no network call). Includes Code Factory Mode (loop-pack) for bounded autonomous PR workflows.
 ```
 
-**Suggested PR title:** `feat: add openclaw-sub — quota failover (same-turn when healthy route available) + Code Factory on flat-rate subscriptions`
+**Suggested PR title:** `feat: add openclaw-sub — quota failover (same-turn when healthy authenticated route available) + Code Factory on flat-rate subscriptions`
 
 **Suggested PR body:**
 > `openclaw-sub` (`clawsub`) runs OpenClaw 24/7 on the flat-rate AI subscriptions you already pay for — no extra per-token billing (illustrative — subscription costs excluded). It chains `claude → codex → agy/gemini → ollama`, reads each CLI's exact quota-reset timestamp, and fast-fails over (same-turn, when a healthy authenticated CLI is available) with a cross-model context baton so the next provider picks up mid-task. Code Factory Mode (`loop-pack`) adds a task queue, blind reviewer, and severity/green-lane gate for autonomous bounded PR workflows. Zero npm runtime dependencies; `npx openclaw-sub` starts instantly.
