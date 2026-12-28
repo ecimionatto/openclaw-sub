@@ -9860,18 +9860,30 @@ test("SOCIALIZATION.md — Cooldown Fast-Skip snippet uses 'same-turn' and no ba
   const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
   const cooldownIdx = content.indexOf("Cooldown Fast-Skip");
   assert.ok(cooldownIdx !== -1, "Must have a Cooldown Fast-Skip section");
-  const cooldownSnippet = content.slice(cooldownIdx, cooldownIdx + 400);
+  const cooldownSnippet = content.slice(cooldownIdx, cooldownIdx + 600);
   assert.ok(cooldownSnippet.includes("same-turn"), "Cooldown Fast-Skip section must use same-turn bounded language");
   assert.ok(!content.includes("in 0ms"), 'No "in 0ms" unqualified claim should remain in SOCIALIZATION.md');
   assert.ok(!content.includes("0ms quota failover"), 'No "0ms quota failover" unqualified claim should remain in SOCIALIZATION.md');
+  // Conditional failover: must qualify with availability of a healthy route
+  assert.ok(
+    cooldownSnippet.includes("when") && (cooldownSnippet.includes("healthy") || cooldownSnippet.includes("available")),
+    "Cooldown Fast-Skip section must qualify failover with availability of a healthy authenticated route"
+  );
+  // Distinguish cached skips from newly encountered quota errors
+  assert.ok(
+    cooldownSnippet.includes("cached") && (cooldownSnippet.includes("newly") || cooldownSnippet.includes("mid-turn")),
+    "Cooldown Fast-Skip section must distinguish cached quota skips from newly encountered quota errors"
+  );
 });
 
 test("SOCIALIZATION.md — BENCHMARKS.md links are absolute GitHub URLs, not relative paths", () => {
   const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
   assert.ok(!content.includes("](./BENCHMARKS.md)"), "SOCIALIZATION.md must not use relative ./BENCHMARKS.md links");
+  // Validate complete benchmark URL (not just disconnected substrings)
+  const fullBenchmarkUrl = "https://github.com/ecimionatto/openclaw-sub/blob/main/docs/BENCHMARKS.md";
   assert.ok(
-    content.includes("github.com/ecimionatto/openclaw-sub") && content.includes("BENCHMARKS.md"),
-    "SOCIALIZATION.md must link to BENCHMARKS.md via absolute GitHub URL"
+    content.includes(fullBenchmarkUrl),
+    `SOCIALIZATION.md must contain the full absolute benchmark URL: ${fullBenchmarkUrl}`
   );
 });
 
@@ -9890,9 +9902,69 @@ test("SOCIALIZATION.md — '$0 extra API bill' in key-facts section includes sub
   const keyFactsSection = content.slice(keyFactsIdx, keyFactsIdx + 500);
   const billIdx = keyFactsSection.indexOf("$0 extra API bill");
   assert.ok(billIdx !== -1, "Key facts section must contain a '$0 extra API bill' bullet");
-  const snippet = keyFactsSection.slice(billIdx, billIdx + 100);
+  const snippet = keyFactsSection.slice(billIdx, billIdx + 120);
+  // Require BOTH qualifications: illustrative label AND subscription-cost exclusion
   assert.ok(
-    snippet.includes("illustrative") || snippet.includes("subscription costs excluded"),
-    "'$0 extra API bill' bullet in key-facts section must include illustrative label or subscription-cost exclusion"
+    snippet.includes("illustrative"),
+    "'$0 extra API bill' bullet in key-facts section must include 'illustrative' label"
+  );
+  assert.ok(
+    snippet.includes("subscription costs excluded"),
+    "'$0 extra API bill' bullet in key-facts section must include 'subscription costs excluded'"
+  );
+});
+
+test("SOCIALIZATION.md — quota reservation windows describe reduced consumption, not reduced availability", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  // Target the full description section (bold markdown heading in Show HN entry), not the brief mention in section 1
+  const reservationIdx = content.indexOf("**Quota Reservation Windows:**");
+  assert.ok(reservationIdx !== -1, "Must have a **Quota Reservation Windows:** section");
+  const reservationSnippet = content.slice(reservationIdx, reservationIdx + 400);
+  // Must describe reduced background consumption (the correct effect direction)
+  assert.ok(
+    reservationSnippet.includes("background consumption") || reservationSnippet.includes("background calls"),
+    "Quota Reservation Windows section must describe reduced background consumption"
+  );
+  // Must not say it 'reduces primary-model quota availability' (reversed claim)
+  assert.ok(
+    !reservationSnippet.includes("reduces") || !reservationSnippet.includes("primary-model quota availability"),
+    "Quota Reservation Windows section must not claim it reduces primary-model quota availability (reverses the effect)"
+  );
+  // Must be qualified (not guaranteed)
+  assert.ok(
+    reservationSnippet.includes("not guaranteed") || reservationSnippet.includes("may help") || reservationSnippet.includes("may preserve"),
+    "Quota Reservation Windows section must qualify its effect as not guaranteed"
+  );
+});
+
+test("SOCIALIZATION.md — standalone failover claims include conditional qualifier and dated benchmark reference", () => {
+  const content = fs.readFileSync(new URL("../docs/SOCIALIZATION.md", import.meta.url), "utf8");
+  // Key-facts (agent-to-agent section) must include dated methodology reference
+  const keyFactsIdx = content.indexOf("Key facts to surface:");
+  assert.ok(keyFactsIdx !== -1, "Must have Key facts to surface section");
+  const keyFactsSection = content.slice(keyFactsIdx, keyFactsIdx + 600);
+  assert.ok(
+    keyFactsSection.includes("v2026-12-27") || keyFactsSection.includes("v0.3.0"),
+    "Key facts section benchmark link must include dated version/evidence reference"
+  );
+  // Awesome-list entry (mergisi category) must include benchmark URL and dated reference
+  const awesomeIdx = content.indexOf("mergisi/awesome-openclaw-agents");
+  assert.ok(awesomeIdx !== -1, "Must have mergisi awesome-list section");
+  const awesomeSnippet = content.slice(awesomeIdx, awesomeIdx + 1200);
+  assert.ok(
+    awesomeSnippet.includes("BENCHMARKS.md"),
+    "Awesome-list section must include a BENCHMARKS.md reference"
+  );
+  assert.ok(
+    awesomeSnippet.includes("v2026-12-27") || awesomeSnippet.includes("v0.3.0"),
+    "Awesome-list section must include a dated version reference"
+  );
+  // Awesome-list PR body must include illustrative cost qualification
+  const prBodyIdx = content.indexOf("Suggested PR body");
+  assert.ok(prBodyIdx !== -1, "Must have a Suggested PR body section");
+  const prBodySnippet = content.slice(prBodyIdx, prBodyIdx + 400);
+  assert.ok(
+    prBodySnippet.includes("illustrative") || prBodySnippet.includes("subscription costs excluded"),
+    "Suggested PR body must include illustrative cost qualification or subscription-cost exclusion"
   );
 });
