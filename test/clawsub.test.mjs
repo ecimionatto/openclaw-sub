@@ -7000,6 +7000,112 @@ test("CS-97: handoff with legacy compacted marker (no _compactedRange) — unkno
   assert.equal(turnMatches.length, 0, "compacted marker not shown as a turn");
 });
 
+test("CS-97: legacy marker turnId < lastSeen — overlap cannot be ruled out, unknown coverage preserved", () => {
+  // Regression for issue #1: turnId=1 is the marker's first turn, NOT the range's last turn.
+  // With lastSeen=4, old code returned false (1 > 4), suppressing the unknown-coverage warning.
+  const session = {
+    sessionKey: "main",
+    turnCounter: 10,
+    lastProvider: "claude",
+    providerNativeSessions: {},
+    lastSeenTurnByProvider: { codex: 4 },
+    pendingMidTurnHandoff: null,
+    turns: [
+      {
+        turnId: 1,
+        timestamp: new Date().toISOString(),
+        provider: "[compacted]",
+        prompt: "[Compacted History: 8 earlier turns]",
+        response: "",
+        _summarizedCount: 8,
+        // no _compactedRange — legacy marker; could cover turns 1-8
+      },
+      ...makeTurns(2, "claude", 9),
+    ],
+  };
+  const store = { sessions: { main: session }, updatedAt: null };
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "continue" });
+  assert.ok(injected.handoffInjected, "handoff must fire");
+  assert.equal(injected.coverage.isLegacy, true, "legacy marker triggers isLegacy regardless of turnId vs lastSeen");
+  assert.equal(injected.coverage.compactedDiscarded, null, "unknown compacted count — full range of legacy marker unknown");
+  assert.match(injected.header, /prior eviction history unknown/, "unknown coverage note must appear");
+  assert.match(injected.header, /unknown discarded content/, "explicitly flags unknown discarded content");
+});
+
+test("CS-97: legacy recompaction preserves unknown-range metadata — no false range established", () => {
+  // Regression for issue #2: recompacting a legacy marker must not assign a _compactedRange that
+  // only covers the newly compacted batch, losing the original marker's unknown extent.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs97-legacy-recompact-"));
+  const session = {
+    sessionKey: "main",
+    turnCounter: 15,
+    lastProvider: "claude",
+    providerNativeSessions: {},
+    lastSeenTurnByProvider: {},
+    pendingMidTurnHandoff: null,
+    turns: [
+      {
+        turnId: 1,
+        timestamp: new Date().toISOString(),
+        provider: "[compacted]",
+        prompt: "[Compacted History: 8 earlier turns]",
+        response: "",
+        _summarizedCount: 8,
+        // no _compactedRange — legacy marker
+      },
+      ...makeTurns(7, "claude", 9),
+    ],
+  };
+  const store = { sessions: { main: session }, updatedAt: null };
+  saveBatonStore(store, tmpDir);
+  compactBatonSession("main", { maxTurns: 2, stateDir: tmpDir });
+  const afterStore = loadBatonStore(tmpDir);
+  const summary = afterStore.sessions.main.turns[0];
+  assert.equal(summary.provider, "[compacted]", "first entry is still a summary");
+  assert.ok(!summary._compactedRange, "no _compactedRange on recompacted legacy — unknown range preserved");
+  const injected2 = injectSessionBaton(afterStore, { targetProvider: "codex", prompt: "continue" });
+  assert.equal(injected2.coverage.isLegacy, true, "isLegacy preserved after recompaction");
+  assert.equal(injected2.coverage.compactedDiscarded, null, "compactedDiscarded still null after recompaction");
+});
+
+test("CS-97: ambiguous partial overlap (summarizedCount ≠ ID span) — reports unknown instead of estimate", () => {
+  // Regression for issue #3: when summarizedCount doesn't equal the ID span, turns may have
+  // gaps; proportional rounding would fabricate a count. Must report unknown coverage instead.
+  const keptTurns = makeTurns(2, "claude", 14);
+  // Range 6–13 (8 IDs) but only 5 turns summarized — non-contiguous, ambiguous overlap.
+  const store = makeCompactedStore({
+    summarizedCount: 5,
+    compactedRange: { firstId: 6, lastId: 13 },
+    keptTurns,
+    turnCounter: 15,
+    lastSeenTurnByProvider: { codex: 8 }, // provider saw through 8; overlap with 9–13 unknown
+  });
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "continue" });
+  assert.ok(injected.handoffInjected, "handoff fires");
+  assert.equal(injected.coverage.compactedDiscarded, null, "ambiguous range — no fabricated estimate");
+  assert.equal(injected.coverage.isLegacy, true, "ambiguous partial overlap marks as legacy");
+  assert.match(injected.header, /prior eviction history unknown/, "unknown coverage note present");
+});
+
+test("CS-97: known compacted discards reported independently even when isLegacy=true (no knownCounter)", () => {
+  // Regression for issue #4: when isLegacy fires due to !knownCounter (not hasLegacyCompaction),
+  // any known compactedDiscarded must still appear in the handoff note.
+  const keptTurns = makeTurns(2, "claude", 9);
+  const store = makeCompactedStore({
+    summarizedCount: 8,
+    compactedRange: { firstId: 1, lastId: 8 },
+    keptTurns,
+    turnCounter: null, // legacy store: no turnCounter → isLegacy=true via !knownCounter
+    lastSeenTurnByProvider: {},
+  });
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "continue" });
+  assert.ok(injected.handoffInjected, "handoff fires");
+  assert.equal(injected.coverage.isLegacy, true, "isLegacy true because turnCounter absent");
+  assert.equal(injected.coverage.compactedDiscarded, 8, "known compacted count preserved");
+  assert.match(injected.header, /8 compacted\/discarded/, "known compacted count reported in header");
+  assert.match(injected.header, /prior eviction history unknown/, "eviction unknown note also present");
+});
+
 test("CS-97: compaction + eviction combined — eviction and compacted discards both reported", () => {
   // 35 turns recorded; buffer evicted turns 1-5; turns 6-33 compacted; turns 34-35 kept
   const keptTurns = makeTurns(2, "claude", 34);
