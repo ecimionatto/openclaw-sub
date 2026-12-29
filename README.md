@@ -127,6 +127,11 @@ shell history, IDE context); that depends on the receiving provider's own sessio
 `clawsub` worktree snapshots and mid-turn handoffs (`--capture-worktree`) to preserve
 file-level state across switches.
 
+**Compaction is lossy.** `clawsub baton --compact` replaces older turns with a count marker; the
+original content is irrecoverably discarded — no LLM summarizer or transcript harvester is invoked.
+Handoff coverage reports accurately reflect how many compacted turns a receiving provider has not seen
+(relative to that provider's watermark), so you know when decisions may be missing from the recap.
+
 ---
 
 ## Install

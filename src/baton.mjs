@@ -186,7 +186,12 @@ export function recordCompletedTurn(
 function _buildHandoffResult(store, { sessionKey = "main", targetProvider }) {
   const session = getSessionBaton(store, sessionKey);
   const lastSeen = session.lastSeenTurnByProvider[targetProvider] || 0;
-  const allMissedInBuffer = session.turns
+
+  // Separate the compacted-history marker (if any) from real content turns.
+  const compactedMarker = session.turns.find((t) => t.provider === "[compacted]") || null;
+  const realTurns = session.turns.filter((t) => t.provider !== "[compacted]");
+
+  const allMissedInBuffer = realTurns
     .filter((t) => t.turnId > lastSeen && t.provider !== targetProvider);
   const missedTurns = allMissedInBuffer.slice(-MAX_HANDOFF_TURNS);
 
@@ -199,22 +204,53 @@ function _buildHandoffResult(store, { sessionKey = "main", targetProvider }) {
 
   // knownCounter: true for new stores where turnCounter is a non-negative integer; false for legacy stores.
   const knownCounter = Number.isInteger(session.turnCounter) && session.turnCounter >= 0;
-  const firstBufferedId = session.turns.length > 0 ? session.turns[0].turnId : null;
-  const evictedMissedCount = knownCounter
-    ? firstBufferedId != null
-      ? Math.max(0, firstBufferedId - 1 - lastSeen)
-      : Math.max(0, session.turnCounter - lastSeen)
-    : null;
 
-  const isLegacy = !knownCounter;
+  // Evicted = turns that fell off the rolling buffer before the compacted range (or buffer start).
+  let evictedMissedCount = null;
+  if (knownCounter) {
+    if (compactedMarker?._compactedRange) {
+      evictedMissedCount = Math.max(0, compactedMarker._compactedRange.firstId - 1 - lastSeen);
+    } else if (!compactedMarker) {
+      const firstRealId = realTurns.length > 0 ? realTurns[0].turnId : null;
+      evictedMissedCount = firstRealId != null
+        ? Math.max(0, firstRealId - 1 - lastSeen)
+        : Math.max(0, session.turnCounter - lastSeen);
+    }
+    // Legacy compacted marker without _compactedRange: eviction unknown → leave null
+  }
+
+  // Compacted = turns whose content was replaced by the summary marker; content is irrecoverably gone.
+  let compactedDiscarded = 0;
+  let hasLegacyCompaction = false;
+  if (compactedMarker) {
+    const range = compactedMarker._compactedRange;
+    if (range) {
+      if (range.lastId > lastSeen) {
+        const summarizedCount = compactedMarker._summarizedCount ?? 1;
+        if (range.firstId > lastSeen) {
+          compactedDiscarded = summarizedCount;
+        } else {
+          // Partial overlap: estimate proportionally over the turn-ID span.
+          const rangeSpan = range.lastId - range.firstId + 1;
+          const missedSpan = range.lastId - lastSeen;
+          compactedDiscarded = Math.round(summarizedCount * missedSpan / rangeSpan);
+        }
+      }
+    } else {
+      hasLegacyCompaction = compactedMarker.turnId > lastSeen;
+    }
+  }
+
+  const isLegacy = !knownCounter || hasLegacyCompaction;
   const hasKnownEviction = evictedMissedCount != null && evictedMissedCount > 0;
-  const hasKnownOmission = omittedFromBuffer > 0 || hasKnownEviction;
+  const hasKnownOmission = omittedFromBuffer > 0 || hasKnownEviction || compactedDiscarded > 0 || hasLegacyCompaction;
 
   const coverage = {
     shown: shownCount,
     bufferedMissed: bufferedMissedCount,
     omittedFromBuffer,
     evictedMissed: evictedMissedCount,
+    compactedDiscarded: compactedDiscarded > 0 ? compactedDiscarded : (hasLegacyCompaction ? null : 0),
     isLegacy,
   };
 
@@ -231,11 +267,17 @@ function _buildHandoffResult(store, { sessionKey = "main", targetProvider }) {
 
   if (hasKnownOmission) {
     const totalEvicted = evictedMissedCount ?? 0;
-    const totalOmitted = omittedFromBuffer + totalEvicted;
     if (isLegacy) {
       lines.push(`[Coverage: showing last ${shownCount} of ~${bufferedMissedCount}+ missed turns — ${omittedFromBuffer} omitted; prior eviction history unknown]`);
+    } else if (compactedDiscarded > 0) {
+      const totalMissed = bufferedMissedCount + totalEvicted + compactedDiscarded;
+      const totalDiscarded = omittedFromBuffer + totalEvicted + compactedDiscarded;
+      const parts = [`${compactedDiscarded} compacted/discarded`];
+      if (hasKnownEviction) parts.push(`${totalEvicted} evicted from buffer`);
+      lines.push(`[Coverage: showing last ${shownCount} of ${totalMissed} missed turns — ${totalDiscarded} omitted (${parts.join(", ")}; decisions in that range are irrecoverably gone)]`);
     } else if (hasKnownEviction) {
       const totalMissed = bufferedMissedCount + evictedMissedCount;
+      const totalOmitted = omittedFromBuffer + evictedMissedCount;
       lines.push(`[Coverage: showing last ${shownCount} of ${totalMissed} missed turns — ${totalOmitted} omitted (${evictedMissedCount} evicted from buffer)]`);
     } else {
       lines.push(`[Coverage: showing last ${shownCount} of ${bufferedMissedCount} missed turns — ${omittedFromBuffer} omitted]`);
@@ -344,6 +386,12 @@ export function compactBatonSession(sessionKey = "main", { maxTurns = 2, maxChar
   const keptTurns = toKeep.map(redactAndMaybeTruncate);
   const newlySummarizedCount = existingSummaryCount + toCompact.length;
 
+  const existingRange = existingSummaryCount > 0 ? (turns[0]._compactedRange || null) : null;
+  const compactedRange = {
+    firstId: existingRange ? existingRange.firstId : toCompact[0].turnId,
+    lastId: toCompact[toCompact.length - 1].turnId,
+  };
+
   const summaryEntry = {
     turnId: toCompact[0].turnId,
     timestamp: toCompact[0].timestamp,
@@ -351,6 +399,7 @@ export function compactBatonSession(sessionKey = "main", { maxTurns = 2, maxChar
     prompt: `[Compacted History: ${newlySummarizedCount} earlier turns]`,
     response: "",
     _summarizedCount: newlySummarizedCount,
+    _compactedRange: compactedRange,
   };
 
   session.turns = [summaryEntry, ...keptTurns];
