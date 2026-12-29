@@ -6842,6 +6842,314 @@ test("baton handoff: empty buffer with valid counter — eviction-only handoff s
   assert.equal(turnMatches.length, 0, "no turns shown in body");
 });
 
+// ── CS-97: Compacted-away baton history accuracy ──────────────────────────────
+
+function makeCompactedStore({ summarizedCount, compactedRange, keptTurns, turnCounter, lastSeenTurnByProvider = {} }) {
+  const marker = {
+    turnId: compactedRange.firstId,
+    timestamp: new Date().toISOString(),
+    provider: "[compacted]",
+    prompt: `[Compacted History: ${summarizedCount} earlier turns]`,
+    response: "",
+    _summarizedCount: summarizedCount,
+    _compactedRange: compactedRange,
+  };
+  const session = {
+    sessionKey: "main",
+    turnCounter,
+    lastProvider: keptTurns.length > 0 ? keptTurns[keptTurns.length - 1].provider : "claude",
+    providerNativeSessions: {},
+    lastSeenTurnByProvider,
+    pendingMidTurnHandoff: null,
+    turns: [marker, ...keptTurns],
+  };
+  return { sessions: { main: session }, updatedAt: null };
+}
+
+test("CS-97: compactBatonSession persists _compactedRange on initial compaction", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs97-range-"));
+  const store = { sessions: {} };
+  for (let i = 1; i <= 10; i++) {
+    recordCompletedTurn(store, { sessionKey: "main", provider: "claude", prompt: `p${i}`, response: `r${i}`, now: new Date() });
+  }
+  saveBatonStore(store, tmpDir);
+
+  compactBatonSession("main", { maxTurns: 2, stateDir: tmpDir });
+
+  const updated = loadBatonStore(tmpDir);
+  const marker = updated.sessions.main.turns[0];
+  assert.equal(marker.provider, "[compacted]", "first entry is compacted marker");
+  assert.ok(marker._compactedRange, "_compactedRange must be persisted");
+  assert.equal(marker._compactedRange.firstId, 1, "range starts at first compacted turn");
+  assert.equal(marker._compactedRange.lastId, 8, "range ends at last compacted turn");
+  assert.equal(marker._summarizedCount, 8, "summarized 8 turns");
+});
+
+test("CS-97: compactBatonSession extends _compactedRange on repeated compaction", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs97-range2-"));
+  const store = { sessions: {} };
+  for (let i = 1; i <= 10; i++) {
+    recordCompletedTurn(store, { sessionKey: "main", provider: "claude", prompt: `p${i}`, response: `r${i}`, now: new Date() });
+  }
+  saveBatonStore(store, tmpDir);
+  // After first compact: marker(1-8), turn9, turn10
+  compactBatonSession("main", { maxTurns: 2, stateDir: tmpDir });
+
+  // Add 3 more turns → buffer: [marker, t9, t10, t11, t12, t13]
+  // Second compact with maxTurns=2: nonSummary=[t9..t13], toCompact=[t9,t10,t11], toKeep=[t12,t13]
+  const store2 = loadBatonStore(tmpDir);
+  for (let i = 11; i <= 13; i++) {
+    recordCompletedTurn(store2, { sessionKey: "main", provider: "claude", prompt: `p${i}`, response: `r${i}`, now: new Date() });
+  }
+  saveBatonStore(store2, tmpDir);
+  compactBatonSession("main", { maxTurns: 2, stateDir: tmpDir });
+
+  const updated = loadBatonStore(tmpDir);
+  const marker = updated.sessions.main.turns[0];
+  assert.equal(marker._compactedRange.firstId, 1, "range still starts at turn 1");
+  assert.equal(marker._compactedRange.lastId, 11, "range extends to include newly compacted turn 11");
+  assert.equal(marker._summarizedCount, 11, "11 total summarized (8 original + 3 newly compacted)");
+});
+
+test("CS-97: handoff target lastSeen before compacted range — all compacted turns reported as discarded", () => {
+  // 10 turns compacted to 2; target never seen anything
+  const keptTurns = makeTurns(2, "claude", 9); // turns 9, 10
+  const store = makeCompactedStore({
+    summarizedCount: 8,
+    compactedRange: { firstId: 1, lastId: 8 },
+    keptTurns,
+    turnCounter: 10,
+    lastSeenTurnByProvider: {},
+  });
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "continue" });
+  assert.ok(injected.handoffInjected, "handoff must fire");
+  assert.equal(injected.coverage.compactedDiscarded, 8, "all 8 compacted turns discarded");
+  assert.equal(injected.coverage.evictedMissed, 0, "no eviction — compact range starts at turn 1");
+  assert.equal(injected.coverage.shown, 2, "2 real turns shown");
+  assert.match(injected.header, /8 compacted\/discarded/);
+  assert.match(injected.header, /irrecoverably gone/);
+  // Compacted marker must NOT appear as a shown turn
+  const turnMatches = [...injected.header.matchAll(/\[Turn #\d+ via \[compacted\]\]/g)];
+  assert.equal(turnMatches.length, 0, "compacted marker must not appear as a shown turn");
+});
+
+test("CS-97: handoff target lastSeen inside compacted range — partial compacted discard", () => {
+  // Compacted range [1,8], target last saw turn 4
+  const keptTurns = makeTurns(2, "claude", 9);
+  const store = makeCompactedStore({
+    summarizedCount: 8,
+    compactedRange: { firstId: 1, lastId: 8 },
+    keptTurns,
+    turnCounter: 10,
+    lastSeenTurnByProvider: { codex: 4 },
+  });
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "continue" });
+  assert.ok(injected.handoffInjected, "handoff must fire");
+  // rangeSpan=8, missedSpan=8-4=4, compactedDiscarded=round(8*4/8)=4
+  assert.equal(injected.coverage.compactedDiscarded, 4, "4 compacted turns discarded (turns 5-8)");
+  assert.equal(injected.coverage.evictedMissed, 0, "no eviction");
+  assert.match(injected.header, /4 compacted\/discarded/);
+});
+
+test("CS-97: handoff target lastSeen after compacted range — zero compacted discard", () => {
+  // Compacted range [1,8], target last saw turn 8 — all compacted content was seen
+  const keptTurns = makeTurns(2, "claude", 9);
+  const store = makeCompactedStore({
+    summarizedCount: 8,
+    compactedRange: { firstId: 1, lastId: 8 },
+    keptTurns,
+    turnCounter: 10,
+    lastSeenTurnByProvider: { codex: 8 },
+  });
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "continue" });
+  // Turn 9 and 10 are both from claude, codex hasn't seen them → handoff fires
+  assert.ok(injected.handoffInjected, "handoff fires for the 2 real missed turns");
+  assert.equal(injected.coverage.compactedDiscarded, 0, "no compacted content missed — provider saw full range");
+  assert.ok(!injected.header.includes("compacted/discarded"), "no compacted note in header");
+});
+
+test("CS-97: handoff with legacy compacted marker (no _compactedRange) — unknown coverage", () => {
+  // Simulate a legacy compacted marker written before _compactedRange was added
+  const session = {
+    sessionKey: "main",
+    turnCounter: 10,
+    lastProvider: "claude",
+    providerNativeSessions: {},
+    lastSeenTurnByProvider: {},
+    pendingMidTurnHandoff: null,
+    turns: [
+      {
+        turnId: 1,
+        timestamp: new Date().toISOString(),
+        provider: "[compacted]",
+        prompt: "[Compacted History: 8 earlier turns]",
+        response: "",
+        _summarizedCount: 8,
+        // no _compactedRange
+      },
+      ...makeTurns(2, "claude", 9),
+    ],
+  };
+  const store = { sessions: { main: session }, updatedAt: null };
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "continue" });
+  assert.ok(injected.handoffInjected, "handoff must fire");
+  assert.equal(injected.coverage.isLegacy, true, "legacy marker triggers isLegacy");
+  assert.equal(injected.coverage.compactedDiscarded, null, "unknown compacted count for legacy marker");
+  assert.match(injected.header, /prior eviction history unknown/, "legacy coverage note used");
+  const turnMatches = [...injected.header.matchAll(/\[Turn #\d+ via \[compacted\]\]/g)];
+  assert.equal(turnMatches.length, 0, "compacted marker not shown as a turn");
+});
+
+test("CS-97: legacy marker turnId < lastSeen — overlap cannot be ruled out, unknown coverage preserved", () => {
+  // Regression for issue #1: turnId=1 is the marker's first turn, NOT the range's last turn.
+  // With lastSeen=4, old code returned false (1 > 4), suppressing the unknown-coverage warning.
+  const session = {
+    sessionKey: "main",
+    turnCounter: 10,
+    lastProvider: "claude",
+    providerNativeSessions: {},
+    lastSeenTurnByProvider: { codex: 4 },
+    pendingMidTurnHandoff: null,
+    turns: [
+      {
+        turnId: 1,
+        timestamp: new Date().toISOString(),
+        provider: "[compacted]",
+        prompt: "[Compacted History: 8 earlier turns]",
+        response: "",
+        _summarizedCount: 8,
+        // no _compactedRange — legacy marker; could cover turns 1-8
+      },
+      ...makeTurns(2, "claude", 9),
+    ],
+  };
+  const store = { sessions: { main: session }, updatedAt: null };
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "continue" });
+  assert.ok(injected.handoffInjected, "handoff must fire");
+  assert.equal(injected.coverage.isLegacy, true, "legacy marker triggers isLegacy regardless of turnId vs lastSeen");
+  assert.equal(injected.coverage.compactedDiscarded, null, "unknown compacted count — full range of legacy marker unknown");
+  assert.match(injected.header, /prior eviction history unknown/, "unknown coverage note must appear");
+  assert.match(injected.header, /unknown discarded content/, "explicitly flags unknown discarded content");
+});
+
+test("CS-97: legacy recompaction preserves unknown-range metadata — no false range established", () => {
+  // Regression for issue #2: recompacting a legacy marker must not assign a _compactedRange that
+  // only covers the newly compacted batch, losing the original marker's unknown extent.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cs97-legacy-recompact-"));
+  const session = {
+    sessionKey: "main",
+    turnCounter: 15,
+    lastProvider: "claude",
+    providerNativeSessions: {},
+    lastSeenTurnByProvider: {},
+    pendingMidTurnHandoff: null,
+    turns: [
+      {
+        turnId: 1,
+        timestamp: new Date().toISOString(),
+        provider: "[compacted]",
+        prompt: "[Compacted History: 8 earlier turns]",
+        response: "",
+        _summarizedCount: 8,
+        // no _compactedRange — legacy marker
+      },
+      ...makeTurns(7, "claude", 9),
+    ],
+  };
+  const store = { sessions: { main: session }, updatedAt: null };
+  saveBatonStore(store, tmpDir);
+  compactBatonSession("main", { maxTurns: 2, stateDir: tmpDir });
+  const afterStore = loadBatonStore(tmpDir);
+  const summary = afterStore.sessions.main.turns[0];
+  assert.equal(summary.provider, "[compacted]", "first entry is still a summary");
+  assert.ok(!summary._compactedRange, "no _compactedRange on recompacted legacy — unknown range preserved");
+  const injected2 = injectSessionBaton(afterStore, { targetProvider: "codex", prompt: "continue" });
+  assert.equal(injected2.coverage.isLegacy, true, "isLegacy preserved after recompaction");
+  assert.equal(injected2.coverage.compactedDiscarded, null, "compactedDiscarded still null after recompaction");
+});
+
+test("CS-97: ambiguous partial overlap (summarizedCount ≠ ID span) — reports unknown instead of estimate", () => {
+  // Regression for issue #3: when summarizedCount doesn't equal the ID span, turns may have
+  // gaps; proportional rounding would fabricate a count. Must report unknown coverage instead.
+  const keptTurns = makeTurns(2, "claude", 14);
+  // Range 6–13 (8 IDs) but only 5 turns summarized — non-contiguous, ambiguous overlap.
+  const store = makeCompactedStore({
+    summarizedCount: 5,
+    compactedRange: { firstId: 6, lastId: 13 },
+    keptTurns,
+    turnCounter: 15,
+    lastSeenTurnByProvider: { codex: 8 }, // provider saw through 8; overlap with 9–13 unknown
+  });
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "continue" });
+  assert.ok(injected.handoffInjected, "handoff fires");
+  assert.equal(injected.coverage.compactedDiscarded, null, "ambiguous range — no fabricated estimate");
+  assert.equal(injected.coverage.isLegacy, true, "ambiguous partial overlap marks as legacy");
+  assert.match(injected.header, /prior eviction history unknown/, "unknown coverage note present");
+});
+
+test("CS-97: known compacted discards reported independently even when isLegacy=true (no knownCounter)", () => {
+  // Regression for issue #4: when isLegacy fires due to !knownCounter (not hasLegacyCompaction),
+  // any known compactedDiscarded must still appear in the handoff note.
+  const keptTurns = makeTurns(2, "claude", 9);
+  const store = makeCompactedStore({
+    summarizedCount: 8,
+    compactedRange: { firstId: 1, lastId: 8 },
+    keptTurns,
+    turnCounter: null, // legacy store: no turnCounter → isLegacy=true via !knownCounter
+    lastSeenTurnByProvider: {},
+  });
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "continue" });
+  assert.ok(injected.handoffInjected, "handoff fires");
+  assert.equal(injected.coverage.isLegacy, true, "isLegacy true because turnCounter absent");
+  assert.equal(injected.coverage.compactedDiscarded, 8, "known compacted count preserved");
+  assert.match(injected.header, /8 compacted\/discarded/, "known compacted count reported in header");
+  assert.match(injected.header, /prior eviction history unknown/, "eviction unknown note also present");
+});
+
+test("CS-97: compaction + eviction combined — eviction and compacted discards both reported", () => {
+  // 35 turns recorded; buffer evicted turns 1-5; turns 6-33 compacted; turns 34-35 kept
+  const keptTurns = makeTurns(2, "claude", 34);
+  const store = makeCompactedStore({
+    summarizedCount: 28,
+    compactedRange: { firstId: 6, lastId: 33 },
+    keptTurns,
+    turnCounter: 35,
+    lastSeenTurnByProvider: {},
+  });
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "continue" });
+  assert.ok(injected.handoffInjected, "handoff must fire");
+  // evicted = max(0, 6-1-0) = 5
+  assert.equal(injected.coverage.evictedMissed, 5, "5 turns evicted before compacted range");
+  assert.equal(injected.coverage.compactedDiscarded, 28, "28 compacted turns discarded");
+  assert.equal(injected.coverage.shown, 2, "2 real turns shown");
+  assert.match(injected.header, /28 compacted\/discarded/);
+  assert.match(injected.header, /5 evicted from buffer/);
+});
+
+test("CS-97: pending mid-turn handoff alongside compacted history — both reported", () => {
+  const keptTurns = makeTurns(1, "claude", 9);
+  const store = makeCompactedStore({
+    summarizedCount: 8,
+    compactedRange: { firstId: 1, lastId: 8 },
+    keptTurns,
+    turnCounter: 9,
+    lastSeenTurnByProvider: {},
+  });
+  store.sessions.main.pendingMidTurnHandoff = {
+    failedProvider: "claude",
+    failedAt: new Date().toISOString(),
+    prompt: "do the thing",
+    partialOutput: "I started but",
+    worktree: null,
+    failureReason: "quota_exhausted",
+  };
+  const injected = injectSessionBaton(store, { targetProvider: "codex", prompt: "continue" });
+  assert.ok(injected.handoffInjected, "handoff fires");
+  assert.match(injected.header, /Mid-Turn Handoff from claude/);
+  assert.equal(injected.coverage.compactedDiscarded, 8, "compacted turns still counted");
+  assert.match(injected.header, /8 compacted\/discarded/);
+});
+
 test("parseStatuslineInput: returns null for empty/missing input", () => {
   assert.equal(parseStatuslineInput(""), null);
   assert.equal(parseStatuslineInput(null), null);
