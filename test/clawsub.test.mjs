@@ -7932,6 +7932,31 @@ test("CS-71: agy buildCommand omits --model flag when opts.model is not provided
   assert.ok(!result.args.includes("--model"), "args must not include --model when model not provided");
 });
 
+// CS-98: agy buildCommand must not pass --workspace (agy/gemini 1.6.5+ reject the flag; use spawn cwd instead)
+test("CS-98: agy buildCommand does not include --workspace when workspace is provided", () => {
+  const result = PROVIDERS.agy.buildCommand("hi", { workspace: "/tmp/ws", model: "gemini-2.5-pro" });
+  assert.ok(!result.args.includes("--workspace"), "args must not include --workspace flag");
+  assert.ok(!result.args.includes("/tmp/ws"), "workspace path must not appear in args");
+});
+
+test("CS-98: agy buildCommand preserves -p flag when workspace is provided", () => {
+  const result = PROVIDERS.agy.buildCommand("hi", { workspace: "/tmp/ws", model: "gemini-2.5-pro" });
+  assert.ok(result.args.includes("-p"), "args must include -p");
+});
+
+test("CS-98: agy buildCommand preserves --model flag when workspace is provided", () => {
+  const result = PROVIDERS.agy.buildCommand("hi", { workspace: "/tmp/ws", model: "gemini-2.5-pro" });
+  assert.ok(result.args.includes("--model"), "args must include --model");
+  const idx = result.args.indexOf("--model");
+  assert.equal(result.args[idx + 1], "gemini-2.5-pro", "model value must follow --model");
+});
+
+test("CS-98: agy buildCommand preserves extraArgs when workspace is provided", () => {
+  const result = PROVIDERS.agy.buildCommand("hi", { workspace: "/tmp/ws", extraArgs: ["--yolo"] });
+  assert.ok(result.args.includes("--yolo"), "extraArgs must be forwarded");
+  assert.ok(!result.args.includes("--workspace"), "args must not include --workspace");
+});
+
 // CS-73: pre-push self-check script tests
 
 const PRE_PUSH_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "pre-push-check.sh");

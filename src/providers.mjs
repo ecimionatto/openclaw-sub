@@ -110,9 +110,6 @@ export const PROVIDERS = {
       if (opts.model) {
         args.push("--model", opts.model);
       }
-      if (opts.workspace) {
-        args.push("--workspace", opts.workspace);
-      }
       if (opts.extraArgs?.length) {
         args.push(...opts.extraArgs);
       }
