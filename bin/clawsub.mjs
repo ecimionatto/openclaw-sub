@@ -48,6 +48,7 @@ import { uninstall } from "../src/uninstall.mjs";
 import { fileURLToPath } from "node:url";
 import { createBackup, planRestore, pruneBackups, readBackupManifest, restoreBackup, scheduleBackup } from "../src/backup.mjs";
 import { verifyTelegramBot, sendTelegramMessage, getTelegramConfig, saveTelegramConfig, patchOpenClawTelegram, saveStoredToken, getStoredToken } from "../src/telegram.mjs";
+import { runBench, appendBenchResults, compareBench } from "../src/bench.mjs";
 const __clawsubPath = fileURLToPath(import.meta.url);
 
 function printHelp() {
@@ -82,6 +83,8 @@ Usage:
   clawsub telegram setup [--token <tok>] [--chat-id <id>] [--wire-openclaw] [--non-interactive] [--json]
   clawsub telegram test [--json] [--strict]
   clawsub notify --event <quota-warning|quota-critical|failover|recovery|pr|custom> --message <text> [--dedupe-key <key>] [--json] [--strict]
+  clawsub bench [--models <comma-list>] [--suite <all|triage|coding|review|summary>] [--timeout <ms>] [--json]
+  clawsub bench compare [--json]
   clawsub uninstall [--dry-run]
   clawsub reset [provider]
   clawsub help
@@ -1681,6 +1684,12 @@ function main() {
     process.exit(1);
   }
 
+  if (subcmd === "bench") {
+    const benchSubcmd = positional[1];
+    cmdBench(flags, benchSubcmd).catch((e) => { console.error(e.message); process.exit(1); });
+    return;
+  }
+
   if (subcmd === "statusline") {
     const stdinText = readStdinIfPiped();
     cmdStatusline(flags, stdinText);
@@ -2106,6 +2115,67 @@ async function cmdTelegramTest(flags) {
     console.log(JSON.stringify({ ok: true, messageId: result.messageId }));
   } else {
     console.log(`✓ Test message sent (id: ${result.messageId}).`);
+  }
+}
+
+function makeBenchCliProvider(timeoutMs) {
+  return (_modelId, _prompt) =>
+    new Promise((_resolve, reject) =>
+      setTimeout(() => reject(new Error("no live provider in CLI stub mode")), timeoutMs)
+    );
+}
+
+async function cmdBench(flags, benchSubcmd, homeDir) {
+  homeDir = homeDir ?? (flags._homeDir ?? os.homedir());
+  const json = !!flags.json;
+
+  if (benchSubcmd === "compare") {
+    const rows = compareBench(homeDir);
+    if (json) {
+      console.log(JSON.stringify(rows, null, 2));
+      return;
+    }
+    if (rows.length === 0) {
+      console.log("No benchmark results found. Run `clawsub bench` first.");
+      return;
+    }
+    console.log("clawsub bench compare\n");
+    console.log("Rank  Model                            Pass      Latency    Tier");
+    console.log("----  -------------------------------  --------  ---------  -----");
+    for (const r of rows) {
+      const tier = r.isLocal ? "local" : "cloud";
+      const passStr = `${r.passCount}/${r.totalTasks} (${Math.round(r.passRate * 100)}%)`;
+      console.log(
+        `${String(r.rank).padStart(4)}  ${r.model.slice(0, 31).padEnd(31)}  ${passStr.padEnd(8)}  ${(r.totalLatencyMs + "ms").padEnd(9)}  ${tier}`
+      );
+    }
+    return;
+  }
+
+  const modelsArg = typeof flags.models === "string" ? flags.models : "";
+  const models = modelsArg ? modelsArg.split(",").map((m) => m.trim()).filter(Boolean) : ["ollama/llama3.2"];
+  const suite = typeof flags.suite === "string" ? flags.suite : "all";
+  const timeoutMs = typeof flags.timeout === "string" ? parseInt(flags.timeout, 10) || 30000 : 30000;
+
+  const provider = makeBenchCliProvider(timeoutMs);
+
+  if (!json) console.log(`Running bench: suite=${suite} models=${models.join(",")} timeout=${timeoutMs}ms\n`);
+
+  const results = await runBench({ models, suite, timeoutMs, homeDir, provider });
+  appendBenchResults(results, homeDir);
+
+  if (json) {
+    console.log(JSON.stringify(results, null, 2));
+  } else {
+    for (const r of results) {
+      console.log(`Model: ${r.model}  ${r.passCount}/${r.totalTasks} passed (${Math.round(r.passRate * 100)}%)  latency=${r.totalLatencyMs}ms`);
+      for (const t of r.tasks) {
+        const icon = t.pass ? "✓" : "✗";
+        const detail = t.pass ? "" : ` (${t.reason ?? t.error ?? "fail"})`;
+        console.log(`  ${icon} ${t.taskId} ${t.latencyMs}ms${detail}`);
+      }
+    }
+    console.log(`\nResults appended to ${path.join(homeDir, "benchmarks.jsonl")}`);
   }
 }
 
