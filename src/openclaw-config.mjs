@@ -566,6 +566,8 @@ export function runDoctor(opts = {}) {
           commandRunner: opts.commandRunner,
           providerOptions: config.providerOptions?.[p.id],
           args: chainEntry?.args,
+          url: chainEntry?.url,
+          allowRemote: chainEntry?.allowRemote,
           probe: true,
         });
       }

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { PROVIDERS, probeProvider } from "./providers.mjs";
+import { PROVIDERS, probeProvider, isPrivateOrLoopbackUrl } from "./providers.mjs";
 
 export const MODEL_STATUS = {
   ADVERTISED: "advertised",
@@ -392,7 +392,7 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
 }
 
 export function buildLocalOpenAIInventory(opts = {}) {
-  const { probe = false, explicitModels = [] } = opts;
+  const { probe = false, explicitModels = [], url: optsUrl, allowRemote = false } = opts;
   const checkedAt = new Date().toISOString();
   const expiry = new Date(Date.now() + 3600000).toISOString();
   const provider = PROVIDERS["local-openai"];
@@ -401,7 +401,17 @@ export function buildLocalOpenAIInventory(opts = {}) {
   let runnerError = null;
 
   if (probe) {
-    const baseUrl = (process.env.CLAWSUB_LOCAL_OPENAI_URL || "http://127.0.0.1:8080/v1").replace(/\/$/, "");
+    const baseUrl = (optsUrl || process.env.CLAWSUB_LOCAL_OPENAI_URL || "http://127.0.0.1:8080/v1").replace(/\/$/, "");
+    let parsedUrl;
+    try { parsedUrl = new URL(baseUrl); } catch { parsedUrl = null; }
+    if (!parsedUrl || (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:")) {
+      runnerError = `local-openai: invalid URL "${baseUrl}" — must use http or https`;
+    } else if (!isPrivateOrLoopbackUrl(baseUrl) && !allowRemote) {
+      runnerError = `local-openai: URL "${baseUrl}" is not a loopback/private address. Set allowRemote:true to permit remote endpoints.`;
+    }
+    if (runnerError) {
+      return { providerId: "local-openai", discoverySupported: true, authConfigured: auth.configured, authDetail: auth.detail, models, checkedAt, expiry, error: runnerError };
+    }
     const listScript =
       `(async()=>{try{const r=await fetch(${JSON.stringify(baseUrl + "/models")},{redirect:"error"});` +
       `if(!r.ok)throw new Error("HTTP "+r.status);` +

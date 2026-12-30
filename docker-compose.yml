@@ -22,6 +22,9 @@ services:
       CLAWSUB_OLLAMA_MODEL: ${CLAWSUB_OLLAMA_MODEL:-smollm2:135m}
       CLAWSUB_LOCAL_OPENAI_URL: ${CLAWSUB_LOCAL_OPENAI_URL:-}
       CLAWSUB_LOCAL_OPENAI_ALLOW_REMOTE: ${CLAWSUB_LOCAL_OPENAI_ALLOW_REMOTE:-0}
+      # Telegram notifications (optional) — see: clawsub telegram setup
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       # WARNING: Metered API keys — bills per-token beyond your subscription.
       # If these are set in your host shell for other tools, unset them before
       # running docker compose up to avoid silent metered charges.

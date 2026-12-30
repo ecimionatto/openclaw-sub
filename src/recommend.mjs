@@ -137,7 +137,7 @@ export const PRESETS = {
     minProviders: 1,
     independentQuotaPools: false,
     localFallback: true,
-    buildRoles(providers, ollamaModel) {
+    buildRoles(providers, ollamaModel, opts = {}) {
       const ollama = providers.find(p => p.id === "ollama");
       const localOpenAI = providers.find(p => p.id === "local-openai");
       const local = ollama ?? localOpenAI;
@@ -146,7 +146,7 @@ export const PRESETS = {
       if (local.id === "ollama") {
         const envModel = process.env.CLAWSUB_OLLAMA_MODEL;
         const isExplicitAuto = envModel === "auto";
-        const autoResolved = isExplicitAuto ? resolveOllamaModelAuto(effectiveLocalRamBudget()) : (envModel || null);
+        const autoResolved = isExplicitAuto ? resolveOllamaModelAuto(effectiveLocalRamBudget(opts)) : (envModel || null);
         model = isExplicitAuto ? autoResolved : (ollamaModel ?? autoResolved ?? local.strongModel ?? local.fastModel ?? "smollm2:135m");
       } else {
         model = local.strongModel ?? local.fastModel ?? "default";

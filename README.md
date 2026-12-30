@@ -81,7 +81,23 @@ docker compose --profile local up         # + tiny local Ollama (smollm2:135m, f
 ```
 
 > No Node.js required. First run opens a guided setup wizard.
-> Copy [`.env.example`](.env.example) → `.env` to configure local Ollama or opt-in API keys.
+> Copy [`.env.example`](.env.example) → `.env` to configure local Ollama, opt-in API keys, or Telegram notifications.
+
+**Telegram notifications (optional):**
+```sh
+# Interactive setup (saves token securely, verifies bot)
+npx openclaw-sub telegram setup --wire-openclaw
+
+# Docker: set in .env then restart
+# TELEGRAM_BOT_TOKEN=123456:YourBotToken
+# TELEGRAM_CHAT_ID=your_chat_id
+
+# Test the connection
+npx openclaw-sub telegram test
+
+# Send a one-off notification from scripts
+npx openclaw-sub notify --event quota-warning --message "disk at 90%"
+```
 
 **Zero terminal?** Tell your OpenClaw bot to install the clawsub skill — see [SKILL.md](SKILL.md) for the one-line bot command.
 

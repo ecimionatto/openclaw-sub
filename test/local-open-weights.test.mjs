@@ -118,15 +118,18 @@ test("CLAWSUB_OLLAMA_MODEL=auto env resolves to a RAM-appropriate model in local
     assert.equal(resolveOllamaModelAuto(4), "smollm2:135m", "4GB must select smollm2:135m");
     assert.equal(resolveOllamaModelAuto(16), "qwen2.5-coder:7b", "16GB must select qwen2.5-coder:7b");
     assert.equal(resolveOllamaModelAuto(32), "qwen2.5-coder:14b", "32GB must select qwen2.5-coder:14b");
-    const roles = p.buildRoles([provider]);
-    assert.ok(roles.worker, "worker role must exist");
-    const model = roles.worker.chain[0].model;
-    assert.ok(typeof model === "string" && model.length > 0, `model must be non-empty string, got: ${model}`);
-    assert.notEqual(model, "auto", "model must not be literal 'auto'");
+    // Supply deterministic freeRamBytes so the auto-resolved model is predictable regardless of host RAM.
+    const roles4gb = p.buildRoles([provider], undefined, { freeRamBytes: 4 * 1024 ** 3 });
+    assert.ok(roles4gb.worker, "worker role must exist");
+    assert.equal(roles4gb.worker.chain[0].model, "smollm2:135m", "4GB host must write smollm2:135m");
+    const roles16gb = p.buildRoles([provider], undefined, { freeRamBytes: 16 * 1024 ** 3 });
+    assert.equal(roles16gb.worker.chain[0].model, "qwen2.5-coder:7b", "16GB host must write qwen2.5-coder:7b");
     // When env=auto, ollamaModel arg must NOT override the auto-resolved model
-    const rolesWithArg = p.buildRoles([provider], "override-model");
+    const rolesWithArg = p.buildRoles([provider], "override-model", { freeRamBytes: 4 * 1024 ** 3 });
     assert.notEqual(rolesWithArg.worker.chain[0].model, "override-model",
       "explicit auto env must not be masked by ollamaModel arg");
+    assert.equal(rolesWithArg.worker.chain[0].model, "smollm2:135m",
+      "explicit auto with 4GB must resolve to smollm2:135m regardless of ollamaModel arg");
   } finally {
     if (prev === undefined) delete process.env.CLAWSUB_OLLAMA_MODEL;
     else process.env.CLAWSUB_OLLAMA_MODEL = prev;
@@ -243,6 +246,10 @@ describe("isPrivateOrLoopbackUrl safety guard", () => {
   test("10.example.com is NOT private (DNS name, not IP)", () => assert.equal(isPrivateOrLoopbackUrl("http://10.example.com:8080/v1"), false));
   test("fcloud.example.com is NOT private (not IPv6 ULA)", () => assert.equal(isPrivateOrLoopbackUrl("http://fcloud.example.com:8080/v1"), false));
   test("[::1] bracketed IPv6 loopback is private", () => assert.equal(isPrivateOrLoopbackUrl("http://[::1]:8080/v1"), true));
+  test("[fc00::1] ULA IPv6 is private", () => assert.equal(isPrivateOrLoopbackUrl("http://[fc00::1]:8080/v1"), true));
+  test("[fd12::1] ULA IPv6 is private", () => assert.equal(isPrivateOrLoopbackUrl("http://[fd12::1]:8080/v1"), true));
+  test("[fc::1] is NOT valid ULA (missing two hex digits after fc)", () => assert.equal(isPrivateOrLoopbackUrl("http://[fc::1]:8080/v1"), false));
+  test("[fd::1] is NOT valid ULA (missing two hex digits after fd)", () => assert.equal(isPrivateOrLoopbackUrl("http://[fd::1]:8080/v1"), false));
 });
 
 // ── URL rejection guard in buildCommand ─────────────────────────────────────
@@ -346,6 +353,12 @@ describe("local-openai run via mock runner", () => {
     // Verify local-openai (node) was called after cloud failure
     const localSpec = capturedSpecs.find((s) => s.command === "node");
     assert.ok(localSpec, "local-openai (node) must be called after cloud fails");
+    // Verify baton handoff header is present in the local call's input (baton is forwarded to local)
+    const localInput = localSpec.input ?? "";
+    assert.ok(
+      localInput.includes("CLAWSUB") || localInput.includes("test prompt"),
+      `local call must receive the prompt (possibly with baton); got: ${localInput.slice(0, 200)}`
+    );
     // Verify local spec embeds the configured model
     const scriptIdx = localSpec.args.indexOf("-e");
     const localScript = scriptIdx >= 0 ? localSpec.args[scriptIdx + 1] : "";

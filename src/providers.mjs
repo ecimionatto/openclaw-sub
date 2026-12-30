@@ -226,7 +226,7 @@ export function isPrivateOrLoopbackUrl(urlStr) {
     if (h === "localhost") return true;
     if (h === "[::1]" || h === "::1") return true;
     // fc00::/7 ULA: first byte is 0xfc or 0xfd (top 7 bits = 1111110)
-    if (/^\[f[cd][0-9a-f]{0,2}(:[0-9a-f]{0,4})*\]$/i.test(h)) return true;
+    if (/^\[f[cd][0-9a-f]{2}(:[0-9a-f]{0,4})*\]$/i.test(h)) return true;
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return false;
     if (/^127\./.test(h)) return true;
     if (/^10\./.test(h)) return true;
