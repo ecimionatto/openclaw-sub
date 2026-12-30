@@ -416,6 +416,8 @@ export function probeProvider(providerId, opts = {}) {
     model: opts.model,
     workspace: opts.workspace,
     probe: Boolean(opts.probe),
+    url: opts.url,
+    allowRemote: opts.allowRemote,
     ...(opts.providerOptions || {}),
     extraArgs: opts.args,
   });

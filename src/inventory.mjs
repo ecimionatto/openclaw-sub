@@ -392,7 +392,8 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
 }
 
 export function buildLocalOpenAIInventory(opts = {}) {
-  const { probe = false, explicitModels = [], url: optsUrl, allowRemote = false } = opts;
+  const { probe = false, explicitModels = [], url: optsUrl, allowRemote: optsAllowRemote } = opts;
+  const allowRemote = optsAllowRemote === true || (optsAllowRemote !== false && process.env.CLAWSUB_LOCAL_OPENAI_ALLOW_REMOTE === "1");
   const checkedAt = new Date().toISOString();
   const expiry = new Date(Date.now() + 3600000).toISOString();
   const provider = PROVIDERS["local-openai"];

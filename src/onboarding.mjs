@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { PRESETS, effectiveLocalRamBudget, resolveOllamaModelAuto } from "./recommend.mjs";
 
 const SECRET_FIELD_RE = /token|secret|key|password|credential|auth/i;
 
@@ -400,7 +401,7 @@ export function buildRoleMatrix(validProviders) {
 }
 
 // Pure planning phase — no FS writes
-export function planWizard({ homeDir, workspaceDir, probeResults }) {
+export function planWizard({ homeDir, workspaceDir, probeResults, preset, presetOpts = {} }) {
   const validProviders = (probeResults ?? [])
     .filter((r) => r.ok)
     .map((r) => ({ id: r.id, model: r.model ?? undefined, verifiedModels: r.verifiedModels ?? null }));
@@ -421,10 +422,24 @@ export function planWizard({ homeDir, workspaceDir, probeResults }) {
   }
 
   let matrix;
-  try {
-    matrix = buildRoleMatrix(validProviders);
-  } catch (err) {
-    return { ok: false, error: err.message };
+  if (preset && PRESETS[preset]) {
+    const presetDef = PRESETS[preset];
+    const supportedLocal = validProviders.filter((v) => presetDef.supportedProviders.includes(v.id));
+    if (supportedLocal.length === 0) {
+      return { ok: false, error: `${preset} preset requires at least one of: ${presetDef.supportedProviders.join(", ")}` };
+    }
+    const resolvedOpts = preset === "local-open-weights"
+      ? { ...presetOpts, freeRamBytes: presetOpts.freeRamBytes ?? undefined }
+      : presetOpts;
+    const roles = presetDef.buildRoles(supportedLocal, undefined, resolvedOpts);
+    const chain = supportedLocal.map((v) => ({ provider: v.id, optional: false, failover: false }));
+    matrix = { chain, roles };
+  } else {
+    try {
+      matrix = buildRoleMatrix(validProviders);
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
   }
 
   const harnessContext = captureHarnessContext({ homeDir, workspaceDir });
@@ -483,9 +498,9 @@ function writeWizardConfig({ stateDir, matrix, harnessContext, workspaceDir }) {
   return { backupPath };
 }
 
-export function runWizard({ homeDir, workspaceDir, stateDir, dryRun, providers, probeResults, interactive, plan: existingPlan }) {
+export function runWizard({ homeDir, workspaceDir, stateDir, dryRun, providers, probeResults, interactive, plan: existingPlan, preset, presetOpts }) {
   // Accept a pre-computed plan to ensure the written config matches the preview shown to the user.
-  const plan = existingPlan ?? planWizard({ homeDir, workspaceDir, probeResults });
+  const plan = existingPlan ?? planWizard({ homeDir, workspaceDir, probeResults, preset, presetOpts });
   if (!plan.ok) return plan;
 
   if (dryRun) {
