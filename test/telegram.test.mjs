@@ -210,7 +210,7 @@ test("sendTelegramMessage — deduplication allows state transitions (recovery a
 
 test("sendTelegramMessage — deduplication persists across process restarts (disk)", () => {
   const homeDir = mkTmp();
-  const result1 = spawnSync(process.execPath, ["-e", `
+  const result1 = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import { sendTelegramMessage } from ${JSON.stringify(path.join(__dirname, "../src/telegram.mjs"))};
     const r = await sendTelegramMessage("123:tok", "987", "hello", {
       baseUrl: process.env.BASE_URL, homeDir: process.env.HOME, dedupeKey: "persist-key", dedupeState: "active"
@@ -230,7 +230,7 @@ test("sendTelegramMessage — deduplication persists across process restarts (di
   }
 
   // Fresh process reads from disk and dedupes
-  const result2 = spawnSync(process.execPath, ["-e", `
+  const result2 = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import { sendTelegramMessage } from ${JSON.stringify(path.join(__dirname, "../src/telegram.mjs"))};
     const r = await sendTelegramMessage("123:tok", "987", "second", {
       homeDir: process.env.HOME, dedupeKey: "persist-key", dedupeState: "active"
