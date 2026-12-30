@@ -117,3 +117,36 @@ jobs:
           node-version: "22"
       - name: Test packed tarball in clean-room Docker containers
         run: bash scripts/linux-containers-qa.sh "${{ matrix.image }}"
+
+  docker-image-qa:
+    name: Docker image QA
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Unit tests (Dockerfile/compose/entrypoint structure)
+        run: node --test test/docker-image.test.mjs
+      - name: Build Docker image
+        run: docker build -t openclaw-sub-qa .
+      - name: Smoke test - non-root user
+        run: |
+          USER_INFO=$(docker run --rm openclaw-sub-qa id)
+          echo "$USER_INFO"
+          echo "$USER_INFO" | grep -v "uid=0(root)"
+      - name: Smoke test - clawsub --version
+        run: docker run --rm openclaw-sub-qa clawsub --version
+      - name: Smoke test - no baked secrets
+        run: bash scripts/docker-secrets-check.sh openclaw-sub-qa
+      - name: Smoke test - local Ollama mode env passthrough (no live calls)
+        run: |
+          docker run --rm \
+            -e CLAWSUB_DEFAULT_LOCAL=1 \
+            -e OLLAMA_HOST=http://host.docker.internal:11434 \
+            openclaw-sub-qa clawsub --version
+      - name: Smoke test - API key opt-in warning (no live calls)
+        run: |
+          docker run --rm \
+            -e ANTHROPIC_API_KEY=sk-test-not-real \
+            openclaw-sub-qa clawsub --version

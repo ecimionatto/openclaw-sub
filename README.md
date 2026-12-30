@@ -67,6 +67,22 @@ npx openclaw-sub   # wizard runs on first launch
 CLAWSUB_CHAIN=claude bash <(curl -fsSL https://raw.githubusercontent.com/ecimionatto/openclaw-sub/main/scripts/install-ubuntu.sh)
 ```
 
+**Docker (30s — Windows / VPS / no Node required):**
+
+```bash
+# Default: subscription CLI mode ($0 extra bills)
+docker run -it --rm \
+  -v clawsub-config:/home/node/.clawsub \
+  ghcr.io/ecimionatto/openclaw-sub:latest
+
+# Recommended: docker compose (persistent volumes + optional local Ollama)
+docker compose up                         # subscription CLI mode
+docker compose --profile local up         # + tiny local Ollama (smollm2:135m, free)
+```
+
+> No Node.js required. First run opens a guided setup wizard.
+> Copy [`.env.example`](.env.example) → `.env` to configure local Ollama or opt-in API keys.
+
 **Zero terminal?** Tell your OpenClaw bot to install the clawsub skill — see [SKILL.md](SKILL.md) for the one-line bot command.
 
 `clawsub` routes every OpenClaw turn through your subscription CLIs (e.g. `claude → codex → agy`), hands off context on failover, and pauses heartbeats overnight. Full advanced options below.

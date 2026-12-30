@@ -1,0 +1,43 @@
+services:
+  clawsub:
+    image: ghcr.io/ecimionatto/openclaw-sub:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    volumes:
+      - clawsub-config:/home/node/.clawsub
+      - clawsub-auth:/home/node/.auth
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      CLAWSUB_HOME: /home/node/.clawsub
+      # Local Ollama mode — set CLAWSUB_DEFAULT_LOCAL=1 or OLLAMA_HOST to activate
+      OLLAMA_HOST: ${OLLAMA_HOST:-}
+      CLAWSUB_DEFAULT_LOCAL: ${CLAWSUB_DEFAULT_LOCAL:-0}
+      CLAWSUB_OLLAMA_MODEL: ${CLAWSUB_OLLAMA_MODEL:-smollm2:135m}
+      # Opt-in metered API keys — ONLY set these for explicit metered billing:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    stdin_open: true
+    tty: true
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles:
+      - local
+    volumes:
+      - ollama-data:/root/.ollama
+    # Pulls smollm2:135m on first start, then serves
+    entrypoint: >
+      sh -c "ollama serve & sleep 5 && ollama pull $${CLAWSUB_OLLAMA_MODEL:-smollm2:135m} && wait"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:11434/api/tags || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+
+volumes:
+  clawsub-config:
+  clawsub-auth:
+  ollama-data:
