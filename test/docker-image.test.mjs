@@ -138,6 +138,15 @@ describe("scripts/docker-entrypoint.sh", () => {
     assert.ok(sh.includes('exec clawsub "$@"'), "must exec clawsub with passthrough args");
   });
 
+  it("strips leading 'clawsub' arg to allow docker run img clawsub --version", () => {
+    const sh = read("scripts/docker-entrypoint.sh");
+    assert.ok(
+      sh.includes('"${1:-}" = "clawsub"') || sh.includes('"$1" = "clawsub"'),
+      "must strip leading clawsub arg"
+    );
+    assert.ok(sh.includes("shift"), "must shift after stripping clawsub arg");
+  });
+
   it("checks for first-run config file absence", () => {
     const sh = read("scripts/docker-entrypoint.sh");
     assert.ok(sh.includes("clawsub.json") || sh.includes("CONFIG"), "must check for config file");

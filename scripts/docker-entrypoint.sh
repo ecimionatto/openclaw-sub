@@ -44,6 +44,11 @@ if first_run; then
   fi
 fi
 
+# Allow `docker run img clawsub --version` by stripping the leading "clawsub" arg
+if [ "${1:-}" = "clawsub" ]; then
+  shift
+fi
+
 if [ $# -eq 0 ]; then
   exec clawsub
 else
