@@ -1,0 +1,26 @@
+.git
+.gitignore
+node_modules
+npm-debug.log*
+*.log
+.env
+.env.*
+!.env.example
+docs/
+evals/
+*.md
+!README.md
+.github/
+package-lock.json
+# Sensitive credential/auth files — never bake into image
+.npmrc
+.netrc
+.claude/
+.config/anthropic/
+.config/codex/
+.config/openai/
+.aws/
+.ssh/
+*.pem
+*.key
+*.p12
