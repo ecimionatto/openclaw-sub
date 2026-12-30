@@ -47,6 +47,7 @@ import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
 import { fileURLToPath } from "node:url";
 import { createBackup, planRestore, pruneBackups, readBackupManifest, restoreBackup, scheduleBackup } from "../src/backup.mjs";
+import { verifyTelegramBot, sendTelegramMessage, getTelegramConfig, saveTelegramConfig, patchOpenClawTelegram } from "../src/telegram.mjs";
 const __clawsubPath = fileURLToPath(import.meta.url);
 
 function printHelp() {
@@ -78,6 +79,9 @@ Usage:
   clawsub backup [--output <file.tar.gz>] [--include-secrets] [--keep <N>]
   clawsub backup --schedule <daily|weekly> [--keep <N>] [--dry-run]
   clawsub restore <file.tar.gz> [--dry-run] [--yes] [--workspace <path>]
+  clawsub telegram setup [--token <tok>] [--chat-id <id>] [--wire-openclaw] [--non-interactive] [--json]
+  clawsub telegram test [--json] [--strict]
+  clawsub notify --event <quota-warning|quota-critical|failover|recovery|pr|custom> --message <text> [--dedupe-key <key>] [--json] [--strict]
   clawsub uninstall [--dry-run]
   clawsub reset [provider]
   clawsub help
@@ -1968,9 +1972,144 @@ function main() {
     process.exit(0);
   }
 
+  if (subcmd === "telegram") {
+    const telegramSubcmd = positional[1];
+    if (telegramSubcmd === "setup") {
+      cmdTelegramSetup(flags).catch((e) => { console.error(e.message); process.exit(1); });
+    } else if (telegramSubcmd === "test") {
+      cmdTelegramTest(flags).catch((e) => { console.error(e.message); process.exit(1); });
+    } else {
+      console.error(`Unknown telegram subcommand: ${telegramSubcmd || "(none)"}. Use: telegram setup, telegram test`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (subcmd === "notify") {
+    cmdNotify(flags).catch((e) => { console.error(e.message); process.exit(1); });
+    return;
+  }
+
   console.error(`Unknown command: ${subcmd}`);
   printHelp();
   process.exit(1);
+}
+
+async function cmdTelegramSetup(flags) {
+  const homeDir = flags._homeDir ?? os.homedir();
+  const json = !!flags.json;
+  const nonInteractive = !!flags["non-interactive"];
+  const wireOpenclaw = !!flags["wire-openclaw"];
+
+  let token = typeof flags.token === "string" ? flags.token : process.env.TELEGRAM_BOT_TOKEN ?? "";
+  let chatId = typeof flags["chat-id"] === "string" ? flags["chat-id"] : process.env.TELEGRAM_CHAT_ID ?? "";
+
+  if (!token || !chatId) {
+    if (nonInteractive) {
+      const msg = "token and chat-id required (pass --token/--chat-id or set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID)";
+      if (json) { console.log(JSON.stringify({ ok: false, error: msg })); } else { console.error(`Error: ${msg}`); }
+      process.exit(1);
+    }
+    const readline = await import("node:readline");
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    const ask = (q) => new Promise((resolve) => rl.question(q, resolve));
+    if (!token) token = await ask("Telegram bot token: ");
+    if (!chatId) chatId = await ask("Telegram chat ID: ");
+    rl.close();
+  }
+
+  const verify = await verifyTelegramBot(token);
+  if (!verify.ok) {
+    const msg = `Bot verification failed: ${verify.description}`;
+    if (json) { console.log(JSON.stringify({ ok: false, error: msg })); } else { console.error(msg); }
+    process.exit(1);
+  }
+
+  saveTelegramConfig({ chatId, tokenRef: "TELEGRAM_BOT_TOKEN" }, homeDir);
+
+  if (wireOpenclaw) {
+    const openClawHome = path.join(homeDir, ".openclaw");
+    patchOpenClawTelegram(openClawHome, { chatId, tokenRef: "TELEGRAM_BOT_TOKEN" });
+  }
+
+  if (json) {
+    console.log(JSON.stringify({ ok: true, bot: verify.bot, chatId, wireOpenclaw }));
+  } else {
+    console.log(`✓ Telegram bot @${verify.bot?.username ?? "unknown"} verified.`);
+    console.log(`✓ Config saved (chatId: ${chatId}).`);
+    if (wireOpenclaw) console.log("✓ OpenClaw Telegram channel wired.");
+  }
+}
+
+async function cmdTelegramTest(flags) {
+  const homeDir = flags._homeDir ?? os.homedir();
+  const json = !!flags.json;
+  const strict = !!flags.strict;
+
+  const cfg = getTelegramConfig(homeDir);
+  const token = process.env.TELEGRAM_BOT_TOKEN ?? "";
+
+  if (!cfg || !token) {
+    if (strict) {
+      if (json) { console.log(JSON.stringify({ ok: false, error: "Telegram not configured" })); } else { console.error("Error: Telegram not configured. Run `clawsub telegram setup` first."); }
+      process.exit(1);
+    }
+    if (json) { console.log(JSON.stringify({ ok: true, skipped: true, reason: "not configured" })); } else { console.log("Telegram not configured — skipping test (use --strict to require it)."); }
+    return;
+  }
+
+  const result = await sendTelegramMessage(token, cfg.chatId, "🦞 clawsub Telegram test ping");
+  if (json) {
+    console.log(JSON.stringify({ ok: result.ok, messageId: result.messageId, error: result.description }));
+  } else if (result.ok) {
+    console.log(`✓ Test message sent (id: ${result.messageId}).`);
+  } else {
+    console.error(`Error: ${result.description}`);
+    process.exit(1);
+  }
+}
+
+const VALID_EVENTS = new Set(["quota-warning", "quota-critical", "failover", "recovery", "pr", "custom"]);
+
+async function cmdNotify(flags) {
+  const homeDir = flags._homeDir ?? os.homedir();
+  const json = !!flags.json;
+  const strict = !!flags.strict;
+  const event = typeof flags.event === "string" ? flags.event : "";
+  const message = typeof flags.message === "string" ? flags.message : "";
+  const dedupeKey = typeof flags["dedupe-key"] === "string" ? flags["dedupe-key"] : undefined;
+
+  if (!event || !VALID_EVENTS.has(event)) {
+    const msg = `--event is required. Valid: ${[...VALID_EVENTS].join(", ")}`;
+    if (json) { console.log(JSON.stringify({ ok: false, error: msg })); } else { console.error(`Error: ${msg}`); }
+    process.exit(1);
+  }
+  if (!message) {
+    const msg = "--message is required";
+    if (json) { console.log(JSON.stringify({ ok: false, error: msg })); } else { console.error(`Error: ${msg}`); }
+    process.exit(1);
+  }
+
+  const cfg = getTelegramConfig(homeDir);
+  const token = process.env.TELEGRAM_BOT_TOKEN ?? "";
+
+  if (!cfg || !token) {
+    if (strict) {
+      if (json) { console.log(JSON.stringify({ ok: false, error: "Telegram not configured" })); } else { console.error("Error: Telegram not configured."); }
+      process.exit(1);
+    }
+    if (json) { console.log(JSON.stringify({ ok: true, skipped: true, reason: "not configured" })); }
+    return;
+  }
+
+  const text = `[${event}] ${message}`;
+  const result = await sendTelegramMessage(token, cfg.chatId, text, { dedupeKey, homeDir });
+  if (json) {
+    console.log(JSON.stringify({ ok: result.ok, deduped: result.deduped ?? false, messageId: result.messageId, error: result.description }));
+  } else if (!result.ok) {
+    console.error(`Error: ${result.description}`);
+    process.exit(1);
+  }
 }
 
 main();

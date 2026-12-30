@@ -1,0 +1,318 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  verifyTelegramBot,
+  sendTelegramMessage,
+  getTelegramConfig,
+  saveTelegramConfig,
+  patchOpenClawTelegram,
+  redactSecrets,
+  redactToken,
+} from "../src/telegram.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const BIN = path.join(__dirname, "../bin/clawsub.mjs");
+
+function mkTmp() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-tg-"));
+}
+
+function startMockServer(handler) {
+  return new Promise((resolve) => {
+    const server = http.createServer(handler);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      resolve({ server, baseUrl: `http://127.0.0.1:${port}` });
+    });
+  });
+}
+
+test("redactToken — masks middle of token", () => {
+  assert.equal(redactToken("abc123xyz"), "abc***xyz");
+  assert.equal(redactToken("ab"), "***");
+  assert.equal(redactToken(""), "[redacted]");
+  assert.equal(redactToken(null), "[redacted]");
+});
+
+test("redactSecrets — masks token fields in objects", () => {
+  const result = redactSecrets({ token: "123456:ABC", chatId: "987", key: "secretkey" });
+  assert.ok(!result.token.includes("123456"), "token must be redacted");
+  assert.equal(result.chatId, "987", "chatId is not a secret field");
+  assert.ok(!result.key.includes("secretkey"), "key must be redacted");
+});
+
+test("verifyTelegramBot — getMe success", async () => {
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, result: { id: 1, username: "testbot", is_bot: true } }));
+  });
+  try {
+    const result = await verifyTelegramBot("123456:validtoken", { baseUrl });
+    assert.equal(result.ok, true);
+    assert.equal(result.bot.username, "testbot");
+  } finally {
+    server.close();
+  }
+});
+
+test("verifyTelegramBot — 401 unauthorized returns ok:false", async () => {
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    res.writeHead(401, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: false, description: "Unauthorized" }));
+  });
+  try {
+    const result = await verifyTelegramBot("bad:token", { baseUrl });
+    assert.equal(result.ok, false);
+    assert.ok(result.description);
+  } finally {
+    server.close();
+  }
+});
+
+test("verifyTelegramBot — rejects invalid token format", async () => {
+  const result = await verifyTelegramBot("notavalidtoken");
+  assert.equal(result.ok, false);
+  assert.match(result.description, /invalid token/i);
+});
+
+test("sendTelegramMessage — success path", async () => {
+  const homeDir = mkTmp();
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, result: { message_id: 42 } }));
+  });
+  try {
+    const result = await sendTelegramMessage("123:tok", "987", "hello", { baseUrl, homeDir });
+    assert.equal(result.ok, true);
+    assert.equal(result.messageId, 42);
+  } finally {
+    server.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("sendTelegramMessage — secret not logged in result", async () => {
+  const homeDir = mkTmp();
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, result: { message_id: 1 } }));
+  });
+  try {
+    const result = await sendTelegramMessage("SECRETTOKEN:abc", "123", "msg", { baseUrl, homeDir });
+    const resultStr = JSON.stringify(result);
+    assert.ok(!resultStr.includes("SECRETTOKEN"), "raw token must not appear in result");
+  } finally {
+    server.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("sendTelegramMessage — deduplication prevents double-send", async () => {
+  const homeDir = mkTmp();
+  let callCount = 0;
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    callCount++;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, result: { message_id: callCount } }));
+  });
+  try {
+    const opts = { baseUrl, homeDir, dedupeKey: "test-event-1" };
+    const r1 = await sendTelegramMessage("123:tok", "987", "first", opts);
+    const r2 = await sendTelegramMessage("123:tok", "987", "second", opts);
+    assert.equal(r1.ok, true);
+    assert.equal(r1.deduped, undefined, "first send is not a dedupe");
+    assert.equal(r2.ok, true);
+    assert.equal(r2.deduped, true, "second send must be deduped");
+    assert.equal(callCount, 1, "HTTP only called once");
+  } finally {
+    server.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("sendTelegramMessage — deduplication persists across reloads", async () => {
+  const homeDir = mkTmp();
+  let callCount = 0;
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    callCount++;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, result: { message_id: callCount } }));
+  });
+  try {
+    await sendTelegramMessage("123:tok", "987", "first", { baseUrl, homeDir, dedupeKey: "persist-key" });
+    // second call simulates a fresh process loading the state file
+    const r2 = await sendTelegramMessage("123:tok", "987", "second", { baseUrl, homeDir, dedupeKey: "persist-key" });
+    assert.equal(r2.deduped, true);
+    assert.equal(callCount, 1);
+  } finally {
+    server.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("saveTelegramConfig / getTelegramConfig — round-trip, mode 0600", () => {
+  const homeDir = mkTmp();
+  try {
+    saveTelegramConfig({ chatId: "12345", tokenRef: "TELEGRAM_BOT_TOKEN" }, homeDir);
+    const cfg = getTelegramConfig(homeDir);
+    assert.equal(cfg.chatId, "12345");
+    assert.equal(cfg.tokenRef, "TELEGRAM_BOT_TOKEN");
+    assert.ok(!("token" in cfg), "raw token must not be stored");
+    const cfgFile = path.join(homeDir, ".clawsub", "telegram.json");
+    const stat = fs.statSync(cfgFile);
+    assert.equal((stat.mode & 0o777).toString(8), "600", "config must be mode 0600");
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("patchOpenClawTelegram — atomic patch preserving unrelated keys", () => {
+  const homeDir = mkTmp();
+  const openClawHome = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openClawHome, { recursive: true });
+  fs.writeFileSync(
+    path.join(openClawHome, "openclaw.json"),
+    JSON.stringify({ unrelated: "preserved", channels: { slack: { enabled: false } } }),
+  );
+  try {
+    const result = patchOpenClawTelegram(openClawHome, { chatId: "777", tokenRef: "MY_TOKEN_ENV" });
+    assert.equal(result.unrelated, "preserved", "unrelated key preserved");
+    assert.equal(result.channels.slack.enabled, false, "slack channel preserved");
+    assert.equal(result.channels.telegram.chatId, "777");
+    assert.equal(result.channels.telegram.tokenRef, "MY_TOKEN_ENV");
+    assert.ok(!result.channels.telegram.token, "raw token must not be stored");
+    const onDisk = JSON.parse(fs.readFileSync(path.join(openClawHome, "openclaw.json"), "utf8"));
+    assert.equal(onDisk.unrelated, "preserved");
+    assert.equal(onDisk.channels.telegram.chatId, "777");
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("patchOpenClawTelegram — creates openclaw.json if missing", () => {
+  const homeDir = mkTmp();
+  const openClawHome = path.join(homeDir, ".openclaw");
+  fs.mkdirSync(openClawHome, { recursive: true });
+  try {
+    const result = patchOpenClawTelegram(openClawHome, { chatId: "555" });
+    assert.equal(result.channels.telegram.chatId, "555");
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI: clawsub telegram test -- unconfigured exits 0 without --strict", () => {
+  const homeDir = mkTmp();
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [BIN, "telegram", "test"],
+      { env: { ...process.env, CLAWSUB_HOME: path.join(homeDir, ".clawsub"), HOME: homeDir } },
+    );
+    assert.equal(result.status, 0, `expected exit 0, got ${result.status}: ${result.stderr?.toString()}`);
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI: clawsub telegram test --strict exits non-zero when unconfigured", () => {
+  const homeDir = mkTmp();
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [BIN, "telegram", "test", "--strict"],
+      { env: { ...process.env, CLAWSUB_HOME: path.join(homeDir, ".clawsub"), HOME: homeDir } },
+    );
+    assert.notEqual(result.status, 0, "expected non-zero exit when unconfigured + --strict");
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI: clawsub telegram test --json outputs JSON", () => {
+  const homeDir = mkTmp();
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [BIN, "telegram", "test", "--json"],
+      { env: { ...process.env, CLAWSUB_HOME: path.join(homeDir, ".clawsub"), HOME: homeDir } },
+    );
+    const stdout = result.stdout?.toString().trim();
+    assert.ok(stdout, "expected some stdout");
+    const parsed = JSON.parse(stdout);
+    assert.ok("ok" in parsed, "JSON output must have ok field");
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI: clawsub notify --event quota-warning exits 0 when unconfigured", () => {
+  const homeDir = mkTmp();
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [BIN, "notify", "--event", "quota-warning", "--message", "disk at 90%"],
+      { env: { ...process.env, CLAWSUB_HOME: path.join(homeDir, ".clawsub"), HOME: homeDir } },
+    );
+    assert.equal(result.status, 0, `expected exit 0, got ${result.status}: ${result.stderr?.toString()}`);
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI: clawsub notify --strict exits non-zero when unconfigured", () => {
+  const homeDir = mkTmp();
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [BIN, "notify", "--event", "quota-warning", "--message", "test", "--strict"],
+      { env: { ...process.env, CLAWSUB_HOME: path.join(homeDir, ".clawsub"), HOME: homeDir } },
+    );
+    assert.notEqual(result.status, 0);
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI: clawsub notify --json outputs JSON when unconfigured", () => {
+  const homeDir = mkTmp();
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [BIN, "notify", "--event", "custom", "--message", "hello", "--json"],
+      { env: { ...process.env, CLAWSUB_HOME: path.join(homeDir, ".clawsub"), HOME: homeDir } },
+    );
+    const stdout = result.stdout?.toString().trim();
+    const parsed = JSON.parse(stdout);
+    assert.ok("ok" in parsed);
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI: clawsub telegram setup --non-interactive --json without env vars outputs error JSON", () => {
+  const homeDir = mkTmp();
+  try {
+    const env = { ...process.env, HOME: homeDir, CLAWSUB_HOME: path.join(homeDir, ".clawsub") };
+    delete env.TELEGRAM_BOT_TOKEN;
+    delete env.TELEGRAM_CHAT_ID;
+    const result = spawnSync(
+      process.execPath,
+      [BIN, "telegram", "setup", "--non-interactive", "--json"],
+      { env },
+    );
+    const stdout = result.stdout?.toString().trim();
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.ok, false);
+    assert.ok(parsed.error, "must include error message");
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
