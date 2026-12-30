@@ -1822,10 +1822,13 @@ function main() {
         }
         inventory[id] = { ...cached, models: selectedModels };
       } else {
+        const chainEntry = (config.chainEntries || []).find(e => (typeof e === "string" ? e : e.provider ?? e.key) === id);
         const opts = {
           homeDir,
           explicitModels: explicitModel ? [explicitModel] : (config.model ? [config.model] : []),
           probe: Boolean(flags.probe),
+          ...(chainEntry && typeof chainEntry === "object" && chainEntry.url ? { url: chainEntry.url } : {}),
+          ...(chainEntry && typeof chainEntry === "object" && chainEntry.allowRemote != null ? { allowRemote: chainEntry.allowRemote } : {}),
         };
         inventory[id] = buildProviderInventory(id, opts);
         if (!flags.probe) {

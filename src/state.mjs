@@ -19,7 +19,7 @@ function normalizeEntry(raw) {
     return { key, provider, model, optional, failover: undefined, args: undefined };
   }
   if (typeof raw === "object" && raw !== null) {
-    let { provider, model, optional = false, failover, args } = raw;
+    let { provider, model, optional = false, failover, args, url, allowRemote } = raw;
     if (typeof provider !== "string" || provider === "") {
       throw new Error(`Entry "provider" must be a non-empty string, got ${JSON.stringify(raw.provider)}`);
     }
@@ -45,7 +45,7 @@ function normalizeEntry(raw) {
       }
     }
     const key = model ? `${provider}:${model}` : provider;
-    return { key, provider, model, optional, failover, args };
+    return { key, provider, model, optional, failover, args, ...(url != null ? { url } : {}), ...(allowRemote != null ? { allowRemote } : {}) };
   }
   throw new Error(`Invalid chain entry: ${JSON.stringify(raw)}`);
 }

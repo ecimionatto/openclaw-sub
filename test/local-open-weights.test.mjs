@@ -161,6 +161,33 @@ test("local-open-weights preset persists RAM-appropriate model to clawsub.json v
   }
 });
 
+test("local-open-weights preset with CLAWSUB_OLLAMA_MODEL=auto persists 16GB RAM model (qwen2.5-coder:7b)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-lowt-auto-"));
+  const prev = process.env.CLAWSUB_OLLAMA_MODEL;
+  process.env.CLAWSUB_OLLAMA_MODEL = "auto";
+  try {
+    const probeResults = [{ ok: true, id: "ollama", model: undefined, verifiedModels: null }];
+    const result = runWizard({
+      homeDir: tmpDir,
+      workspaceDir: tmpDir,
+      stateDir: tmpDir,
+      dryRun: false,
+      probeResults,
+      preset: "local-open-weights",
+      presetOpts: { freeRamBytes: 16 * 1024 ** 3 },
+    });
+    assert.ok(result.ok, `runWizard failed: ${result.error}`);
+    const cfg = JSON.parse(fs.readFileSync(path.join(tmpDir, "clawsub.json"), "utf8"));
+    assert.ok(cfg.roles?.worker, "clawsub.json must have worker role");
+    const model = cfg.roles.worker.chain[0].model;
+    assert.equal(model, "qwen2.5-coder:7b", `16GB RAM with auto must persist qwen2.5-coder:7b but got ${model}`);
+  } finally {
+    if (prev === undefined) delete process.env.CLAWSUB_OLLAMA_MODEL;
+    else process.env.CLAWSUB_OLLAMA_MODEL = prev;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 // ── local-open-weights PRESET ────────────────────────────────────────────────
 
 describe("local-open-weights preset", () => {
@@ -368,7 +395,7 @@ describe("local-openai run via mock runner", () => {
       quotaReservationWindows: [],
       enableSessionBaton: true,
     };
-    const result = routePrompt("cloud-failover-test-prompt", { stateDir: _tmpHome, config, runner: failoverRunner });
+    const result = routePrompt("cloud-failover-test-prompt CLAWSUB-BATON-TEST-MARKER-CS102", { stateDir: _tmpHome, config, runner: failoverRunner });
     assert.ok(result.ok, `failover routePrompt failed: ${JSON.stringify(result)}`);
     assert.equal(result.provider, "local-openai");
     // Verify cloud provider was attempted first (non-node command)
@@ -378,12 +405,11 @@ describe("local-openai run via mock runner", () => {
     // Verify local-openai (node) was called after cloud failure
     const localSpec = capturedSpecs.find((s) => s.command === "node");
     assert.ok(localSpec, "local-openai (node) must be called after cloud fails");
-    // Verify the distinctive prompt text seeded for this test appears in the local call's input.
-    // The router forwards the full prompt (including any baton state) to the failover provider.
+    // Verify the baton marker seeded in the prompt is forwarded to the failover provider.
     const localInput = localSpec.input ?? "";
     assert.ok(
-      localInput.includes("CLAWSUB-BATON-TEST-MARKER-CS102") || localInput.includes("cloud-failover-test-prompt"),
-      `local call must carry the test prompt; got: ${localInput.slice(0, 200)}`
+      localInput.includes("CLAWSUB-BATON-TEST-MARKER-CS102"),
+      `local call must carry the baton marker; got: ${localInput.slice(0, 200)}`
     );
     // Verify local spec embeds the configured model
     const scriptIdx = localSpec.args.indexOf("-e");
@@ -452,6 +478,33 @@ describe("local-openai HTTP client against real mock server", () => {
     const script = cmd.args[cmd.args.indexOf("-e") + 1];
     const res = spawnSync("node", ["-e", script], { encoding: "utf8", timeout: 5000 });
     assert.notEqual(res.status, 0, "probe against 404 must fail");
+  });
+
+  test("doctor --probe via CLI discovers models from entry-specific mock endpoint", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-probe-cli-"));
+    try {
+      const cfg = {
+        chain: [
+          { provider: "local-openai", model: "mock-model", optional: false, url: `http://127.0.0.1:${_port}/v1`, allowRemote: false },
+        ],
+      };
+      fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify(cfg), "utf8");
+      const res = spawnSync(
+        "node",
+        [path.join(path.dirname(new URL(import.meta.url).pathname), "..", "bin", "clawsub.mjs"), "models", "local-openai", "--probe", "--json"],
+        {
+          encoding: "utf8",
+          timeout: 10000,
+          env: { ...process.env, CLAWSUB_HOME: tmpDir },
+        }
+      );
+      assert.equal(res.status, 0, `clawsub models --probe failed: ${res.stderr}`);
+      const out = JSON.parse(res.stdout);
+      const modelIds = (out["local-openai"]?.models ?? []).map(m => m.id);
+      assert.ok(modelIds.includes("mock-model"), `expected mock-model in discovered models; got: ${JSON.stringify(modelIds)}`);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 
