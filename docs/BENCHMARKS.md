@@ -1,5 +1,58 @@
 # `clawsub` Benchmarks & 30-Day Cost/Uptime Comparison
 
+## `clawsub bench` — Reproducible Model Benchmark Harness
+
+`clawsub bench` runs deterministic Software Factory micro-tasks against any model (local open-weights via Ollama or cloud subscription providers) and records measured pass/fail results, latency, and hardware metadata.
+
+> **Never fabricated.** All numbers in `benchmarks.jsonl` are measured locally on your hardware. CI uses stub providers; no fabricated scores ship with the package.
+
+### Quick start
+
+```bash
+# Run all 4 tasks against a local Ollama model
+clawsub bench --models ollama/llama3.2 --suite all
+
+# Compare all recorded runs side-by-side (ranked by pass rate, then latency)
+clawsub bench compare
+
+# JSON output for scripting
+clawsub bench --models ollama/llama3.2 --json
+clawsub bench compare --json
+```
+
+### Benchmark tasks
+
+| Task | Suite flag | What it tests |
+|------|-----------|--------------|
+| `triage-json` | `--suite triage` | Parse a failure log into strict `{error, file, line, type}` JSON |
+| `bugfix-patch` | `--suite coding` | Fix a self-contained JS bug; graded by running the patched code |
+| `blind-review` | `--suite review` | Detect a planted division-by-zero bug; emit `APPROVE`/`FIX` JSON verdict |
+| `baton-summary` | `--suite summary` | Write a handoff summary under 400 chars containing key task context |
+
+### Results file
+
+Results are appended to `$CLAWSUB_HOME/benchmarks.jsonl` (default `~/benchmarks.jsonl`). Each line is a JSON object:
+
+```json
+{
+  "model": "ollama/llama3.2",
+  "timestamp": "2024-01-15T10:30:00.000Z",
+  "suite": "all",
+  "passCount": 3,
+  "totalTasks": 4,
+  "passRate": 0.75,
+  "totalLatencyMs": 12345,
+  "hardware": { "platform": "linux", "arch": "x64", "cpus": 8, "totalMemMb": 32768 },
+  "tasks": [...]
+}
+```
+
+### Local vs. cloud models
+
+`clawsub bench compare` tags each model as **local** (Ollama / `local-openai`) or **cloud** (Claude subscription, Codex, Antigravity/Gemini). Hardware tier is included in raw JSONL for fair comparison across machines.
+
+---
+
 Concrete numbers comparing three setups for running an always-on OpenClaw personal agent.
 
 > **Methodology version:** 2026-12-27 · `clawsub` v0.3.0 (branch `main` @ 422ec93). Numbers derived from the reproduction commands in the [Reproduction Commands](#reproduction-commands) section using the token heuristic `CHARS_PER_TOKEN = 4` from `src/savings.mjs`. API prices sourced from provider documentation as of this date; they may change. Subscription costs are not included in the savings estimate — see [Savings Estimate Disclosure](#savings-estimate-disclosure).

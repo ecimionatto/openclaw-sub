@@ -121,6 +121,7 @@ npx openclaw-sub notify --event quota-warning --message "disk at 90%"
 - **Not a cost-savings exploit.** The flat-rate subscriptions are products you already pay for;
   `clawsub` just routes between them reliably. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for
   a full 30-day cost model and comparison.
+- **Model Benchmarking** (`clawsub bench`): run reproducible Software Factory micro-tasks against local open-weights (Ollama) or cloud models; compare by pass rate + latency with `clawsub bench compare`. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the benchmark workflow.
 
 ---
 
