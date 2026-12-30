@@ -106,8 +106,14 @@ export function routePrompt(prompt, opts = {}) {
     }
     const quotaLevel = state.quotaHealth?.level;
     if (quotaLevel === "warning" || quotaLevel === "critical") {
-      const assessedAtMs = state.quotaHealth?.assessedAt ? new Date(state.quotaHealth.assessedAt).getTime() : null;
-      const fresh = assessedAtMs !== null && !Number.isNaN(assessedAtMs) && assessedAtMs <= now.getTime() && now.getTime() - assessedAtMs < QUOTA_STALE_MS;
+      // Deferral requires a valid ISO timestamp in assessedAt. Malformed or absent values
+      // (e.g. arrays, nulls, non-date strings) are treated as unknown: deferral does not
+      // fire, so the next real assessment — a successful heartbeat — restores normal routing.
+      // Once the assessment ages past QUOTA_STALE_MS, deferral also ceases; the next
+      // heartbeat re-evaluates and either re-arms deferral or clears it entirely.
+      const raw = state.quotaHealth?.assessedAt;
+      const assessedAtMs = typeof raw === "string" && raw.length > 0 ? new Date(raw).getTime() : NaN;
+      const fresh = !Number.isNaN(assessedAtMs) && assessedAtMs <= now.getTime() && now.getTime() - assessedAtMs < QUOTA_STALE_MS;
       if (fresh) {
         return {
           ok: true,

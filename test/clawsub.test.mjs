@@ -925,6 +925,65 @@ test("recordQuotaHealthTransition: level change sets assessedAt and lastTransiti
   assert.equal(s1.quotaHealth.lastTransitionAt, t1.toISOString());
 });
 
+test("routePrompt: malformed assessedAt values do not trigger deferral", () => {
+  const now = new Date("2026-06-01T12:00:00Z");
+  const stubRunner = () => ({ exitCode: 0, stdout: "hi", stderr: "", latencyMs: 5 });
+  const malformedCases = [
+    ["2026-06-01T11:00:00Z"],
+    null,
+    123,
+    "",
+    "not-a-date",
+    undefined,
+  ];
+  for (const badVal of malformedCases) {
+    const res = routePrompt("work", {
+      stateDir: fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-malformed-")),
+      now, background: true,
+      state: { providers: {}, quotaHealth: { level: "warning", lastTransitionAt: null, notices: [], assessedAt: badVal } },
+      config: { chain: ["claude"] }, runner: stubRunner, detectBinary: () => true,
+    });
+    assert.notEqual(res.skippedReason, "quota_health_deferral", `malformed assessedAt ${JSON.stringify(badVal)} should not defer`);
+  }
+});
+
+test("routePrompt: same-level refresh persisted and reloaded preserves lastTransitionAt/notices and deferral expires on schedule", () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-persist-"));
+  const t1 = new Date("2026-06-01T10:00:00Z");
+  const t2 = new Date("2026-06-01T10:05:00Z");
+  const stubRunner = () => ({ exitCode: 0, stdout: "hi", stderr: "", latencyMs: 5 });
+
+  const { state: s1 } = recordQuotaHealthTransition({ providers: {} }, "warning", "pool at 85%", t1);
+  const { state: s2, emitted } = recordQuotaHealthTransition(s1, "warning", "pool at 86%", t2);
+  assert.equal(emitted, false, "same-level refresh should not emit");
+  saveState(s2, stateDir);
+
+  const reloaded = loadState(stateDir);
+  assert.equal(reloaded.quotaHealth.lastTransitionAt, t1.toISOString(), "lastTransitionAt unchanged after reload");
+  assert.equal(reloaded.quotaHealth.notices.length, 1, "no extra notice after reload");
+  assert.equal(reloaded.quotaHealth.assessedAt, t2.toISOString(), "assessedAt reflects refresh after reload");
+
+  const justFreshAfterRefresh = new Date(t2.getTime() + QUOTA_STALE_MS - 1000);
+  const freshRes = routePrompt("work", {
+    stateDir: fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-persist-fr-")),
+    now: justFreshAfterRefresh, background: true,
+    state: reloaded,
+    config: { chain: ["claude"] }, runner: stubRunner, detectBinary: () => true,
+  });
+  assert.equal(freshRes.skippedReason, "quota_health_deferral", "within window of refreshed assessedAt should still defer");
+
+  const expiredAfterRefresh = new Date(t2.getTime() + QUOTA_STALE_MS + 1000);
+  const expiredRes = routePrompt("work", {
+    stateDir: fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-persist-ex-")),
+    now: expiredAfterRefresh, background: true,
+    state: reloaded,
+    config: { chain: ["claude"] }, runner: stubRunner, detectBinary: () => true,
+  });
+  assert.notEqual(expiredRes.skippedReason, "quota_health_deferral", "expired relative to refreshed assessedAt should not defer");
+
+  fs.rmSync(stateDir, { recursive: true, force: true });
+});
+
 test("routePrompt: interactive (no --background) is NOT blocked by warning quota health", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-inter-"));
   const res = routePrompt("hello", {
