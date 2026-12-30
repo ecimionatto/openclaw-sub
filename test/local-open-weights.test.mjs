@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawnSync, spawn } from "node:child_process";
 import test, { after, before, describe } from "node:test";
 
 import { LOCAL_OPENWEIGHTS_RAM_TIERS, PRESETS, resolveOllamaModelAuto } from "../src/recommend.mjs";
@@ -108,6 +108,23 @@ test("resolveOllamaModelAuto is a pure function returning a non-empty string", (
   assert.ok(result.length > 0);
 });
 
+test("CLAWSUB_OLLAMA_MODEL=auto env resolves to a RAM-appropriate model in local-open-weights buildRoles", () => {
+  const prev = process.env.CLAWSUB_OLLAMA_MODEL;
+  process.env.CLAWSUB_OLLAMA_MODEL = "auto";
+  try {
+    const p = PRESETS["local-open-weights"];
+    const provider = { id: "ollama", strongModel: null, fastModel: null, available: true };
+    const roles = p.buildRoles([provider]);
+    assert.ok(roles.worker, "worker role must exist");
+    const model = roles.worker.chain[0].model;
+    assert.ok(typeof model === "string" && model.length > 0, `model must be non-empty string, got: ${model}`);
+    assert.notEqual(model, "auto");
+  } finally {
+    if (prev === undefined) delete process.env.CLAWSUB_OLLAMA_MODEL;
+    else process.env.CLAWSUB_OLLAMA_MODEL = prev;
+  }
+});
+
 // ── local-open-weights PRESET ────────────────────────────────────────────────
 
 describe("local-open-weights preset", () => {
@@ -190,15 +207,15 @@ describe("PROVIDERS[local-openai] definition", () => {
     assert.ok(script.includes("my-model"), "script must embed model name");
   });
 
-  test("buildCommand probe mode (echo ok) returns /v1/models probe script", () => {
-    const cmd = PROVIDERS["local-openai"].buildCommand("echo ok", { url: "http://127.0.0.1:8080/v1" });
+  test("buildCommand probe mode returns /v1/models probe script", () => {
+    const cmd = PROVIDERS["local-openai"].buildCommand("", { url: "http://127.0.0.1:8080/v1", probe: true });
     assert.equal(cmd.command, "node");
     const script = cmd.args[cmd.args.indexOf("-e") + 1];
     assert.ok(script && script.includes("models"), "probe script must reference /v1/models");
   });
 
   test("buildCommand probe mode uses no stdin input", () => {
-    const cmd = PROVIDERS["local-openai"].buildCommand("echo ok", { url: "http://127.0.0.1:8080/v1" });
+    const cmd = PROVIDERS["local-openai"].buildCommand("", { url: "http://127.0.0.1:8080/v1", probe: true });
     assert.ok(cmd.input === undefined || cmd.input === null);
   });
 });
@@ -214,6 +231,10 @@ describe("isPrivateOrLoopbackUrl safety guard", () => {
   test("100.64.0.1 is private (Tailscale CGNAT)", () => assert.equal(isPrivateOrLoopbackUrl("http://100.64.0.1:8080/v1"), true));
   test("1.2.3.4 is NOT private", () => assert.equal(isPrivateOrLoopbackUrl("http://1.2.3.4:8080/v1"), false));
   test("api.example.com is NOT private", () => assert.equal(isPrivateOrLoopbackUrl("https://api.example.com/v1"), false));
+  test("127.example.com is NOT private (DNS name, not IP)", () => assert.equal(isPrivateOrLoopbackUrl("http://127.example.com:8080/v1"), false));
+  test("10.example.com is NOT private (DNS name, not IP)", () => assert.equal(isPrivateOrLoopbackUrl("http://10.example.com:8080/v1"), false));
+  test("fcloud.example.com is NOT private (not IPv6 ULA)", () => assert.equal(isPrivateOrLoopbackUrl("http://fcloud.example.com:8080/v1"), false));
+  test("[::1] bracketed IPv6 loopback is private", () => assert.equal(isPrivateOrLoopbackUrl("http://[::1]:8080/v1"), true));
 });
 
 // ── URL rejection guard in buildCommand ─────────────────────────────────────
@@ -287,11 +308,11 @@ describe("local-openai run via mock runner", () => {
     assert.ok(script.includes("my-model"), "script must embed the model");
   });
 
-  test("failover from cloud-like entry to local-openai succeeds (mock runner)", () => {
+  test("failover from failing cloud entry to local-openai succeeds with baton enabled (mock runner)", () => {
     const capturedProviders = [];
     const failoverRunner = (spec) => {
       if (spec.command !== "node") {
-        return { exitCode: 1, stdout: "", stderr: "unavailable", latencyMs: 5, timedOut: false, error: null };
+        return { exitCode: 1, stdout: "", stderr: "cloud quota exhausted", latencyMs: 5, timedOut: false, error: null };
       }
       capturedProviders.push("local-openai");
       return { exitCode: 0, stdout: "pong from local", stderr: "", latencyMs: 5, timedOut: false, error: null };
@@ -299,17 +320,78 @@ describe("local-openai run via mock runner", () => {
     const url = "http://127.0.0.1:11434/v1";
     const config = {
       chainEntries: [
-        { key: "ollama", provider: "ollama", model: "smollm2:135m", optional: false, failover: true, args: undefined },
+        { key: "claude", provider: "claude", model: "claude-3-5-haiku-latest", optional: false, failover: true, args: undefined },
         { key: "local-openai", provider: "local-openai", model: "test-model", optional: false, failover: false, args: undefined, url },
       ],
       workspace: _tmpHome,
       quietWindows: [],
       quotaReservationWindows: [],
-      enableSessionBaton: false,
+      enableSessionBaton: true,
     };
     const result = routePrompt("test prompt", { stateDir: _tmpHome, config, runner: failoverRunner });
     assert.ok(result.ok, `failover routePrompt failed: ${JSON.stringify(result)}`);
     assert.equal(result.provider, "local-openai");
+    assert.ok(capturedProviders.includes("local-openai"), "local-openai must be called after cloud fails");
+  });
+});
+
+// ── local-openai HTTP client (subprocess mock server avoids spawnSync deadlock) ─
+
+describe("local-openai HTTP client against real mock server", () => {
+  let _serverProcess, _port;
+  before(async () => {
+    const serverScript =
+      `const http=require('http');const s=http.createServer((req,res)=>{` +
+      `let b='';req.on('data',d=>b+=d);req.on('end',()=>{` +
+      `if(req.url==='/v1/chat/completions'){res.writeHead(200,{'Content-Type':'application/json'});` +
+      `res.end(JSON.stringify({choices:[{message:{content:'pong from mock'}}]}));}` +
+      `else if(req.url==='/v1/models'){res.writeHead(200,{'Content-Type':'application/json'});` +
+      `res.end(JSON.stringify({data:[{id:'mock-model'}]}));}` +
+      `else{res.writeHead(404);res.end();}});});` +
+      `s.listen(0,'127.0.0.1',()=>{process.stdout.write(String(s.address().port)+'\\n');});`;
+    await new Promise((resolve, reject) => {
+      _serverProcess = spawn("node", ["-e", serverScript]);
+      let buf = "";
+      _serverProcess.stdout.on("data", (d) => {
+        buf += d;
+        const p = parseInt(buf.trim(), 10);
+        if (!isNaN(p) && p > 0) { _port = p; resolve(); }
+      });
+      _serverProcess.on("error", reject);
+      setTimeout(() => reject(new Error("server startup timeout")), 3000);
+    });
+  });
+  after(() => { if (_serverProcess) _serverProcess.kill(); });
+
+  test("chat completion script sends request and returns model content", () => {
+    const cmd = PROVIDERS["local-openai"].buildCommand("hello", {
+      url: `http://127.0.0.1:${_port}/v1`,
+      model: "mock-model",
+    });
+    const script = cmd.args[cmd.args.indexOf("-e") + 1];
+    const res = spawnSync("node", ["-e", script], { input: "hello", encoding: "utf8", timeout: 5000 });
+    assert.equal(res.status, 0, `chat script failed: ${res.stderr}`);
+    assert.equal(res.stdout, "pong from mock");
+  });
+
+  test("probe script exits 0 for valid /v1/models response", () => {
+    const cmd = PROVIDERS["local-openai"].buildCommand("", {
+      url: `http://127.0.0.1:${_port}/v1`,
+      probe: true,
+    });
+    const script = cmd.args[cmd.args.indexOf("-e") + 1];
+    const res = spawnSync("node", ["-e", script], { encoding: "utf8", timeout: 5000 });
+    assert.equal(res.status, 0, `probe failed: ${res.stderr}`);
+  });
+
+  test("probe script exits 1 for HTTP 404", () => {
+    const cmd = PROVIDERS["local-openai"].buildCommand("", {
+      url: `http://127.0.0.1:${_port}/v1/nonexistent`,
+      probe: true,
+    });
+    const script = cmd.args[cmd.args.indexOf("-e") + 1];
+    const res = spawnSync("node", ["-e", script], { encoding: "utf8", timeout: 5000 });
+    assert.notEqual(res.status, 0, "probe against 404 must fail");
   });
 });
 
@@ -334,7 +416,7 @@ describe("local-openai inline script syntax validation", () => {
   });
 
   test("probe script is valid Node.js syntax", () => {
-    const cmd = PROVIDERS["local-openai"].buildCommand("echo ok", { url: "http://127.0.0.1:8080/v1" });
+    const cmd = PROVIDERS["local-openai"].buildCommand("", { url: "http://127.0.0.1:8080/v1", probe: true });
     const script = cmd.args[cmd.args.indexOf("-e") + 1];
     const res = syntaxCheck(script);
     assert.equal(res.status, 0, `syntax error in probe script: ${res.stderr}`);

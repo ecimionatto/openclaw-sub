@@ -138,9 +138,18 @@ export const PRESETS = {
     independentQuotaPools: false,
     localFallback: true,
     buildRoles(providers, ollamaModel) {
-      const local = providers[0];
+      const ollama = providers.find(p => p.id === "ollama");
+      const localOpenAI = providers.find(p => p.id === "local-openai");
+      const local = ollama ?? localOpenAI;
       if (!local) return {};
-      const model = ollamaModel ?? local.strongModel ?? local.fastModel ?? "smollm2:135m";
+      let model;
+      if (local.id === "ollama") {
+        const envModel = process.env.CLAWSUB_OLLAMA_MODEL;
+        const autoResolved = envModel === "auto" ? resolveOllamaModelAuto(getHostRamGb()) : (envModel || null);
+        model = ollamaModel ?? autoResolved ?? local.strongModel ?? local.fastModel ?? "smollm2:135m";
+      } else {
+        model = local.strongModel ?? local.fastModel ?? "default";
+      }
       const chain = [{ provider: local.id, model }];
       return {
         orchestrator: { chain },

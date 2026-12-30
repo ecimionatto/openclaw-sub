@@ -190,9 +190,9 @@ export const PROVIDERS = {
     buildCommand(prompt, opts = {}) {
       const baseUrl = (opts.url || process.env.CLAWSUB_LOCAL_OPENAI_URL || "http://127.0.0.1:8080/v1").replace(/\/$/, "");
       const model = opts.model || "default";
-      const allowRemote = opts.allowRemote || process.env.CLAWSUB_LOCAL_OPENAI_ALLOW_REMOTE === "1";
+      const allowRemote = opts.allowRemote === true || (opts.allowRemote !== false && process.env.CLAWSUB_LOCAL_OPENAI_ALLOW_REMOTE === "1");
       validateLocalOpenAIUrl(baseUrl, allowRemote);
-      if (prompt === "echo ok") {
+      if (opts.probe === true) {
         return { command: "node", args: ["-e", buildLocalOpenAIProbeScript(baseUrl)], input: undefined };
       }
       return { command: "node", args: ["-e", buildLocalOpenAIRunScript(baseUrl, model)], input: prompt };
@@ -203,6 +203,16 @@ export const PROVIDERS = {
     checkHeadlessSafety() {
       return { safe: true, warnings: [], detail: "Local HTTP endpoint, no interactive prompts" };
     },
+    async listModels(opts = {}) {
+      const baseUrl = (opts.url || process.env.CLAWSUB_LOCAL_OPENAI_URL || "http://127.0.0.1:8080/v1").replace(/\/$/, "");
+      const allowRemote = opts.allowRemote === true || (opts.allowRemote !== false && process.env.CLAWSUB_LOCAL_OPENAI_ALLOW_REMOTE === "1");
+      validateLocalOpenAIUrl(baseUrl, allowRemote);
+      const r = await fetch(baseUrl + "/models", { redirect: "error" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      if (!j || !Array.isArray(j.data)) throw new Error("unexpected models format");
+      return j.data.map((m) => m.id ?? m).filter(Boolean);
+    },
   },
 };
 
@@ -211,13 +221,15 @@ export const PROVIDERS = {
 export function isPrivateOrLoopbackUrl(urlStr) {
   try {
     const h = new URL(urlStr).hostname;
-    if (h === "localhost" || h === "::1") return true;
+    if (h === "localhost") return true;
+    if (h === "[::1]" || h === "::1") return true;
+    if (/^\[f[cd][0-9a-f]{0,2}:/i.test(h)) return true;
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return false;
     if (/^127\./.test(h)) return true;
     if (/^10\./.test(h)) return true;
     if (/^192\.168\./.test(h)) return true;
     if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
     if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)) return true;
-    if (/^f[cd]/i.test(h)) return true;
     return false;
   } catch {
     return false;
@@ -237,32 +249,30 @@ function buildLocalOpenAIRunScript(baseUrl, model) {
   const chatUrl = JSON.stringify(baseUrl + "/chat/completions");
   const modelStr = JSON.stringify(model);
   return (
-    `const http=require('http'),https=require('https');` +
     `let p='';process.stdin.setEncoding('utf8');` +
     `process.stdin.on('data',d=>p+=d);` +
-    `process.stdin.on('end',()=>{` +
+    `process.stdin.on('end',async()=>{` +
     `const body=JSON.stringify({model:${modelStr},messages:[{role:'user',content:p.trim()}],stream:false});` +
-    `const u=new URL(${chatUrl});` +
-    `const proto=u.protocol==='https:'?https:http;` +
-    `proto.request({hostname:u.hostname,port:parseInt(u.port)||80,path:u.pathname+u.search,method:'POST',` +
-    `headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}},` +
-    `r=>{let d='';r.on('data',c=>d+=c);r.on('end',()=>{` +
-    `try{const j=JSON.parse(d);process.stdout.write(j.choices[0].message.content||'');process.exit(0);}` +
-    `catch{process.stderr.write('local-openai: '+d.slice(0,200));process.exit(1);}` +
-    `});}).on('error',e=>{process.stderr.write(e.message);process.exit(1);}).end(body);});`
+    `try{const r=await fetch(${chatUrl},{method:'POST',headers:{'Content-Type':'application/json'},body,redirect:'error'});` +
+    `if(!r.ok)throw new Error('HTTP '+r.status);` +
+    `const j=await r.json();` +
+    `const txt=j.choices[0].message.content||'';` +
+    `await new Promise(res=>process.stdout.write(txt,res));` +
+    `}catch(e){process.stderr.write(String(e));process.exit(1);}` +
+    `});`
   );
 }
 
 function buildLocalOpenAIProbeScript(baseUrl) {
   const modelsUrl = JSON.stringify(baseUrl + "/models");
   return (
-    `const http=require('http'),https=require('https');` +
-    `const u=new URL(${modelsUrl});` +
-    `const proto=u.protocol==='https:'?https:http;` +
-    `proto.get({hostname:u.hostname,port:parseInt(u.port)||80,path:u.pathname},r=>{` +
-    `let d='';r.on('data',c=>d+=c);r.on('end',()=>{` +
-    `try{JSON.parse(d);process.exit(0);}catch{process.exit(1);}` +
-    `});}).on('error',e=>{process.stderr.write(e.message);process.exit(1);});`
+    `(async()=>{` +
+    `try{const r=await fetch(${modelsUrl},{redirect:'error'});` +
+    `if(!r.ok)throw new Error('HTTP '+r.status);` +
+    `const j=await r.json();` +
+    `if(!j||!Array.isArray(j.data))throw new Error('unexpected models format');` +
+    `process.exit(0);}catch(e){process.stderr.write(String(e));process.exit(1);}` +
+    `})();`
   );
 }
 

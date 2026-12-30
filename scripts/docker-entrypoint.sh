@@ -8,7 +8,17 @@ first_run() { [ ! -f "$CONFIG" ]; }
 
 resolve_ollama_model_auto() {
   local ram_kb
-  ram_kb=$(grep -i 'MemTotal' /proc/meminfo 2>/dev/null | awk '{print $2}' || echo 8388608)
+  # MemAvailable reflects usable RAM (excludes reclaimable cache); MemTotal overstates it.
+  ram_kb=$(grep -i 'MemAvailable' /proc/meminfo 2>/dev/null | awk '{print $2}')
+  if [ -z "${ram_kb:-}" ] || ! [ "${ram_kb:-0}" -gt 0 ] 2>/dev/null; then
+    local cg_max
+    cg_max=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo "max")
+    if [ "$cg_max" != "max" ] && [ -n "$cg_max" ]; then
+      ram_kb=$(( cg_max / 1024 ))
+    else
+      ram_kb=4194304
+    fi
+  fi
   local ram_gb=$(( ram_kb / 1048576 ))
   if   [ "$ram_gb" -ge 64 ]; then echo "qwen2.5-coder:32b"
   elif [ "$ram_gb" -ge 24 ]; then echo "qwen2.5-coder:14b"
@@ -46,6 +56,10 @@ if first_run; then
     warn_metered_api
     write_config "api-keys"
     export CLAWSUB_ONBOARDING_MODE=api-keys
+  elif [ -n "${CLAWSUB_LOCAL_OPENAI_URL:-}" ]; then
+    write_config "local-openai"
+    export CLAWSUB_ONBOARDING_MODE=local-openai
+    echo "Local OpenAI-compatible mode: url=$CLAWSUB_LOCAL_OPENAI_URL"
   elif [ -n "${OLLAMA_HOST:-}" ] || [ "${CLAWSUB_DEFAULT_LOCAL:-0}" = "1" ]; then
     if has_subscription_auth; then
       echo "Subscription auth detected — using subscription CLI mode."
