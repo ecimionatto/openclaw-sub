@@ -223,6 +223,8 @@ export function routePrompt(prompt, opts = {}) {
       ...provOpts,
       ...(entry.model !== undefined ? { model: entry.model } : {}),
       ...(entry.args !== undefined ? { extraArgs: entry.args } : {}),
+      ...(entry.url !== undefined ? { url: entry.url } : {}),
+      ...(entry.allowRemote !== undefined ? { allowRemote: entry.allowRemote } : {}),
     });
 
     const result = runner({

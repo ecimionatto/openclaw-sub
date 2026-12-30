@@ -178,7 +178,93 @@ export const PROVIDERS = {
       };
     },
   },
+
+  "local-openai": {
+    id: "local-openai",
+    name: "Local OpenAI-Compatible Server (llama.cpp / MLX / LM Studio / vLLM)",
+    subscription: "Free / Local Hardware",
+    binary: "node",
+    installHint: "Run llama-server, mlx_lm.server, LM Studio, or vLLM locally",
+    loginHint: "Start your local OpenAI-compatible server on http://127.0.0.1:8080/v1",
+    headlessLoginHint: "Set CLAWSUB_LOCAL_OPENAI_URL=http://<host>:8080/v1 (loopback/LAN only unless allowRemote:true)",
+    buildCommand(prompt, opts = {}) {
+      const baseUrl = (opts.url || process.env.CLAWSUB_LOCAL_OPENAI_URL || "http://127.0.0.1:8080/v1").replace(/\/$/, "");
+      const model = opts.model || "default";
+      const allowRemote = opts.allowRemote || process.env.CLAWSUB_LOCAL_OPENAI_ALLOW_REMOTE === "1";
+      validateLocalOpenAIUrl(baseUrl, allowRemote);
+      if (prompt === "echo ok") {
+        return { command: "node", args: ["-e", buildLocalOpenAIProbeScript(baseUrl)], input: undefined };
+      }
+      return { command: "node", args: ["-e", buildLocalOpenAIRunScript(baseUrl, model)], input: prompt };
+    },
+    checkAuth() {
+      return { configured: true, detail: "Local server (no cloud login required)" };
+    },
+    checkHeadlessSafety() {
+      return { safe: true, warnings: [], detail: "Local HTTP endpoint, no interactive prompts" };
+    },
+  },
 };
+
+// ── local-openai helpers ─────────────────────────────────────────────────────
+
+export function isPrivateOrLoopbackUrl(urlStr) {
+  try {
+    const h = new URL(urlStr).hostname;
+    if (h === "localhost" || h === "::1") return true;
+    if (/^127\./.test(h)) return true;
+    if (/^10\./.test(h)) return true;
+    if (/^192\.168\./.test(h)) return true;
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)) return true;
+    if (/^f[cd]/i.test(h)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function validateLocalOpenAIUrl(urlStr, allowRemote) {
+  if (!isPrivateOrLoopbackUrl(urlStr) && !allowRemote) {
+    throw new Error(
+      `local-openai: URL "${urlStr}" is not a loopback/private-LAN address. ` +
+        `Set allowRemote:true in entry config or CLAWSUB_LOCAL_OPENAI_ALLOW_REMOTE=1 to permit remote endpoints.`
+    );
+  }
+}
+
+function buildLocalOpenAIRunScript(baseUrl, model) {
+  const chatUrl = JSON.stringify(baseUrl + "/chat/completions");
+  const modelStr = JSON.stringify(model);
+  return (
+    `const http=require('http'),https=require('https');` +
+    `let p='';process.stdin.setEncoding('utf8');` +
+    `process.stdin.on('data',d=>p+=d);` +
+    `process.stdin.on('end',()=>{` +
+    `const body=JSON.stringify({model:${modelStr},messages:[{role:'user',content:p.trim()}],stream:false});` +
+    `const u=new URL(${chatUrl});` +
+    `const proto=u.protocol==='https:'?https:http;` +
+    `proto.request({hostname:u.hostname,port:parseInt(u.port)||80,path:u.pathname+u.search,method:'POST',` +
+    `headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}},` +
+    `r=>{let d='';r.on('data',c=>d+=c);r.on('end',()=>{` +
+    `try{const j=JSON.parse(d);process.stdout.write(j.choices[0].message.content||'');process.exit(0);}` +
+    `catch{process.stderr.write('local-openai: '+d.slice(0,200));process.exit(1);}` +
+    `});}).on('error',e=>{process.stderr.write(e.message);process.exit(1);}).end(body);});`
+  );
+}
+
+function buildLocalOpenAIProbeScript(baseUrl) {
+  const modelsUrl = JSON.stringify(baseUrl + "/models");
+  return (
+    `const http=require('http'),https=require('https');` +
+    `const u=new URL(${modelsUrl});` +
+    `const proto=u.protocol==='https:'?https:http;` +
+    `proto.get({hostname:u.hostname,port:parseInt(u.port)||80,path:u.pathname},r=>{` +
+    `let d='';r.on('data',c=>d+=c);r.on('end',()=>{` +
+    `try{JSON.parse(d);process.exit(0);}catch{process.exit(1);}` +
+    `});}).on('error',e=>{process.stderr.write(e.message);process.exit(1);});`
+  );
+}
 
 /**
  * Returns native CLI re-authentication hint and the OpenClaw command for a provider.
@@ -190,6 +276,7 @@ const OPENCLAW_PROVIDER_IDS = {
   codex: "codex",
   agy: "agy-cli",
   ollama: "ollama",
+  "local-openai": "local-openai",
 };
 
 export function isHeadless(envGetter = (k) => process.env[k]) {

@@ -6,6 +6,17 @@ CONFIG="$CLAWSUB_HOME/clawsub.json"
 
 first_run() { [ ! -f "$CONFIG" ]; }
 
+resolve_ollama_model_auto() {
+  local ram_kb
+  ram_kb=$(grep -i 'MemTotal' /proc/meminfo 2>/dev/null | awk '{print $2}' || echo 8388608)
+  local ram_gb=$(( ram_kb / 1048576 ))
+  if   [ "$ram_gb" -ge 64 ]; then echo "qwen2.5-coder:32b"
+  elif [ "$ram_gb" -ge 24 ]; then echo "qwen2.5-coder:14b"
+  elif [ "$ram_gb" -ge 8  ]; then echo "qwen2.5-coder:7b"
+  else                             echo "smollm2:135m"
+  fi
+}
+
 has_subscription_auth() {
   [ -d "${HOME:-/home/node}/.claude" ] || \
   [ -f "${HOME:-/home/node}/.config/anthropic/credentials.json" ] || \
@@ -42,7 +53,12 @@ if first_run; then
       export CLAWSUB_ONBOARDING_MODE=subscription
     else
       export OLLAMA_HOST="${OLLAMA_HOST:-http://ollama:11434}"
-      export CLAWSUB_OLLAMA_MODEL="${CLAWSUB_OLLAMA_MODEL:-smollm2:135m}"
+      if [ "${CLAWSUB_OLLAMA_MODEL:-}" = "auto" ]; then
+        export CLAWSUB_OLLAMA_MODEL="$(resolve_ollama_model_auto)"
+        echo "CLAWSUB_OLLAMA_MODEL=auto → resolved to $CLAWSUB_OLLAMA_MODEL"
+      else
+        export CLAWSUB_OLLAMA_MODEL="${CLAWSUB_OLLAMA_MODEL:-smollm2:135m}"
+      fi
       write_config "local-ollama"
       export CLAWSUB_ONBOARDING_MODE=local-ollama
       echo "Local Ollama mode: host=$OLLAMA_HOST model=$CLAWSUB_OLLAMA_MODEL"

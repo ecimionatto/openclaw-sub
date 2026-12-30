@@ -9,7 +9,7 @@
 
 ---
 
-## Run 24/7 AI agents — and an optional solo Code Factory — on the flat-rate AI subscriptions you already pay for. $0 extra API bills.
+## Start 100% local & free in 30s via Ollama or any OpenAI-compatible local server, and plug in any flat-rate subscription for frontier coding — $0 extra API bills either way.
 
 **The Problem:**
 

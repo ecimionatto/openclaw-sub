@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export const KNOWN_PROVIDERS = ["claude", "codex", "agy", "ollama"];
+export const KNOWN_PROVIDERS = ["claude", "codex", "agy", "ollama", "local-openai"];
 
 function normalizeEntry(raw) {
   if (typeof raw === "string") {
