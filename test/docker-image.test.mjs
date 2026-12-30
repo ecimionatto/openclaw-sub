@@ -107,7 +107,7 @@ describe(".env.example", () => {
 describe("scripts/docker-entrypoint.sh", () => {
   it("exists", () => assert.ok(existsSync(join(ROOT, "scripts/docker-entrypoint.sh"))));
 
-  it("passes bash syntax check", () => {
+  it("passes bash syntax check", { skip: process.platform === "win32" ? "bash not available on Windows" : false }, () => {
     assert.doesNotThrow(() =>
       execSync("bash -n scripts/docker-entrypoint.sh", { cwd: ROOT, stdio: "pipe" })
     );
@@ -157,7 +157,7 @@ describe("scripts/docker-entrypoint.sh", () => {
 describe("scripts/docker-secrets-check.sh", () => {
   it("exists", () => assert.ok(existsSync(join(ROOT, "scripts/docker-secrets-check.sh"))));
 
-  it("passes bash syntax check", () => {
+  it("passes bash syntax check", { skip: process.platform === "win32" ? "bash not available on Windows" : false }, () => {
     assert.doesNotThrow(() =>
       execSync("bash -n scripts/docker-secrets-check.sh", { cwd: ROOT, stdio: "pipe" })
     );
@@ -169,7 +169,7 @@ describe("scripts/docker-secrets-check.sh", () => {
   });
 });
 
-describe("scripts/docker-entrypoint.sh behavioral", () => {
+describe("scripts/docker-entrypoint.sh behavioral", { skip: process.platform === "win32" ? "bash not available on Windows — Docker entrypoint is Linux-only" : false }, () => {
   const makeStub = (dir) => {
     const p = join(dir, "clawsub");
     writeFileSync(p, '#!/usr/bin/env bash\necho "stub:$*"\n');
