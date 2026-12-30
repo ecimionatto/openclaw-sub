@@ -2118,15 +2118,35 @@ async function cmdTelegramTest(flags) {
   }
 }
 
-function makeBenchCliProvider(timeoutMs) {
-  return (_modelId, _prompt) =>
-    new Promise((_resolve, reject) =>
-      setTimeout(() => reject(new Error("no live provider in CLI stub mode")), timeoutMs)
+async function callOllamaProvider(model, prompt, signal) {
+  const res = await fetch("http://127.0.0.1:11434/api/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model, prompt, stream: false }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`Ollama HTTP ${res.status}: ${await res.text().catch(() => "")}`);
+  const json = await res.json();
+  return json.response ?? "";
+}
+
+function makeBenchCliProvider() {
+  return async (modelId, prompt, signal) => {
+    const provider = modelId.split("/")[0];
+    if (provider === "ollama") {
+      const model = modelId.slice("ollama/".length);
+      return callOllamaProvider(model, prompt, signal).catch((e) => {
+        throw new Error(`Ollama provider unavailable for "${modelId}": ${e.message}`);
+      });
+    }
+    throw new Error(
+      `Provider "${provider}" is not configured. Use an ollama/<model> identifier or configure a subscription.`
     );
+  };
 }
 
 async function cmdBench(flags, benchSubcmd, homeDir) {
-  homeDir = homeDir ?? (flags._homeDir ?? os.homedir());
+  homeDir = homeDir ?? (flags._homeDir ?? process.env.CLAWSUB_HOME ?? os.homedir());
   const json = !!flags.json;
 
   if (benchSubcmd === "compare") {
@@ -2141,9 +2161,9 @@ async function cmdBench(flags, benchSubcmd, homeDir) {
     }
     console.log("clawsub bench compare\n");
     console.log("Rank  Model                            Pass      Latency    Tier");
-    console.log("----  -------------------------------  --------  ---------  -----");
+    console.log("----  -------------------------------  --------  ---------  --------------");
     for (const r of rows) {
-      const tier = r.isLocal ? "local" : "cloud";
+      const tier = r.isLocal ? `local/${r.hardwareTier ?? "unknown"}` : "cloud";
       const passStr = `${r.passCount}/${r.totalTasks} (${Math.round(r.passRate * 100)}%)`;
       console.log(
         `${String(r.rank).padStart(4)}  ${r.model.slice(0, 31).padEnd(31)}  ${passStr.padEnd(8)}  ${(r.totalLatencyMs + "ms").padEnd(9)}  ${tier}`
@@ -2157,7 +2177,7 @@ async function cmdBench(flags, benchSubcmd, homeDir) {
   const suite = typeof flags.suite === "string" ? flags.suite : "all";
   const timeoutMs = typeof flags.timeout === "string" ? parseInt(flags.timeout, 10) || 30000 : 30000;
 
-  const provider = makeBenchCliProvider(timeoutMs);
+  const provider = makeBenchCliProvider();
 
   if (!json) console.log(`Running bench: suite=${suite} models=${models.join(",")} timeout=${timeoutMs}ms\n`);
 

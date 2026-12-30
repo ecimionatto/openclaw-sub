@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   runBench,
   appendBenchResults,
@@ -12,12 +14,21 @@ import {
   TASKS,
 } from "../src/bench.mjs";
 
+const BIN_PATH = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
+
 function tmpHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-bench-test-"));
 }
 
+// ── Triage grader ──────────────────────────────────────────────────────────────
+
 test("triage-json grader — valid JSON passes", () => {
-  const output = JSON.stringify({ error: "TypeError", file: "src/index.mjs", line: 42, type: "TypeError" });
+  const output = JSON.stringify({
+    error: "Cannot read properties of undefined (reading 'id')",
+    file: "src/processor.mjs",
+    line: 42,
+    type: "TypeError",
+  });
   assert.ok(TASKS["triage-json"].grade(output).pass);
 });
 
@@ -31,6 +42,42 @@ test("triage-json grader — missing fields fails", () => {
   const r = TASKS["triage-json"].grade(JSON.stringify({ error: "E" }));
   assert.ok(!r.pass);
 });
+
+test("triage-json grader — extra fields fails", () => {
+  const r = TASKS["triage-json"].grade(JSON.stringify({
+    error: "Cannot read properties of undefined (reading 'id')",
+    file: "src/processor.mjs",
+    line: 42,
+    type: "TypeError",
+    extra: "should not be here",
+  }));
+  assert.ok(!r.pass);
+  assert.ok(r.reason.includes("wrong schema"));
+});
+
+test("triage-json grader — wrong error message fails", () => {
+  const r = TASKS["triage-json"].grade(JSON.stringify({
+    error: "TypeError",
+    file: "src/processor.mjs",
+    line: 42,
+    type: "TypeError",
+  }));
+  assert.ok(!r.pass);
+  assert.ok(r.reason.includes("wrong error message"));
+});
+
+test("triage-json grader — wrong file fails", () => {
+  const r = TASKS["triage-json"].grade(JSON.stringify({
+    error: "Cannot read properties of undefined (reading 'id')",
+    file: "src/index.mjs",
+    line: 42,
+    type: "TypeError",
+  }));
+  assert.ok(!r.pass);
+  assert.ok(r.reason.includes("wrong file"));
+});
+
+// ── Coding grader ──────────────────────────────────────────────────────────────
 
 test("bugfix-patch grader — correct fix passes", () => {
   const fixed = `function sumPositive(arr) {
@@ -54,6 +101,20 @@ test("bugfix-patch grader — still-broken code fails", () => {
   assert.ok(r.reason.includes("expected 8"));
 });
 
+test("bugfix-patch grader — constant return 8 fails on empty array", () => {
+  const constantFn = `function sumPositive(arr) { return 8; }`;
+  const r = TASKS["bugfix-patch"].grade(constantFn);
+  assert.ok(!r.pass, "constant return 8 must not pass — empty array should return 0");
+});
+
+test("bugfix-patch grader — negative-only array must return 0", () => {
+  const wrongFn = `function sumPositive(arr) { return arr.reduce((a, x) => a + x, 0); }`;
+  const r = TASKS["bugfix-patch"].grade(wrongFn);
+  assert.ok(!r.pass, "summing all including negatives must not pass");
+});
+
+// ── Review grader ──────────────────────────────────────────────────────────────
+
 test("blind-review grader — FIX verdict passes", () => {
   const output = JSON.stringify({ verdict: "FIX", reason: "division by zero when b=0" });
   assert.ok(TASKS["blind-review"].grade(output).pass);
@@ -65,9 +126,17 @@ test("blind-review grader — APPROVE verdict fails", () => {
   assert.ok(r.reason.includes("division by zero"));
 });
 
+test("blind-review grader — FIX without division reference fails", () => {
+  const r = TASKS["blind-review"].grade(JSON.stringify({ verdict: "FIX", reason: "variable naming issue" }));
+  assert.ok(!r.pass);
+  assert.ok(r.reason.includes("division by zero"));
+});
+
 test("blind-review grader — invalid JSON fails", () => {
   assert.ok(!TASKS["blind-review"].grade("not json").pass);
 });
+
+// ── Summary grader ─────────────────────────────────────────────────────────────
 
 test("baton-summary grader — good summary passes", () => {
   const output = "JWT auth done, refresh complete. Remaining: rate limit /login, integration tests.";
@@ -80,26 +149,64 @@ test("baton-summary grader — too-long summary fails", () => {
   assert.ok(r.reason.includes("too long"));
 });
 
+test("baton-summary grader — exactly 400 chars fails", () => {
+  const base = "Completed auth flow. Still need rate limiting and tests.";
+  const padded = base + "x".repeat(400 - base.length);
+  assert.equal(padded.length, 400);
+  const r = TASKS["baton-summary"].grade(padded);
+  assert.ok(!r.pass, "400 chars must not pass — prompt requires fewer than 400");
+  assert.ok(r.reason.includes("too long"));
+});
+
 test("baton-summary grader — missing key terms fails", () => {
   assert.ok(!TASKS["baton-summary"].grade("Something was done.").pass);
+});
+
+test("baton-summary grader — only completed terms fails", () => {
+  const r = TASKS["baton-summary"].grade("Authentication implemented and completed.");
+  assert.ok(!r.pass);
+  assert.ok(r.reason.includes("missing remaining"));
+});
+
+// ── runBench ───────────────────────────────────────────────────────────────────
+
+test("runBench — unknown suite throws", async () => {
+  await assert.rejects(
+    () => runBench({ models: ["m"], suite: "unknown-suite", provider: () => Promise.resolve("") }),
+    /Unknown suite/
+  );
+});
+
+test("runBench — empty models throws", async () => {
+  await assert.rejects(
+    () => runBench({ models: [], suite: "all", provider: () => Promise.resolve("") }),
+    /non-empty array/
+  );
+});
+
+test("runBench — invalid timeout throws", async () => {
+  await assert.rejects(
+    () => runBench({ models: ["m"], suite: "all", timeoutMs: -1, provider: () => Promise.resolve("") }),
+    /positive number/
+  );
 });
 
 test("runBench — stub provider, all tasks pass", async () => {
   const home = tmpHome();
   try {
     const provider = (_modelId, prompt) => {
-      if (prompt.includes("Parse the following failure log"))
-        return Promise.resolve(JSON.stringify({ error: "TypeError", file: "src/processor.mjs", line: 42, type: "TypeError" }));
-      if (prompt.includes("Fix the bug"))
-        return Promise.resolve(`function sumPositive(arr) {
-  return arr.reduce((acc, x) => {
-    if (x > 0) acc = acc + x;
-    return acc;
-  }, 0);
-}`);
-      if (prompt.includes("Review this code"))
-        return Promise.resolve(JSON.stringify({ verdict: "FIX", reason: "division by zero" }));
-      return Promise.resolve("JWT auth done, refresh complete. Rate limit /login and add integration tests next.");
+      if (prompt.includes("stack trace"))
+        return Promise.resolve(JSON.stringify({
+          error: "Cannot read properties of undefined (reading 'id')",
+          file: "src/processor.mjs",
+          line: 42,
+          type: "TypeError",
+        }));
+      if (prompt.includes("sumPositive"))
+        return Promise.resolve("function sumPositive(arr) { return arr.reduce((a, x) => x > 0 ? a + x : a, 0); }");
+      if (prompt.includes("divide(a, b)"))
+        return Promise.resolve(JSON.stringify({ verdict: "FIX", reason: "division by zero when b is 0" }));
+      return Promise.resolve("Auth and rate limiting completed. Integration tests and deploy still need to be done.");
     };
     const results = await runBench({ models: ["stub-model"], suite: "all", homeDir: home, provider });
     assert.equal(results.length, 1);
@@ -139,13 +246,46 @@ test("runBench — suite filter works (triage only)", async () => {
   }
 });
 
+test("runBench — provider field extracted from model id", async () => {
+  const home = tmpHome();
+  try {
+    const provider = () => Promise.resolve("");
+    const results = await runBench({ models: ["ollama/llama3.2"], suite: "triage", homeDir: home, provider });
+    assert.equal(results[0].provider, "ollama");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("runBench — timer cleared after successful response", async () => {
+  const home = tmpHome();
+  try {
+    const provider = () => Promise.resolve("");
+    const start = Date.now();
+    await runBench({ models: ["m"], suite: "triage", timeoutMs: 5000, homeDir: home, provider });
+    assert.ok(Date.now() - start < 1000, "should not wait for 5s timeout after provider resolves");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// ── appendBenchResults / loadBenchResults ──────────────────────────────────────
+
 test("appendBenchResults / loadBenchResults — round-trip", async () => {
   const home = tmpHome();
   try {
     const provider = (_m, prompt) => {
-      if (prompt.includes("Parse")) return Promise.resolve(JSON.stringify({ error: "E", file: "f", line: 1, type: "T" }));
-      if (prompt.includes("Fix")) return Promise.resolve("function sumPositive(arr){return arr.reduce((a,x)=>x>0?a+x:a,0);}");
-      if (prompt.includes("Review")) return Promise.resolve(JSON.stringify({ verdict: "FIX", reason: "div zero" }));
+      if (prompt.includes("stack trace"))
+        return Promise.resolve(JSON.stringify({
+          error: "Cannot read properties of undefined (reading 'id')",
+          file: "src/processor.mjs",
+          line: 42,
+          type: "TypeError",
+        }));
+      if (prompt.includes("sumPositive"))
+        return Promise.resolve("function sumPositive(arr) { return arr.reduce((a,x)=>x>0?a+x:a,0); }");
+      if (prompt.includes("divide(a, b)"))
+        return Promise.resolve(JSON.stringify({ verdict: "FIX", reason: "div zero" }));
       return Promise.resolve("JWT done, rate limit /login, add tests.");
     };
     const results = await runBench({ models: ["m1"], suite: "all", homeDir: home, provider });
@@ -173,6 +313,19 @@ test("appendBenchResults — appends multiple runs", async () => {
   }
 });
 
+test("appendBenchResults — creates homeDir if missing", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-bench-parent-"));
+  const home = path.join(base, "new-home");
+  try {
+    appendBenchResults([{ model: "m", provider: "p", suite: "all", passCount: 0, totalTasks: 0, passRate: 0, totalLatencyMs: 0, tasks: [], hardware: {}, timestamp: new Date().toISOString() }], home);
+    assert.ok(fs.existsSync(path.join(home, "benchmarks.jsonl")));
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+// ── compareBench ───────────────────────────────────────────────────────────────
+
 test("compareBench — ranks by passRate desc then latency asc", () => {
   const home = tmpHome();
   try {
@@ -185,6 +338,37 @@ test("compareBench — ranks by passRate desc then latency asc", () => {
     assert.equal(rows[1].model, "fast-model");
     assert.equal(rows[0].rank, 1);
     assert.equal(rows[1].rank, 2);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("compareBench — equal passRate uses latency tiebreaker", () => {
+  const home = tmpHome();
+  try {
+    const benchFile = path.join(home, "benchmarks.jsonl");
+    const r1 = { model: "fast-model", suite: "all", passRate: 1.0, passCount: 4, totalTasks: 4, totalLatencyMs: 500, hardware: {}, timestamp: "2024-01-01T00:00:00Z" };
+    const r2 = { model: "slow-model", suite: "all", passRate: 1.0, passCount: 4, totalTasks: 4, totalLatencyMs: 2000, hardware: {}, timestamp: "2024-01-01T00:00:00Z" };
+    fs.writeFileSync(benchFile, [r1, r2].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const rows = compareBench(home);
+    assert.equal(rows[0].model, "fast-model", "lower latency wins tiebreaker");
+    assert.equal(rows[1].model, "slow-model");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("compareBench — groups by model and suite separately", () => {
+  const home = tmpHome();
+  try {
+    const benchFile = path.join(home, "benchmarks.jsonl");
+    const r1 = { model: "m1", suite: "triage", passRate: 1.0, passCount: 1, totalTasks: 1, totalLatencyMs: 100, hardware: {}, timestamp: "2024-01-01T00:00:00Z" };
+    const r2 = { model: "m1", suite: "coding", passRate: 0.5, passCount: 1, totalTasks: 2, totalLatencyMs: 200, hardware: {}, timestamp: "2024-01-01T00:00:00Z" };
+    fs.writeFileSync(benchFile, [r1, r2].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const rows = compareBench(home);
+    assert.equal(rows.length, 2, "different suites must produce separate comparison rows");
+    const suites = new Set(rows.map(r => r.suite));
+    assert.ok(suites.has("triage") && suites.has("coding"));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -210,10 +394,26 @@ test("compareBench — isLocal flag set for ollama models", () => {
     );
     const rows = compareBench(home);
     assert.ok(rows[0].isLocal);
+    assert.equal(rows[0].location, "local");
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("compareBench — hardwareTier derived from hardware metadata", () => {
+  const home = tmpHome();
+  try {
+    const benchFile = path.join(home, "benchmarks.jsonl");
+    const highSpec = { model: "ollama/m", passRate: 1.0, passCount: 1, totalTasks: 1, totalLatencyMs: 100, hardware: { cpus: 20, totalMemMb: 65536 }, timestamp: "2024-01-01T00:00:00Z" };
+    fs.writeFileSync(benchFile, JSON.stringify(highSpec) + "\n");
+    const rows = compareBench(home);
+    assert.equal(rows[0].hardwareTier, "high");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// ── SUITE_TASKS ────────────────────────────────────────────────────────────────
 
 test("SUITE_TASKS — all suites are defined and non-empty", () => {
   for (const [key, tasks] of Object.entries(SUITE_TASKS)) {
@@ -222,5 +422,56 @@ test("SUITE_TASKS — all suites are defined and non-empty", () => {
     for (const taskId of tasks) {
       assert.ok(TASKS[taskId], `task ${taskId} in suite ${key} must exist in TASKS`);
     }
+  }
+});
+
+// ── CLI subprocess tests ───────────────────────────────────────────────────────
+
+test("bench compare --json — parseable JSON output from fixture", () => {
+  const home = tmpHome();
+  try {
+    const benchFile = path.join(home, "benchmarks.jsonl");
+    fs.writeFileSync(benchFile, JSON.stringify({
+      model: "ollama/llama3",
+      provider: "ollama",
+      suite: "all",
+      passRate: 0.75,
+      passCount: 3,
+      totalTasks: 4,
+      totalLatencyMs: 1200,
+      hardware: { cpus: 8, totalMemMb: 16384 },
+      timestamp: "2024-01-01T00:00:00Z",
+    }) + "\n");
+
+    const result = spawnSync("node", [BIN_PATH, "bench", "compare", "--json"], {
+      env: { ...process.env, CLAWSUB_HOME: home },
+      encoding: "utf8",
+    });
+
+    assert.equal(result.status, 0, `CLI exited ${result.status}: ${result.stderr}`);
+    let rows;
+    assert.doesNotThrow(() => { rows = JSON.parse(result.stdout); }, "output must be valid JSON");
+    assert.ok(Array.isArray(rows), "output must be an array");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].model, "ollama/llama3");
+    assert.ok(rows[0].isLocal, "ollama model must be marked local");
+    assert.ok(typeof rows[0].hardwareTier === "string", "hardwareTier must be present");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("bench compare --json — empty when no benchmarks file", () => {
+  const home = tmpHome();
+  try {
+    const result = spawnSync("node", [BIN_PATH, "bench", "compare", "--json"], {
+      env: { ...process.env, CLAWSUB_HOME: home },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, `CLI exited ${result.status}: ${result.stderr}`);
+    const rows = JSON.parse(result.stdout);
+    assert.deepEqual(rows, []);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });

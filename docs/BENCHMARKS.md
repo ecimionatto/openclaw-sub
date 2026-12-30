@@ -8,17 +8,28 @@
 
 ### Quick start
 
+**Local Ollama model** (requires `ollama serve` running):
 ```bash
 # Run all 4 tasks against a local Ollama model
 clawsub bench --models ollama/llama3.2 --suite all
 
-# Compare all recorded runs side-by-side (ranked by pass rate, then latency)
-clawsub bench compare
+# Run only the triage suite
+clawsub bench --models ollama/llama3.2 --suite triage
 
 # JSON output for scripting
 clawsub bench --models ollama/llama3.2 --json
+```
+
+**Compare recorded runs** (works for both local and cloud):
+```bash
+# Human-readable table ranked by pass rate then latency
+clawsub bench compare
+
+# Machine-readable JSON (fields: rank, suite, model, provider, passRate, hardwareTier, …)
 clawsub bench compare --json
 ```
+
+Results are stored at `$CLAWSUB_HOME/benchmarks.jsonl` (defaults to `~/benchmarks.jsonl`).
 
 ### Benchmark tasks
 
@@ -35,15 +46,24 @@ Results are appended to `$CLAWSUB_HOME/benchmarks.jsonl` (default `~/benchmarks.
 
 ```json
 {
-  "model": "ollama/llama3.2",
-  "timestamp": "2024-01-15T10:30:00.000Z",
-  "suite": "all",
-  "passCount": 3,
-  "totalTasks": 4,
-  "passRate": 0.75,
-  "totalLatencyMs": 12345,
-  "hardware": { "platform": "linux", "arch": "x64", "cpus": 8, "totalMemMb": 32768 },
-  "tasks": [...]
+  "model":           "<provider>/<model-name>",
+  "provider":        "<provider>",
+  "suite":           "all | triage | coding | review | summary",
+  "passCount":       "<number of tasks passed>",
+  "totalTasks":      "<total tasks in suite>",
+  "passRate":        "<0.0–1.0>",
+  "totalLatencyMs":  "<cumulative ms across all tasks>",
+  "timestamp":       "<ISO 8601>",
+  "hardware": {
+    "platform": "<os>",
+    "arch":     "<cpu arch>",
+    "cpus":     "<core count>",
+    "totalMemMb": "<total RAM in MB>",
+    "hostname": "<machine hostname>"
+  },
+  "tasks": [
+    { "taskId": "<task id>", "passed": true, "latencyMs": "<ms>" }
+  ]
 }
 ```
 
