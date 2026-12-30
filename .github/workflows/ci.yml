@@ -132,7 +132,7 @@ jobs:
         run: docker build -t openclaw-sub-qa .
       - name: Smoke test - non-root user
         run: |
-          USER_INFO=$(docker run --rm openclaw-sub-qa id)
+          USER_INFO=$(docker run --rm --entrypoint id openclaw-sub-qa)
           echo "$USER_INFO"
           echo "$USER_INFO" | grep -v "uid=0(root)"
       - name: Smoke test - clawsub --version

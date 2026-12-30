@@ -6,7 +6,6 @@ npm-debug.log*
 .env
 .env.*
 !.env.example
-test/e2e/
 docs/
 evals/
 *.md
