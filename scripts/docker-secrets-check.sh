@@ -10,10 +10,15 @@ if echo "$ENV_OUTPUT" | grep -qE '(ANTHROPIC|OPENAI|GEMINI)_API_KEY=.+'; then
   exit 1
 fi
 
-SECRETS=$(docker run --rm --entrypoint sh "$IMAGE" -c '
+SECRETS=$(docker run --rm --user root --entrypoint sh "$IMAGE" -c '
   found=0
-  for f in ~/.config/anthropic ~/.config/openai ~/.aws ~/.ssh /root/.config; do
-    [ -d "$f" ] && echo "found: $f" && found=1
+  for f in /home/node/.config/anthropic /home/node/.config/codex \
+            /home/node/.config/openai /home/node/.claude \
+            /app/.npmrc /app/.netrc /root/.config /root/.ssh; do
+    if [ -e "$f" ] && [ "$(ls -A "$f" 2>/dev/null)" ]; then
+      echo "found: $f"
+      found=1
+    fi
   done
   exit $found
 ' 2>/dev/null) || {

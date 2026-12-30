@@ -142,7 +142,7 @@ jobs:
         run: docker build -t openclaw-sub-qa .
       - name: Smoke test - non-root user
         run: |
-          USER_INFO=$(docker run --rm openclaw-sub-qa id)
+          USER_INFO=$(docker run --rm --entrypoint id openclaw-sub-qa)
           echo "$USER_INFO"
           echo "$USER_INFO" | grep -v "uid=0(root)"
       - name: Smoke test - clawsub --version
@@ -151,15 +151,19 @@ jobs:
         run: bash scripts/docker-secrets-check.sh openclaw-sub-qa
       - name: Smoke test - local Ollama mode env passthrough (no live calls)
         run: |
-          docker run --rm \
+          OUTPUT=$(docker run --rm \
             -e CLAWSUB_DEFAULT_LOCAL=1 \
             -e OLLAMA_HOST=http://host.docker.internal:11434 \
-            openclaw-sub-qa clawsub --version
+            openclaw-sub-qa clawsub --version 2>&1)
+          echo "$OUTPUT"
+          echo "$OUTPUT" | grep -qiE 'local.ollama|OLLAMA_HOST|local mode' || { echo "FAIL: expected local mode output"; exit 1; }
       - name: Smoke test - API key opt-in warning (no live calls)
         run: |
-          docker run --rm \
+          OUTPUT=$(docker run --rm \
             -e ANTHROPIC_API_KEY=sk-test-not-real \
-            openclaw-sub-qa clawsub --version
+            openclaw-sub-qa clawsub --version 2>&1)
+          echo "$OUTPUT"
+          echo "$OUTPUT" | grep -qiE 'opt-in|metered|warn' || { echo "FAIL: expected metered API key warning"; exit 1; }
 
   # ── 5. Release: tag + GitHub Release + npm publish --tag next ─────────────
   release:
@@ -323,6 +327,9 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

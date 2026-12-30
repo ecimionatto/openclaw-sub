@@ -4,8 +4,12 @@ set -euo pipefail
 CLAWSUB_HOME="${CLAWSUB_HOME:-/home/node/.clawsub}"
 CONFIG="$CLAWSUB_HOME/clawsub.json"
 
-first_run() {
-  [ ! -f "$CONFIG" ]
+first_run() { [ ! -f "$CONFIG" ]; }
+
+has_subscription_auth() {
+  [ -d "${HOME:-/home/node}/.claude" ] || \
+  [ -f "${HOME:-/home/node}/.config/anthropic/credentials.json" ] || \
+  [ -d "${HOME:-/home/node}/.config/codex" ]
 }
 
 warn_metered_api() {
@@ -18,22 +22,33 @@ warn_metered_api() {
   echo ""
 }
 
+write_config() {
+  mkdir -p "$CLAWSUB_HOME"
+  printf '{"mode":"%s","version":1}\n' "$1" > "$CONFIG"
+}
+
 if first_run; then
   mkdir -p "$CLAWSUB_HOME"
   echo "🦞 openclaw-sub — first run, detecting config mode..."
 
   if [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${GEMINI_API_KEY:-}" ]; then
-    # (c) Opt-in metered API keys — explicit warning required
     warn_metered_api
+    write_config "api-keys"
     export CLAWSUB_ONBOARDING_MODE=api-keys
   elif [ -n "${OLLAMA_HOST:-}" ] || [ "${CLAWSUB_DEFAULT_LOCAL:-0}" = "1" ]; then
-    # (b) Zero-login local Ollama model
-    export OLLAMA_HOST="${OLLAMA_HOST:-http://ollama:11434}"
-    export CLAWSUB_OLLAMA_MODEL="${CLAWSUB_OLLAMA_MODEL:-smollm2:135m}"
-    export CLAWSUB_ONBOARDING_MODE=local-ollama
-    echo "Local Ollama mode: host=$OLLAMA_HOST model=$CLAWSUB_OLLAMA_MODEL"
+    if has_subscription_auth; then
+      echo "Subscription auth detected — using subscription CLI mode."
+      write_config "subscription"
+      export CLAWSUB_ONBOARDING_MODE=subscription
+    else
+      export OLLAMA_HOST="${OLLAMA_HOST:-http://ollama:11434}"
+      export CLAWSUB_OLLAMA_MODEL="${CLAWSUB_OLLAMA_MODEL:-smollm2:135m}"
+      write_config "local-ollama"
+      export CLAWSUB_ONBOARDING_MODE=local-ollama
+      echo "Local Ollama mode: host=$OLLAMA_HOST model=$CLAWSUB_OLLAMA_MODEL"
+    fi
   else
-    # (a) Subscription CLIs — default, $0 extra bills
+    write_config "subscription"
     export CLAWSUB_ONBOARDING_MODE=subscription
     echo "Subscription CLI mode (default, \$0 extra bills)."
     echo "Mount your subscription CLI auth dirs via Docker volumes to authenticate."
@@ -44,7 +59,6 @@ if first_run; then
   fi
 fi
 
-# Allow `docker run img clawsub --version` by stripping the leading "clawsub" arg
 if [ "${1:-}" = "clawsub" ]; then
   shift
 fi

@@ -1,8 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, existsSync } from "node:fs";
-import { execSync } from "node:child_process";
+import { readFileSync, existsSync, mkdtempSync, writeFileSync, mkdirSync, chmodSync } from "node:fs";
+import { execSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -167,3 +168,91 @@ describe("scripts/docker-secrets-check.sh", () => {
     assert.ok(sh.includes("API_KEY"), "must check for API keys");
   });
 });
+
+describe("scripts/docker-entrypoint.sh behavioral", () => {
+  const makeStub = (dir) => {
+    const p = join(dir, "clawsub");
+    writeFileSync(p, '#!/usr/bin/env bash\necho "stub:$*"\n');
+    chmodSync(p, 0o755);
+    return p;
+  };
+
+  const runEntrypoint = (env = {}, args = ["--version"]) => {
+    const tmpHome = mkdtempSync(join(tmpdir(), "clawsub-th-"));
+    const tmpCfg = mkdtempSync(join(tmpdir(), "clawsub-tc-"));
+    const binDir = mkdtempSync(join(tmpdir(), "clawsub-bin-"));
+    makeStub(binDir);
+    const result = spawnSync(
+      "bash",
+      [join(ROOT, "scripts/docker-entrypoint.sh"), ...args],
+      { env: { PATH: `${binDir}:/usr/bin:/bin`, HOME: tmpHome, CLAWSUB_HOME: tmpCfg, ...env }, encoding: "utf8" }
+    );
+    return { ...result, tmpHome, tmpCfg };
+  };
+
+  it("subscription mode: writes config and execs clawsub with passthrough args", () => {
+    const r = runEntrypoint();
+    assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+    assert.ok(existsSync(join(r.tmpCfg, "clawsub.json")), "config file must be written");
+    const cfg = JSON.parse(readFileSync(join(r.tmpCfg, "clawsub.json"), "utf8"));
+    assert.equal(cfg.mode, "subscription");
+    assert.ok(r.stdout.includes("stub:--version"), "must exec clawsub with passthrough args");
+  });
+
+  it("local mode: writes config when OLLAMA_HOST set and no subscription auth", () => {
+    const r = runEntrypoint({ OLLAMA_HOST: "http://test:11434" });
+    assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+    assert.ok(existsSync(join(r.tmpCfg, "clawsub.json")));
+    const cfg = JSON.parse(readFileSync(join(r.tmpCfg, "clawsub.json"), "utf8"));
+    assert.equal(cfg.mode, "local-ollama");
+    assert.ok(r.stdout.includes("Local Ollama mode"), "must print local mode message");
+  });
+
+  it("api-keys mode: warns about metered billing and writes config", () => {
+    const r = runEntrypoint({ ANTHROPIC_API_KEY: "sk-test-fake" });
+    assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+    assert.ok(existsSync(join(r.tmpCfg, "clawsub.json")));
+    const cfg = JSON.parse(readFileSync(join(r.tmpCfg, "clawsub.json"), "utf8"));
+    assert.equal(cfg.mode, "api-keys");
+    assert.ok(r.stdout.includes("OPT-IN") || r.stdout.includes("Metered"), "must warn about metered billing");
+  });
+
+  it("subscription auth dir takes precedence over local mode", () => {
+    const tmpHome2 = mkdtempSync(join(tmpdir(), "clawsub-th2-"));
+    const tmpCfg2 = mkdtempSync(join(tmpdir(), "clawsub-tc2-"));
+    const binDir2 = mkdtempSync(join(tmpdir(), "clawsub-bin2-"));
+    writeFileSync(join(binDir2, "clawsub"), '#!/usr/bin/env bash\necho "stub:$*"\n');
+    chmodSync(join(binDir2, "clawsub"), 0o755);
+    mkdirSync(join(tmpHome2, ".claude"), { recursive: true });
+    const r = spawnSync("bash", [join(ROOT, "scripts/docker-entrypoint.sh"), "--version"], {
+      env: { PATH: `${binDir2}:/usr/bin:/bin`, HOME: tmpHome2, CLAWSUB_HOME: tmpCfg2, OLLAMA_HOST: "http://test:11434" },
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+    const cfg = JSON.parse(readFileSync(join(tmpCfg2, "clawsub.json"), "utf8"));
+    assert.equal(cfg.mode, "subscription", "subscription auth dir must take precedence over local mode");
+  });
+
+  it("strips leading clawsub arg from passthrough", () => {
+    const r = runEntrypoint({}, ["clawsub", "--version"]);
+    assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+    assert.ok(r.stdout.includes("stub:--version"), "clawsub arg must be stripped");
+    assert.ok(!r.stdout.includes("stub:clawsub"), "must not pass clawsub as first arg to stub");
+  });
+
+  it("subsequent run skips onboarding and execs directly", () => {
+    const r1 = runEntrypoint();
+    assert.equal(r1.status, 0);
+    const binDir2 = mkdtempSync(join(tmpdir(), "clawsub-bin-r2-"));
+    writeFileSync(join(binDir2, "clawsub"), '#!/usr/bin/env bash\necho "stub:$*"\n');
+    chmodSync(join(binDir2, "clawsub"), 0o755);
+    const r2 = spawnSync("bash", [join(ROOT, "scripts/docker-entrypoint.sh"), "--version"], {
+      env: { PATH: `${binDir2}:/usr/bin:/bin`, HOME: r1.tmpHome, CLAWSUB_HOME: r1.tmpCfg },
+      encoding: "utf8",
+    });
+    assert.equal(r2.status, 0, `stderr: ${r2.stderr}`);
+    assert.ok(!r2.stdout.includes("first run"), "second run must skip onboarding");
+    assert.ok(r2.stdout.includes("stub:--version"), "must exec clawsub on second run");
+  });
+});
+

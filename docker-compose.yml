@@ -6,16 +6,21 @@ services:
       dockerfile: Dockerfile
     volumes:
       - clawsub-config:/home/node/.clawsub
-      - clawsub-auth:/home/node/.auth
+      # clawsub-auth persists Claude Code credentials at their actual location.
+      # For onboarding, prefer: docker compose run --rm clawsub
+      # For Codex auth also add: - ${HOME}/.config/codex:/home/node/.config/codex:ro
+      - clawsub-auth:/home/node/.claude
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
       CLAWSUB_HOME: /home/node/.clawsub
-      # Local Ollama mode — set CLAWSUB_DEFAULT_LOCAL=1 or OLLAMA_HOST to activate
+      # Local Ollama: set CLAWSUB_DEFAULT_LOCAL=1 and run --profile local
       OLLAMA_HOST: ${OLLAMA_HOST:-}
       CLAWSUB_DEFAULT_LOCAL: ${CLAWSUB_DEFAULT_LOCAL:-0}
       CLAWSUB_OLLAMA_MODEL: ${CLAWSUB_OLLAMA_MODEL:-smollm2:135m}
-      # Opt-in metered API keys — ONLY set these for explicit metered billing:
+      # WARNING: Metered API keys — bills per-token beyond your subscription.
+      # If these are set in your host shell for other tools, unset them before
+      # running docker compose up to avoid silent metered charges.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -28,9 +33,12 @@ services:
       - local
     volumes:
       - ollama-data:/root/.ollama
-    # Pulls smollm2:135m on first start, then serves
+    environment:
+      CLAWSUB_OLLAMA_MODEL: ${CLAWSUB_OLLAMA_MODEL:-smollm2:135m}
     entrypoint: >
-      sh -c "ollama serve & sleep 5 && ollama pull $${CLAWSUB_OLLAMA_MODEL:-smollm2:135m} && wait"
+      sh -c "ollama serve &
+        until curl -sf http://localhost:11434/api/tags > /dev/null 2>&1; do sleep 2; done &&
+        ollama pull $${CLAWSUB_OLLAMA_MODEL:-smollm2:135m} && wait"
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:11434/api/tags || exit 1"]
       interval: 15s
