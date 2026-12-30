@@ -3,6 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { spawnSync, spawn } from "node:child_process";
 import test, { after, before, describe } from "node:test";
 
@@ -491,7 +492,7 @@ describe("local-openai HTTP client against real mock server", () => {
       fs.writeFileSync(path.join(tmpDir, "clawsub.json"), JSON.stringify(cfg), "utf8");
       const res = spawnSync(
         "node",
-        [path.join(path.dirname(new URL(import.meta.url).pathname), "..", "bin", "clawsub.mjs"), "models", "local-openai", "--probe", "--json"],
+        [fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url)), "models", "local-openai", "--probe", "--json"],
         {
           encoding: "utf8",
           timeout: 10000,
