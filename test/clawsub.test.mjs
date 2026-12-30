@@ -812,11 +812,14 @@ test("findActiveTimeWindow: invalid timezone falls back to local time without th
 });
 
 test("routePrompt: --background flag defers on warning quota health level", () => {
+  const now = new Date("2026-01-01T12:00:00Z");
+  const assessedAt = new Date(now.getTime() - 60_000).toISOString();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-bg-"));
   const res = routePrompt("do some background work", {
     stateDir: tmpDir,
+    now,
     background: true,
-    state: { quotaHealth: { level: "warning", lastTransitionAt: null, notices: [] } },
+    state: { quotaHealth: { level: "warning", lastTransitionAt: null, notices: [], assessedAt } },
     config: { chain: ["claude"] },
   });
   assert.equal(res.output, "NO_REPLY");
@@ -826,16 +829,159 @@ test("routePrompt: --background flag defers on warning quota health level", () =
 });
 
 test("routePrompt: --background flag defers on critical quota health level", () => {
+  const now = new Date("2026-01-01T12:00:00Z");
+  const assessedAt = new Date(now.getTime() - 60_000).toISOString();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-bgc-"));
   const res = routePrompt("do some background work", {
     stateDir: tmpDir,
+    now,
     background: true,
-    state: { quotaHealth: { level: "critical", lastTransitionAt: null, notices: [] } },
+    state: { quotaHealth: { level: "critical", lastTransitionAt: null, notices: [], assessedAt } },
     config: { chain: ["claude"] },
   });
   assert.equal(res.output, "NO_REPLY");
   assert.equal(res.skippedReason, "quota_health_deferral");
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("routePrompt: stale quota health (warning) does NOT defer background", () => {
+  const now = new Date("2026-01-01T12:00:00Z");
+  const assessedAt = new Date(now.getTime() - QUOTA_STALE_MS - 1000).toISOString();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stale-"));
+  const res = routePrompt("background work", {
+    stateDir: tmpDir, now, background: true,
+    state: { providers: {}, quotaHealth: { level: "warning", lastTransitionAt: null, notices: [], assessedAt } },
+    config: { chain: ["claude"] },
+    runner: () => ({ exitCode: 0, stdout: "hi", stderr: "", latencyMs: 5 }),
+    detectBinary: () => true,
+  });
+  assert.notEqual(res.skippedReason, "quota_health_deferral");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("routePrompt: legacy quota health (no assessedAt) does NOT defer background", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-legacy-"));
+  const res = routePrompt("background work", {
+    stateDir: tmpDir, background: true,
+    state: { providers: {}, quotaHealth: { level: "warning", lastTransitionAt: null, notices: [] } },
+    config: { chain: ["claude"] },
+    runner: () => ({ exitCode: 0, stdout: "hi", stderr: "", latencyMs: 5 }),
+    detectBinary: () => true,
+  });
+  assert.notEqual(res.skippedReason, "quota_health_deferral");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("routePrompt: future assessedAt in quota health does NOT defer background", () => {
+  const now = new Date("2026-01-01T12:00:00Z");
+  const assessedAt = new Date(now.getTime() + 60_000).toISOString();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-future-"));
+  const res = routePrompt("background work", {
+    stateDir: tmpDir, now, background: true,
+    state: { providers: {}, quotaHealth: { level: "critical", lastTransitionAt: null, notices: [], assessedAt } },
+    config: { chain: ["claude"] },
+    runner: () => ({ exitCode: 0, stdout: "hi", stderr: "", latencyMs: 5 }),
+    detectBinary: () => true,
+  });
+  assert.notEqual(res.skippedReason, "quota_health_deferral");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("routePrompt: quota health deferral expiry boundary", () => {
+  const now = new Date("2026-01-01T12:00:00Z");
+  const justExpired = new Date(now.getTime() - QUOTA_STALE_MS).toISOString();
+  const justFresh = new Date(now.getTime() - QUOTA_STALE_MS + 1000).toISOString();
+  const mkTmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-bound-"));
+  const stubRunner = () => ({ exitCode: 0, stdout: "hi", stderr: "", latencyMs: 5 });
+  const expiredRes = routePrompt("work", {
+    stateDir: mkTmp(), now, background: true,
+    state: { providers: {}, quotaHealth: { level: "warning", lastTransitionAt: null, notices: [], assessedAt: justExpired } },
+    config: { chain: ["claude"] }, runner: stubRunner, detectBinary: () => true,
+  });
+  assert.notEqual(expiredRes.skippedReason, "quota_health_deferral", "expired should not defer");
+  const freshRes = routePrompt("work", {
+    stateDir: mkTmp(), now, background: true,
+    state: { providers: {}, quotaHealth: { level: "warning", lastTransitionAt: null, notices: [], assessedAt: justFresh } },
+    config: { chain: ["claude"] }, runner: stubRunner, detectBinary: () => true,
+  });
+  assert.equal(freshRes.skippedReason, "quota_health_deferral", "just-fresh should defer");
+});
+
+test("recordQuotaHealthTransition: same-level refresh updates assessedAt without new notice", () => {
+  const t1 = new Date("2026-01-01T10:00:00Z");
+  const t2 = new Date("2026-01-01T10:05:00Z");
+  const { state: s1 } = recordQuotaHealthTransition({ providers: {} }, "warning", "pool at 85%", t1);
+  const { state: s2, emitted } = recordQuotaHealthTransition(s1, "warning", "pool at 86%", t2);
+  assert.equal(emitted, false);
+  assert.equal(s2.quotaHealth.notices.length, 1, "no new notice on same-level refresh");
+  assert.equal(s2.quotaHealth.assessedAt, t2.toISOString(), "assessedAt updated to refresh time");
+});
+
+test("recordQuotaHealthTransition: level change sets assessedAt and lastTransitionAt", () => {
+  const t1 = new Date("2026-01-01T10:00:00Z");
+  const { state: s1, emitted } = recordQuotaHealthTransition({ providers: {} }, "warning", "pool at 85%", t1);
+  assert.equal(emitted, true);
+  assert.equal(s1.quotaHealth.assessedAt, t1.toISOString());
+  assert.equal(s1.quotaHealth.lastTransitionAt, t1.toISOString());
+});
+
+test("routePrompt: malformed assessedAt values do not trigger deferral", () => {
+  const now = new Date("2026-06-01T12:00:00Z");
+  const stubRunner = () => ({ exitCode: 0, stdout: "hi", stderr: "", latencyMs: 5 });
+  const malformedCases = [
+    ["2026-06-01T11:00:00Z"],
+    null,
+    123,
+    "",
+    "not-a-date",
+    undefined,
+  ];
+  for (const badVal of malformedCases) {
+    const res = routePrompt("work", {
+      stateDir: fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-malformed-")),
+      now, background: true,
+      state: { providers: {}, quotaHealth: { level: "warning", lastTransitionAt: null, notices: [], assessedAt: badVal } },
+      config: { chain: ["claude"] }, runner: stubRunner, detectBinary: () => true,
+    });
+    assert.notEqual(res.skippedReason, "quota_health_deferral", `malformed assessedAt ${JSON.stringify(badVal)} should not defer`);
+  }
+});
+
+test("routePrompt: same-level refresh persisted and reloaded preserves lastTransitionAt/notices and deferral expires on schedule", () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-persist-"));
+  const t1 = new Date("2026-06-01T10:00:00Z");
+  const t2 = new Date("2026-06-01T10:05:00Z");
+  const stubRunner = () => ({ exitCode: 0, stdout: "hi", stderr: "", latencyMs: 5 });
+
+  const { state: s1 } = recordQuotaHealthTransition({ providers: {} }, "warning", "pool at 85%", t1);
+  const { state: s2, emitted } = recordQuotaHealthTransition(s1, "warning", "pool at 86%", t2);
+  assert.equal(emitted, false, "same-level refresh should not emit");
+  saveState(s2, stateDir);
+
+  const reloaded = loadState(stateDir);
+  assert.equal(reloaded.quotaHealth.lastTransitionAt, t1.toISOString(), "lastTransitionAt unchanged after reload");
+  assert.equal(reloaded.quotaHealth.notices.length, 1, "no extra notice after reload");
+  assert.equal(reloaded.quotaHealth.assessedAt, t2.toISOString(), "assessedAt reflects refresh after reload");
+
+  const justFreshAfterRefresh = new Date(t2.getTime() + QUOTA_STALE_MS - 1000);
+  const freshRes = routePrompt("work", {
+    stateDir: fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-persist-fr-")),
+    now: justFreshAfterRefresh, background: true,
+    state: reloaded,
+    config: { chain: ["claude"] }, runner: stubRunner, detectBinary: () => true,
+  });
+  assert.equal(freshRes.skippedReason, "quota_health_deferral", "within window of refreshed assessedAt should still defer");
+
+  const expiredAfterRefresh = new Date(t2.getTime() + QUOTA_STALE_MS + 1000);
+  const expiredRes = routePrompt("work", {
+    stateDir: fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-persist-ex-")),
+    now: expiredAfterRefresh, background: true,
+    state: reloaded,
+    config: { chain: ["claude"] }, runner: stubRunner, detectBinary: () => true,
+  });
+  assert.notEqual(expiredRes.skippedReason, "quota_health_deferral", "expired relative to refreshed assessedAt should not defer");
+
+  fs.rmSync(stateDir, { recursive: true, force: true });
 });
 
 test("routePrompt: interactive (no --background) is NOT blocked by warning quota health", () => {
@@ -929,7 +1075,7 @@ test("CLI: run --background defers without calling any provider binary", () => {
   );
   fs.writeFileSync(
     path.join(stateDir, "clawsub-state.json"),
-    JSON.stringify({ quotaHealth: { level: "warning", lastTransitionAt: null, notices: [] } })
+    JSON.stringify({ quotaHealth: { level: "warning", lastTransitionAt: null, notices: [], assessedAt: new Date().toISOString() } })
   );
   const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const result = spawnSync(
@@ -968,7 +1114,7 @@ test("CLI: run interactive reaches a stub provider binary and preserves the prom
   // Seed warning quota health — interactive run must still proceed despite it
   fs.writeFileSync(
     path.join(stateDir, "clawsub-state.json"),
-    JSON.stringify({ quotaHealth: { level: "warning", lastTransitionAt: null, notices: [] } })
+    JSON.stringify({ quotaHealth: { level: "warning", lastTransitionAt: null, notices: [], assessedAt: new Date().toISOString() } })
   );
   const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const result = spawnSync(

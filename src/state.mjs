@@ -529,13 +529,15 @@ export function findActiveTimeWindow(windows = [], now = new Date(), timezone = 
  */
 export function recordQuotaHealthTransition(state, level, reason, now = new Date()) {
   const qh = state.quotaHealth ?? { level: null, lastTransitionAt: null, notices: [] };
+  const assessedAt = now.toISOString();
   if (qh.level === level) {
-    return { state, emitted: false };
+    return { state: { ...state, quotaHealth: { ...qh, assessedAt } }, emitted: false };
   }
   const notice = { level, reason, transitionedAt: now.toISOString(), read: false };
   const updatedQh = {
     level,
     lastTransitionAt: now.toISOString(),
+    assessedAt,
     notices: [...(qh.notices ?? []), notice],
   };
   return { state: { ...state, quotaHealth: updatedQh }, emitted: true };
