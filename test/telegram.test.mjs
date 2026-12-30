@@ -233,11 +233,12 @@ test("sendTelegramMessage — deduplication persists across process restarts (di
   const result2 = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import { sendTelegramMessage } from ${JSON.stringify(path.join(__dirname, "../src/telegram.mjs"))};
     const r = await sendTelegramMessage("123:tok", "987", "second", {
-      homeDir: process.env.HOME, dedupeKey: "persist-key", dedupeState: "active"
+      baseUrl: process.env.BASE_URL, homeDir: process.env.HOME, dedupeKey: "persist-key", dedupeState: "active"
     });
     process.stdout.write(JSON.stringify(r));
-  `], { env: isolatedEnv(homeDir), encoding: "utf8", timeout: 10000 });
+  `], { env: { ...isolatedEnv(homeDir), BASE_URL: "http://127.0.0.1:1" }, encoding: "utf8", timeout: 15000 });
 
+  assert.ok(result2.stdout, `second process produced no stdout (stderr: ${result2.stderr})`);
   const r2 = JSON.parse(result2.stdout);
   assert.equal(r2.deduped, true, "second process must read state from disk and dedupe");
 
