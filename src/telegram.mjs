@@ -6,6 +6,8 @@ const DEFAULT_BASE_URL = "https://api.telegram.org";
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_RETRIES = 2;
 
+const BOT_TOKEN_RE = /\d{6,}:[A-Za-z0-9_-]{35,}/g;
+
 export function redactToken(token) {
   if (!token || typeof token !== "string") return "[redacted]";
   if (token.length <= 6) return "***";
@@ -25,6 +27,11 @@ export function redactSecrets(obj) {
   return out;
 }
 
+function redactText(text) {
+  if (typeof text !== "string") return text;
+  return text.replace(BOT_TOKEN_RE, "***");
+}
+
 function getStateDir(homeDir) {
   return process.env.CLAWSUB_HOME ?? path.join(homeDir ?? os.homedir(), ".clawsub");
 }
@@ -36,23 +43,33 @@ function getStateFile(homeDir) {
 function loadState(homeDir) {
   const f = getStateFile(homeDir);
   try {
-    if (fs.existsSync(f)) return JSON.parse(fs.readFileSync(f, "utf8"));
+    if (fs.existsSync(f)) {
+      const parsed = JSON.parse(fs.readFileSync(f, "utf8"));
+      return { sent: Object.assign(Object.create(null), parsed.sent ?? {}) };
+    }
   } catch {}
-  return { sent: {} };
+  return { sent: Object.create(null) };
 }
 
 function saveState(state, homeDir) {
   const dir = getStateDir(homeDir);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const f = getStateFile(homeDir);
-  fs.writeFileSync(f, JSON.stringify(state, null, 2), { mode: 0o600 });
+  const tmp = `${f}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify({ sent: Object.fromEntries(Object.entries(state.sent)) }, null, 2), { mode: 0o600 });
+  try {
+    fs.chmodSync(tmp, 0o600);
+  } catch {}
+  fs.renameSync(tmp, f);
 }
 
 async function fetchWithTimeout(url, opts, timeoutMs) {
   const ctrl = new AbortController();
   const tid = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...opts, signal: ctrl.signal });
+    const res = await fetch(url, { ...opts, signal: ctrl.signal });
+    const data = await res.json();
+    return { res, data };
   } finally {
     clearTimeout(tid);
   }
@@ -63,21 +80,20 @@ async function telegramRequest(method, body, { token, baseUrl = DEFAULT_BASE_URL
   let lastErr;
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
-      const res = await fetchWithTimeout(url, {
+      const { res, data } = await fetchWithTimeout(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       }, timeoutMs);
-      const data = await res.json();
       if (!res.ok || !data.ok) {
-        return { ok: false, status: res.status, description: data.description ?? "unknown error" };
+        return { ok: false, status: res.status, description: redactText(data.description ?? "unknown error") };
       }
       return { ok: true, result: data.result };
     } catch (err) {
       lastErr = err;
     }
   }
-  return { ok: false, description: lastErr?.message ?? "fetch failed" };
+  return { ok: false, description: redactText(lastErr?.message ?? "fetch failed") };
 }
 
 export async function verifyTelegramBot(token, { baseUrl = DEFAULT_BASE_URL, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
@@ -94,26 +110,30 @@ export async function sendTelegramMessage(token, chatId, text, {
   timeoutMs = DEFAULT_TIMEOUT_MS,
   parseMode,
   dedupeKey,
+  dedupeState,
   homeDir,
 } = {}) {
   if (!token || !chatId || !text) return { ok: false, description: "token, chatId, and text are required" };
 
-  if (dedupeKey) {
+  if (dedupeKey !== undefined) {
     const state = loadState(homeDir);
-    if (state.sent[dedupeKey]) {
+    const last = Object.prototype.hasOwnProperty.call(state.sent, dedupeKey) ? state.sent[dedupeKey] : undefined;
+    const currentState = dedupeState ?? "default";
+    if (last !== undefined && last.state === currentState) {
       return { ok: true, deduped: true, dedupeKey };
     }
   }
 
-  const body = { chat_id: chatId, text };
+  const safeText = redactText(text);
+  const body = { chat_id: chatId, text: safeText };
   if (parseMode) body.parse_mode = parseMode;
 
   const res = await telegramRequest("sendMessage", body, { token, baseUrl, timeoutMs });
   if (!res.ok) return { ok: false, description: res.description };
 
-  if (dedupeKey) {
+  if (dedupeKey !== undefined) {
     const state = loadState(homeDir);
-    state.sent[dedupeKey] = { sentAt: new Date().toISOString() };
+    state.sent[dedupeKey] = { sentAt: new Date().toISOString(), state: dedupeState ?? "default" };
     saveState(state, homeDir);
   }
 
@@ -134,20 +154,55 @@ export function saveTelegramConfig(config, homeDir) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const cfgFile = path.join(dir, "telegram.json");
   const safe = { chatId: config.chatId, tokenRef: config.tokenRef ?? "TELEGRAM_BOT_TOKEN" };
-  fs.writeFileSync(cfgFile, JSON.stringify(safe, null, 2), { mode: 0o600 });
+  const tmp = `${cfgFile}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(safe, null, 2), { mode: 0o600 });
+  try {
+    fs.chmodSync(tmp, 0o600);
+  } catch {}
+  fs.renameSync(tmp, cfgFile);
+}
+
+export function saveStoredToken(token, homeDir) {
+  const dir = getStateDir(homeDir);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const tokenFile = path.join(dir, "telegram-token");
+  const tmp = `${tokenFile}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, token, { mode: 0o600 });
+  try {
+    fs.chmodSync(tmp, 0o600);
+  } catch {}
+  fs.renameSync(tmp, tokenFile);
+}
+
+export function getStoredToken(homeDir) {
+  const dir = getStateDir(homeDir);
+  const tokenFile = path.join(dir, "telegram-token");
+  try {
+    if (fs.existsSync(tokenFile)) return fs.readFileSync(tokenFile, "utf8").trim();
+  } catch {}
+  return null;
 }
 
 export function patchOpenClawTelegram(openClawHome, telegramConfig) {
   const cfgFile = path.join(openClawHome, "openclaw.json");
   let existing = {};
   try {
-    if (fs.existsSync(cfgFile)) existing = JSON.parse(fs.readFileSync(cfgFile, "utf8"));
-  } catch {}
+    if (fs.existsSync(cfgFile)) {
+      existing = JSON.parse(fs.readFileSync(cfgFile, "utf8"));
+    }
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+  }
+  if (!fs.existsSync(openClawHome)) {
+    fs.mkdirSync(openClawHome, { recursive: true });
+  }
+  const existingTelegram = existing.channels?.telegram ?? {};
   const updated = {
     ...existing,
     channels: {
       ...(existing.channels ?? {}),
       telegram: {
+        ...existingTelegram,
         enabled: true,
         chatId: telegramConfig.chatId,
         tokenRef: telegramConfig.tokenRef ?? "TELEGRAM_BOT_TOKEN",
@@ -156,6 +211,9 @@ export function patchOpenClawTelegram(openClawHome, telegramConfig) {
   };
   const tmpFile = `${cfgFile}.tmp.${process.pid}`;
   fs.writeFileSync(tmpFile, JSON.stringify(updated, null, 2), { mode: 0o600 });
+  try {
+    fs.chmodSync(tmpFile, 0o600);
+  } catch {}
   fs.renameSync(tmpFile, cfgFile);
   return updated;
 }

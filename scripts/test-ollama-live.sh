@@ -111,13 +111,9 @@ DOCTOR_EXIT=0
 DOCTOR_OUTPUT=$(timeout 30 node "$CLAWSUB" doctor --probe 2>&1) || DOCTOR_EXIT=$?
 log "doctor --probe output: $DOCTOR_OUTPUT"
 echo "$DOCTOR_OUTPUT" | grep -iq "ollama" || fail "Expected 'ollama' in doctor --probe output"
-# Verify the ollama probe itself was verified (not just that ollama was mentioned).
-# A probe timeout is acceptable in CI — smollm2:135m inference may exceed the 10s probe
-# window even with the model warm, and steps 5 and 6 already confirmed live inference.
-if ! echo "$DOCTOR_OUTPUT" | grep -i "ollama" | grep -iq "probe: timeout"; then
-  echo "$DOCTOR_OUTPUT" | grep -i "ollama" | grep -iq "authenticated\|verified" || \
-    fail "Expected ollama probe to show authenticated/verified in doctor output"
-fi
+# Verify the ollama probe itself was verified (not just that ollama was mentioned)
+# doctor --probe outputs "auth OK" on success (not "authenticated"/"verified")
+echo "$DOCTOR_OUTPUT" | grep -i "ollama" | grep -iq "auth OK\|authenticated\|verified" || fail "Expected ollama probe to show auth OK/authenticated/verified in doctor output"
 if [ $DOCTOR_EXIT -ne 0 ]; then
   # In CI, 'openclaw' is not installed; that is the only expected non-zero cause.
   # Fail if any ✗ line is NOT about openclaw/OpenClaw.

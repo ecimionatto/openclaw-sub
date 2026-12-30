@@ -47,7 +47,7 @@ import { loopInit } from "../src/loop.mjs";
 import { uninstall } from "../src/uninstall.mjs";
 import { fileURLToPath } from "node:url";
 import { createBackup, planRestore, pruneBackups, readBackupManifest, restoreBackup, scheduleBackup } from "../src/backup.mjs";
-import { verifyTelegramBot, sendTelegramMessage, getTelegramConfig, saveTelegramConfig, patchOpenClawTelegram } from "../src/telegram.mjs";
+import { verifyTelegramBot, sendTelegramMessage, getTelegramConfig, saveTelegramConfig, patchOpenClawTelegram, saveStoredToken, getStoredToken } from "../src/telegram.mjs";
 const __clawsubPath = fileURLToPath(import.meta.url);
 
 function printHelp() {
@@ -198,7 +198,7 @@ function readStdinIfPiped() {
   }
 }
 
-function cmdInitWizard(flags) {
+async function cmdInitWizard(flags) {
   const stateDir = getDefaultStateDir();
   const homeDir = flags._homeDir ?? os.homedir();
   // Only use --workspace when it was given a string value; a bare --workspace (boolean true) or
@@ -370,11 +370,21 @@ function cmdInitWizard(flags) {
   } else {
     console.log(JSON.stringify({ ok: true, dryRun: false, matrix: result.matrix, harnessContext: result.harnessContext, backupPath: result.backupPath ?? null }));
   }
+
+  // Optional Telegram notification setup
+  if (!json && interactive) {
+    const readline2 = await import("node:readline");
+    const rl2 = readline2.createInterface({ input: process.stdin, output: process.stderr });
+    const answer = await new Promise((resolve) => rl2.question("\nSet up Telegram notifications? (y/N): ", (a) => { rl2.close(); resolve(a.trim().toLowerCase()); }));
+    if (answer === "y" || answer === "yes") {
+      await cmdTelegramSetup({ _homeDir: homeDir });
+    }
+  }
 }
 
 function cmdInit(flags) {
   if (flags.wizard) {
-    cmdInitWizard(flags);
+    cmdInitWizard(flags).catch((e) => { console.error(e.message); process.exit(1); });
     return;
   }
   if (flags.role === true) {
@@ -1995,13 +2005,22 @@ function main() {
   process.exit(1);
 }
 
+async function askHidden(prompt) {
+  process.stderr.write(prompt);
+  const res = spawnSync("bash", ["-c", "read -rs t && printf '%s' \"$t\""], { stdio: ["inherit", "pipe", "inherit"], timeout: 120000 });
+  process.stderr.write("\n");
+  return res.stdout?.toString().trim() ?? "";
+}
+
 async function cmdTelegramSetup(flags) {
   const homeDir = flags._homeDir ?? os.homedir();
   const json = !!flags.json;
   const nonInteractive = !!flags["non-interactive"];
   const wireOpenclaw = !!flags["wire-openclaw"];
 
-  let token = typeof flags.token === "string" ? flags.token : process.env.TELEGRAM_BOT_TOKEN ?? "";
+  const tokenFromFlag = typeof flags.token === "string" ? flags.token : null;
+  const envToken = process.env.TELEGRAM_BOT_TOKEN ?? "";
+  let token = tokenFromFlag ?? envToken;
   let chatId = typeof flags["chat-id"] === "string" ? flags["chat-id"] : process.env.TELEGRAM_CHAT_ID ?? "";
 
   if (!token || !chatId) {
@@ -2010,15 +2029,22 @@ async function cmdTelegramSetup(flags) {
       if (json) { console.log(JSON.stringify({ ok: false, error: msg })); } else { console.error(`Error: ${msg}`); }
       process.exit(1);
     }
-    const readline = await import("node:readline");
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    const ask = (q) => new Promise((resolve) => rl.question(q, resolve));
-    if (!token) token = await ask("Telegram bot token: ");
-    if (!chatId) chatId = await ask("Telegram chat ID: ");
-    rl.close();
+    if (!token) token = await askHidden("Telegram bot token: ");
+    if (!chatId) {
+      const readline = await import("node:readline");
+      const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+      chatId = await new Promise((resolve) => rl.question("Telegram chat ID: ", (a) => { rl.close(); resolve(a.trim()); }));
+    }
   }
 
-  const verify = await verifyTelegramBot(token);
+  let verify;
+  try {
+    verify = await verifyTelegramBot(token);
+  } catch (err) {
+    const msg = `Bot verification error: ${err.message}`;
+    if (json) { console.log(JSON.stringify({ ok: false, error: msg })); } else { console.error(msg); }
+    process.exit(1);
+  }
   if (!verify.ok) {
     const msg = `Bot verification failed: ${verify.description}`;
     if (json) { console.log(JSON.stringify({ ok: false, error: msg })); } else { console.error(msg); }
@@ -2027,16 +2053,29 @@ async function cmdTelegramSetup(flags) {
 
   saveTelegramConfig({ chatId, tokenRef: "TELEGRAM_BOT_TOKEN" }, homeDir);
 
+  // If token came from --token flag or interactive input (not matching env), store it securely so
+  // subsequent commands can use it without requiring TELEGRAM_BOT_TOKEN to be set.
+  if (token && token !== envToken) {
+    saveStoredToken(token, homeDir);
+  }
+
   if (wireOpenclaw) {
-    const openClawHome = path.join(homeDir, ".openclaw");
-    patchOpenClawTelegram(openClawHome, { chatId, tokenRef: "TELEGRAM_BOT_TOKEN" });
+    try {
+      const openClawHome = path.join(homeDir, ".openclaw");
+      patchOpenClawTelegram(openClawHome, { chatId, tokenRef: "TELEGRAM_BOT_TOKEN" });
+    } catch (err) {
+      const msg = `OpenClaw wiring failed: ${err.message}`;
+      if (json) { console.log(JSON.stringify({ ok: false, error: msg })); } else { console.error(msg); }
+      process.exit(1);
+    }
   }
 
   if (json) {
-    console.log(JSON.stringify({ ok: true, bot: verify.bot, chatId, wireOpenclaw }));
+    console.log(JSON.stringify({ ok: true, bot: { username: verify.bot?.username }, chatId, wireOpenclaw }));
   } else {
     console.log(`✓ Telegram bot @${verify.bot?.username ?? "unknown"} verified.`);
     console.log(`✓ Config saved (chatId: ${chatId}).`);
+    if (token !== envToken) console.log("✓ Token stored securely in ~/.clawsub/telegram-token (set TELEGRAM_BOT_TOKEN to override).");
     if (wireOpenclaw) console.log("✓ OpenClaw Telegram channel wired.");
   }
 }
@@ -2047,7 +2086,7 @@ async function cmdTelegramTest(flags) {
   const strict = !!flags.strict;
 
   const cfg = getTelegramConfig(homeDir);
-  const token = process.env.TELEGRAM_BOT_TOKEN ?? "";
+  const token = process.env.TELEGRAM_BOT_TOKEN || getStoredToken(homeDir) || "";
 
   if (!cfg || !token) {
     if (strict) {
@@ -2058,14 +2097,15 @@ async function cmdTelegramTest(flags) {
     return;
   }
 
-  const result = await sendTelegramMessage(token, cfg.chatId, "🦞 clawsub Telegram test ping");
-  if (json) {
-    console.log(JSON.stringify({ ok: result.ok, messageId: result.messageId, error: result.description }));
-  } else if (result.ok) {
-    console.log(`✓ Test message sent (id: ${result.messageId}).`);
-  } else {
-    console.error(`Error: ${result.description}`);
+  const result = await sendTelegramMessage(token, cfg.chatId, "clawsub Telegram test ping");
+  if (!result.ok) {
+    if (json) { console.log(JSON.stringify({ ok: false, error: result.description })); } else { console.error(`Error: ${result.description}`); }
     process.exit(1);
+  }
+  if (json) {
+    console.log(JSON.stringify({ ok: true, messageId: result.messageId }));
+  } else {
+    console.log(`✓ Test message sent (id: ${result.messageId}).`);
   }
 }
 
@@ -2091,7 +2131,7 @@ async function cmdNotify(flags) {
   }
 
   const cfg = getTelegramConfig(homeDir);
-  const token = process.env.TELEGRAM_BOT_TOKEN ?? "";
+  const token = process.env.TELEGRAM_BOT_TOKEN || getStoredToken(homeDir) || "";
 
   if (!cfg || !token) {
     if (strict) {
@@ -2104,11 +2144,12 @@ async function cmdNotify(flags) {
 
   const text = `[${event}] ${message}`;
   const result = await sendTelegramMessage(token, cfg.chatId, text, { dedupeKey, homeDir });
-  if (json) {
-    console.log(JSON.stringify({ ok: result.ok, deduped: result.deduped ?? false, messageId: result.messageId, error: result.description }));
-  } else if (!result.ok) {
-    console.error(`Error: ${result.description}`);
+  if (!result.ok) {
+    if (json) { console.log(JSON.stringify({ ok: false, deduped: false, error: result.description })); } else { console.error(`Error: ${result.description}`); }
     process.exit(1);
+  }
+  if (json) {
+    console.log(JSON.stringify({ ok: true, deduped: result.deduped ?? false, messageId: result.messageId }));
   }
 }
 

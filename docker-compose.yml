@@ -18,6 +18,9 @@ services:
       OLLAMA_HOST: ${OLLAMA_HOST:-}
       CLAWSUB_DEFAULT_LOCAL: ${CLAWSUB_DEFAULT_LOCAL:-0}
       CLAWSUB_OLLAMA_MODEL: ${CLAWSUB_OLLAMA_MODEL:-smollm2:135m}
+      # Telegram notifications (optional) — see: clawsub telegram setup
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       # WARNING: Metered API keys — bills per-token beyond your subscription.
       # If these are set in your host shell for other tools, unset them before
       # running docker compose up to avoid silent metered charges.
