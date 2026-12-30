@@ -7,7 +7,7 @@ import {
   saveBatonStore,
 } from "./baton.mjs";
 import { PROVIDERS, defaultCommandRunner, detectBinary, formatAuthRemediation } from "./providers.mjs";
-import { computeCooldownUntil, isAuthError, isHeartbeatPrompt, isQuotaError } from "./quota.mjs";
+import { computeCooldownUntil, isAuthError, isHeartbeatPrompt, isQuotaError, QUOTA_STALE_MS } from "./quota.mjs";
 import { performance } from "node:perf_hooks";
 import {
   findActiveTimeWindow,
@@ -106,13 +106,17 @@ export function routePrompt(prompt, opts = {}) {
     }
     const quotaLevel = state.quotaHealth?.level;
     if (quotaLevel === "warning" || quotaLevel === "critical") {
-      return {
-        ok: true,
-        provider: null,
-        output: "NO_REPLY",
-        skippedReason: "quota_health_deferral",
-        attempts: [],
-      };
+      const assessedAtMs = state.quotaHealth?.assessedAt ? new Date(state.quotaHealth.assessedAt).getTime() : null;
+      const fresh = assessedAtMs !== null && !Number.isNaN(assessedAtMs) && assessedAtMs <= now.getTime() && now.getTime() - assessedAtMs < QUOTA_STALE_MS;
+      if (fresh) {
+        return {
+          ok: true,
+          provider: null,
+          output: "NO_REPLY",
+          skippedReason: "quota_health_deferral",
+          attempts: [],
+        };
+      }
     }
   }
 
