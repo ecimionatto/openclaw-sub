@@ -4,13 +4,13 @@ set -euo pipefail
 
 IMAGE="${1:-openclaw-sub-qa}"
 
-ENV_OUTPUT=$(docker run --rm "$IMAGE" env 2>/dev/null)
+ENV_OUTPUT=$(docker run --rm --entrypoint env "$IMAGE" 2>/dev/null)
 if echo "$ENV_OUTPUT" | grep -qE '(ANTHROPIC|OPENAI|GEMINI)_API_KEY=.+'; then
   echo "FAIL: API keys found baked into image environment"
   exit 1
 fi
 
-SECRETS=$(docker run --rm "$IMAGE" sh -c '
+SECRETS=$(docker run --rm --entrypoint sh "$IMAGE" -c '
   found=0
   for f in ~/.config/anthropic ~/.config/openai ~/.aws ~/.ssh /root/.config; do
     [ -d "$f" ] && echo "found: $f" && found=1
