@@ -566,6 +566,7 @@ export function runDoctor(opts = {}) {
           commandRunner: opts.commandRunner,
           providerOptions: config.providerOptions?.[p.id],
           args: chainEntry?.args,
+          probe: true,
         });
       }
     }

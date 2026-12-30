@@ -391,8 +391,68 @@ export function buildCloudProviderInventory(providerId, opts = {}) {
   };
 }
 
+export function buildLocalOpenAIInventory(opts = {}) {
+  const { probe = false, explicitModels = [] } = opts;
+  const checkedAt = new Date().toISOString();
+  const expiry = new Date(Date.now() + 3600000).toISOString();
+  const provider = PROVIDERS["local-openai"];
+  const auth = provider.checkAuth();
+  let models = [];
+  let runnerError = null;
+
+  if (probe) {
+    const baseUrl = (process.env.CLAWSUB_LOCAL_OPENAI_URL || "http://127.0.0.1:8080/v1").replace(/\/$/, "");
+    const listScript =
+      `(async()=>{try{const r=await fetch(${JSON.stringify(baseUrl + "/models")},{redirect:"error"});` +
+      `if(!r.ok)throw new Error("HTTP "+r.status);` +
+      `const j=await r.json();` +
+      `const ids=(j&&Array.isArray(j.data)?j.data:[]).map(m=>m.id??m).filter(Boolean);` +
+      `process.stdout.write(JSON.stringify(ids));process.exit(0);}` +
+      `catch(e){process.stderr.write(e.message);process.exit(1);}})();`;
+    try {
+      const res = spawnSync("node", ["-e", listScript], { encoding: "utf8", timeout: 8000 });
+      if (res.status === 0 && res.stdout) {
+        const ids = JSON.parse(res.stdout);
+        models = ids.map((id) => ({
+          id,
+          status: MODEL_STATUS.RUNTIME_VERIFIED,
+          source: "probe",
+          checkedAt,
+          expiry,
+        }));
+      } else {
+        runnerError = res.stderr || "listModels probe returned non-zero exit";
+      }
+    } catch (err) {
+      runnerError = err.message;
+    }
+  }
+
+  const explicitSet = new Set(explicitModels);
+  if (explicitSet.size > 0) {
+    const knownIds = new Set(models.map((m) => m.id));
+    for (const modelId of explicitSet) {
+      if (!knownIds.has(modelId)) {
+        models.push({ id: modelId, status: MODEL_STATUS.UNKNOWN, source: "explicit_config", checkedAt, expiry, explicitly_configured: true });
+      }
+    }
+  }
+
+  return {
+    providerId: "local-openai",
+    discoverySupported: true,
+    authConfigured: auth.configured,
+    authDetail: auth.detail,
+    models,
+    checkedAt,
+    expiry,
+    ...(runnerError ? { error: runnerError } : {}),
+  };
+}
+
 export function buildProviderInventory(providerId, opts = {}) {
   if (providerId === "ollama") return buildOllamaInventory(opts);
+  if (providerId === "local-openai") return buildLocalOpenAIInventory(opts);
   return buildCloudProviderInventory(providerId, opts);
 }
 

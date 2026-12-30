@@ -114,11 +114,19 @@ test("CLAWSUB_OLLAMA_MODEL=auto env resolves to a RAM-appropriate model in local
   try {
     const p = PRESETS["local-open-weights"];
     const provider = { id: "ollama", strongModel: null, fastModel: null, available: true };
+    // Verify resolveOllamaModelAuto is a pure function with deterministic outputs
+    assert.equal(resolveOllamaModelAuto(4), "smollm2:135m", "4GB must select smollm2:135m");
+    assert.equal(resolveOllamaModelAuto(16), "qwen2.5-coder:7b", "16GB must select qwen2.5-coder:7b");
+    assert.equal(resolveOllamaModelAuto(32), "qwen2.5-coder:14b", "32GB must select qwen2.5-coder:14b");
     const roles = p.buildRoles([provider]);
     assert.ok(roles.worker, "worker role must exist");
     const model = roles.worker.chain[0].model;
     assert.ok(typeof model === "string" && model.length > 0, `model must be non-empty string, got: ${model}`);
-    assert.notEqual(model, "auto");
+    assert.notEqual(model, "auto", "model must not be literal 'auto'");
+    // When env=auto, ollamaModel arg must NOT override the auto-resolved model
+    const rolesWithArg = p.buildRoles([provider], "override-model");
+    assert.notEqual(rolesWithArg.worker.chain[0].model, "override-model",
+      "explicit auto env must not be masked by ollamaModel arg");
   } finally {
     if (prev === undefined) delete process.env.CLAWSUB_OLLAMA_MODEL;
     else process.env.CLAWSUB_OLLAMA_MODEL = prev;
@@ -309,12 +317,12 @@ describe("local-openai run via mock runner", () => {
   });
 
   test("failover from failing cloud entry to local-openai succeeds with baton enabled (mock runner)", () => {
-    const capturedProviders = [];
+    const capturedSpecs = [];
     const failoverRunner = (spec) => {
+      capturedSpecs.push(spec);
       if (spec.command !== "node") {
         return { exitCode: 1, stdout: "", stderr: "cloud quota exhausted", latencyMs: 5, timedOut: false, error: null };
       }
-      capturedProviders.push("local-openai");
       return { exitCode: 0, stdout: "pong from local", stderr: "", latencyMs: 5, timedOut: false, error: null };
     };
     const url = "http://127.0.0.1:11434/v1";
@@ -331,7 +339,20 @@ describe("local-openai run via mock runner", () => {
     const result = routePrompt("test prompt", { stateDir: _tmpHome, config, runner: failoverRunner });
     assert.ok(result.ok, `failover routePrompt failed: ${JSON.stringify(result)}`);
     assert.equal(result.provider, "local-openai");
-    assert.ok(capturedProviders.includes("local-openai"), "local-openai must be called after cloud fails");
+    // Verify cloud provider was attempted first (non-node command)
+    assert.ok(capturedSpecs.length >= 2, "both providers must be attempted");
+    const cloudSpec = capturedSpecs[0];
+    assert.notEqual(cloudSpec.command, "node", "cloud provider must be attempted before local");
+    // Verify local-openai (node) was called after cloud failure
+    const localSpec = capturedSpecs.find((s) => s.command === "node");
+    assert.ok(localSpec, "local-openai (node) must be called after cloud fails");
+    // Verify local spec embeds the configured model
+    const scriptIdx = localSpec.args.indexOf("-e");
+    const localScript = scriptIdx >= 0 ? localSpec.args[scriptIdx + 1] : "";
+    assert.ok(
+      localScript.includes("test-model") || localSpec.args.some((a) => a.includes("test-model")),
+      "local call must reference the configured model"
+    );
   });
 });
 

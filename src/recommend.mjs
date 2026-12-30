@@ -145,8 +145,9 @@ export const PRESETS = {
       let model;
       if (local.id === "ollama") {
         const envModel = process.env.CLAWSUB_OLLAMA_MODEL;
-        const autoResolved = envModel === "auto" ? resolveOllamaModelAuto(getHostRamGb()) : (envModel || null);
-        model = ollamaModel ?? autoResolved ?? local.strongModel ?? local.fastModel ?? "smollm2:135m";
+        const isExplicitAuto = envModel === "auto";
+        const autoResolved = isExplicitAuto ? resolveOllamaModelAuto(effectiveLocalRamBudget()) : (envModel || null);
+        model = isExplicitAuto ? autoResolved : (ollamaModel ?? autoResolved ?? local.strongModel ?? local.fastModel ?? "smollm2:135m");
       } else {
         model = local.strongModel ?? local.fastModel ?? "default";
       }

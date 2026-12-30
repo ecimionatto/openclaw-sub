@@ -220,10 +220,13 @@ export const PROVIDERS = {
 
 export function isPrivateOrLoopbackUrl(urlStr) {
   try {
-    const h = new URL(urlStr).hostname;
+    const u = new URL(urlStr);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    const h = u.hostname;
     if (h === "localhost") return true;
     if (h === "[::1]" || h === "::1") return true;
-    if (/^\[f[cd][0-9a-f]{0,2}:/i.test(h)) return true;
+    // fc00::/7 ULA: first byte is 0xfc or 0xfd (top 7 bits = 1111110)
+    if (/^\[f[cd][0-9a-f]{0,2}(:[0-9a-f]{0,4})*\]$/i.test(h)) return true;
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return false;
     if (/^127\./.test(h)) return true;
     if (/^10\./.test(h)) return true;
@@ -237,6 +240,11 @@ export function isPrivateOrLoopbackUrl(urlStr) {
 }
 
 function validateLocalOpenAIUrl(urlStr, allowRemote) {
+  let u;
+  try { u = new URL(urlStr); } catch { throw new Error(`local-openai: invalid URL "${urlStr}"`); }
+  if (u.protocol !== "http:" && u.protocol !== "https:") {
+    throw new Error(`local-openai: URL "${urlStr}" must use http or https protocol.`);
+  }
   if (!isPrivateOrLoopbackUrl(urlStr) && !allowRemote) {
     throw new Error(
       `local-openai: URL "${urlStr}" is not a loopback/private-LAN address. ` +
@@ -407,6 +415,7 @@ export function probeProvider(providerId, opts = {}) {
     binary: selectedBinary,
     model: opts.model,
     workspace: opts.workspace,
+    probe: Boolean(opts.probe),
     ...(opts.providerOptions || {}),
     extraArgs: opts.args,
   });
