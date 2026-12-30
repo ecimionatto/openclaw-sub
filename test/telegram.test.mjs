@@ -166,8 +166,10 @@ test("saveTelegramConfig / getTelegramConfig — round-trip, mode 0600", () => {
     assert.equal(cfg.tokenRef, "TELEGRAM_BOT_TOKEN");
     assert.ok(!("token" in cfg), "raw token must not be stored");
     const cfgFile = path.join(homeDir, ".clawsub", "telegram.json");
-    const stat = fs.statSync(cfgFile);
-    assert.equal((stat.mode & 0o777).toString(8), "600", "config must be mode 0600");
+    if (process.platform !== "win32") {
+      const stat = fs.statSync(cfgFile);
+      assert.equal((stat.mode & 0o777).toString(8), "600", "config must be mode 0600");
+    }
   } finally {
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
