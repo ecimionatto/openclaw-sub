@@ -502,7 +502,7 @@ function makeStubBin(dir, name, exitCode, stdout) {
   return bin;
 }
 
-test("bench --json — stub provider succeeds, persists scores, JSON is valid", () => {
+test("bench --json — stub provider succeeds, persists scores, JSON is valid", { skip: process.platform === "win32" }, () => {
   const home = tmpHome();
   const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stub-"));
   try {
@@ -541,7 +541,7 @@ test("bench --json — stub provider succeeds, persists scores, JSON is valid", 
   }
 });
 
-test("bench --json — failing stub provider reports error, persists no scores", () => {
+test("bench --json — failing stub provider reports error, persists no scores", { skip: process.platform === "win32" }, () => {
   const home = tmpHome();
   const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stub-"));
   try {
@@ -572,7 +572,7 @@ test("bench --json — failing stub provider reports error, persists no scores",
   }
 });
 
-test("bench (human-readable) — stub provider displays task result lines", () => {
+test("bench (human-readable) — stub provider displays task result lines", { skip: process.platform === "win32" }, () => {
   const home = tmpHome();
   const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stub-"));
   try {
