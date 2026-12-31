@@ -217,10 +217,31 @@ describe("scripts/docker-entrypoint.sh behavioral", { skip: process.platform ===
     assert.ok(r.stdout.includes("OPT-IN") || r.stdout.includes("Metered"), "must warn about metered billing");
   });
 
-  it("subscription auth dir takes precedence over local mode", () => {
+  it("subscription auth credentials file takes precedence over local mode", () => {
     const tmpHome2 = mkdtempSync(join(tmpdir(), "clawsub-th2-"));
     const tmpCfg2 = mkdtempSync(join(tmpdir(), "clawsub-tc2-"));
     const binDir2 = mkdtempSync(join(tmpdir(), "clawsub-bin2-"));
+    writeFileSync(join(binDir2, "clawsub"), '#!/usr/bin/env bash\necho "stub:$*"\n');
+    chmodSync(join(binDir2, "clawsub"), 0o755);
+    mkdirSync(join(tmpHome2, ".claude"), { recursive: true });
+    writeFileSync(join(tmpHome2, ".claude", ".credentials.json"), '{"token":"stub"}');
+    const r = spawnSync("bash", [join(ROOT, "scripts/docker-entrypoint.sh"), "--version"], {
+      env: { PATH: `${binDir2}:/usr/bin:/bin`, HOME: tmpHome2, CLAWSUB_HOME: tmpCfg2, OLLAMA_HOST: "http://test:11434" },
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+    const cfg = JSON.parse(readFileSync(join(tmpCfg2, "clawsub.json"), "utf8"));
+    assert.equal(cfg.mode, "subscription", "subscription credentials file must take precedence over local mode");
+    const combined = r.stdout + r.stderr;
+    assert.ok(!/authenticated/i.test(combined), "must not claim verified authentication");
+    assert.ok(!/verified.login/i.test(combined), "must not claim verified login");
+    assert.ok(!combined.includes('"token"'), "must not expose credential file contents");
+  });
+
+  it("empty mounted .claude dir does not imply auth — local mode wins", () => {
+    const tmpHome2 = mkdtempSync(join(tmpdir(), "clawsub-th-empty-claude-"));
+    const tmpCfg2 = mkdtempSync(join(tmpdir(), "clawsub-tc-empty-claude-"));
+    const binDir2 = mkdtempSync(join(tmpdir(), "clawsub-bin-empty-claude-"));
     writeFileSync(join(binDir2, "clawsub"), '#!/usr/bin/env bash\necho "stub:$*"\n');
     chmodSync(join(binDir2, "clawsub"), 0o755);
     mkdirSync(join(tmpHome2, ".claude"), { recursive: true });
@@ -230,7 +251,57 @@ describe("scripts/docker-entrypoint.sh behavioral", { skip: process.platform ===
     });
     assert.equal(r.status, 0, `stderr: ${r.stderr}`);
     const cfg = JSON.parse(readFileSync(join(tmpCfg2, "clawsub.json"), "utf8"));
-    assert.equal(cfg.mode, "subscription", "subscription auth dir must take precedence over local mode");
+    assert.equal(cfg.mode, "local-ollama", "empty .claude dir must not trigger subscription auth");
+  });
+
+  it("empty mounted .config/codex dir does not imply auth — local mode wins", () => {
+    const tmpHome2 = mkdtempSync(join(tmpdir(), "clawsub-th-empty-codex-"));
+    const tmpCfg2 = mkdtempSync(join(tmpdir(), "clawsub-tc-empty-codex-"));
+    const binDir2 = mkdtempSync(join(tmpdir(), "clawsub-bin-empty-codex-"));
+    writeFileSync(join(binDir2, "clawsub"), '#!/usr/bin/env bash\necho "stub:$*"\n');
+    chmodSync(join(binDir2, "clawsub"), 0o755);
+    mkdirSync(join(tmpHome2, ".config", "codex"), { recursive: true });
+    const r = spawnSync("bash", [join(ROOT, "scripts/docker-entrypoint.sh"), "--version"], {
+      env: { PATH: `${binDir2}:/usr/bin:/bin`, HOME: tmpHome2, CLAWSUB_HOME: tmpCfg2, OLLAMA_HOST: "http://test:11434" },
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+    const cfg = JSON.parse(readFileSync(join(tmpCfg2, "clawsub.json"), "utf8"));
+    assert.equal(cfg.mode, "local-ollama", "empty .config/codex dir must not trigger subscription auth");
+  });
+
+  it("codex auth.json present takes precedence over local mode", () => {
+    const tmpHome2 = mkdtempSync(join(tmpdir(), "clawsub-th-codex-auth-"));
+    const tmpCfg2 = mkdtempSync(join(tmpdir(), "clawsub-tc-codex-auth-"));
+    const binDir2 = mkdtempSync(join(tmpdir(), "clawsub-bin-codex-auth-"));
+    writeFileSync(join(binDir2, "clawsub"), '#!/usr/bin/env bash\necho "stub:$*"\n');
+    chmodSync(join(binDir2, "clawsub"), 0o755);
+    mkdirSync(join(tmpHome2, ".config", "codex"), { recursive: true });
+    writeFileSync(join(tmpHome2, ".config", "codex", "auth.json"), '{"token":"stub"}');
+    const r = spawnSync("bash", [join(ROOT, "scripts/docker-entrypoint.sh"), "--version"], {
+      env: { PATH: `${binDir2}:/usr/bin:/bin`, HOME: tmpHome2, CLAWSUB_HOME: tmpCfg2, OLLAMA_HOST: "http://test:11434" },
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+    const cfg = JSON.parse(readFileSync(join(tmpCfg2, "clawsub.json"), "utf8"));
+    assert.equal(cfg.mode, "subscription", "codex auth.json must trigger subscription mode");
+  });
+
+  it("CLAWSUB_DEFAULT_LOCAL=1 with empty mounted auth dirs uses local-ollama", () => {
+    const tmpHome2 = mkdtempSync(join(tmpdir(), "clawsub-th-local-empty-"));
+    const tmpCfg2 = mkdtempSync(join(tmpdir(), "clawsub-tc-local-empty-"));
+    const binDir2 = mkdtempSync(join(tmpdir(), "clawsub-bin-local-empty-"));
+    writeFileSync(join(binDir2, "clawsub"), '#!/usr/bin/env bash\necho "stub:$*"\n');
+    chmodSync(join(binDir2, "clawsub"), 0o755);
+    mkdirSync(join(tmpHome2, ".claude"), { recursive: true });
+    mkdirSync(join(tmpHome2, ".config", "codex"), { recursive: true });
+    const r = spawnSync("bash", [join(ROOT, "scripts/docker-entrypoint.sh"), "--version"], {
+      env: { PATH: `${binDir2}:/usr/bin:/bin`, HOME: tmpHome2, CLAWSUB_HOME: tmpCfg2, CLAWSUB_DEFAULT_LOCAL: "1" },
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+    const cfg = JSON.parse(readFileSync(join(tmpCfg2, "clawsub.json"), "utf8"));
+    assert.equal(cfg.mode, "local-ollama", "empty mounted dirs with CLAWSUB_DEFAULT_LOCAL=1 must use local-ollama");
   });
 
   it("strips leading clawsub arg from passthrough", () => {
@@ -253,6 +324,48 @@ describe("scripts/docker-entrypoint.sh behavioral", { skip: process.platform ===
     assert.equal(r2.status, 0, `stderr: ${r2.stderr}`);
     assert.ok(!r2.stdout.includes("first run"), "second run must skip onboarding");
     assert.ok(r2.stdout.includes("stub:--version"), "must exec clawsub on second run");
+  });
+
+  it("restart with changed credential availability preserves existing config and credential contents", () => {
+    const tmpHome3 = mkdtempSync(join(tmpdir(), "clawsub-th-restart-"));
+    const tmpCfg3 = mkdtempSync(join(tmpdir(), "clawsub-tc-restart-"));
+    const binDir3 = mkdtempSync(join(tmpdir(), "clawsub-bin-restart-"));
+    writeFileSync(join(binDir3, "clawsub"), '#!/usr/bin/env bash\necho "stub:$*"\n');
+    chmodSync(join(binDir3, "clawsub"), 0o755);
+
+    // Run 1: no credentials — config written as subscription (default)
+    const r1 = spawnSync("bash", [join(ROOT, "scripts/docker-entrypoint.sh"), "--version"], {
+      env: { PATH: `${binDir3}:/usr/bin:/bin`, HOME: tmpHome3, CLAWSUB_HOME: tmpCfg3 },
+      encoding: "utf8",
+    });
+    assert.equal(r1.status, 0, `run1 stderr: ${r1.stderr}`);
+    const cfg1 = readFileSync(join(tmpCfg3, "clawsub.json"), "utf8");
+    const parsed1 = JSON.parse(cfg1);
+
+    // Add credential file between runs
+    mkdirSync(join(tmpHome3, ".claude"), { recursive: true });
+    const credContent = '{"token":"persistent-stub"}';
+    writeFileSync(join(tmpHome3, ".claude", ".credentials.json"), credContent);
+
+    // Run 2: credentials present — config already exists so onboarding is skipped
+    const r2 = spawnSync("bash", [join(ROOT, "scripts/docker-entrypoint.sh"), "--version"], {
+      env: { PATH: `${binDir3}:/usr/bin:/bin`, HOME: tmpHome3, CLAWSUB_HOME: tmpCfg3 },
+      encoding: "utf8",
+    });
+    assert.equal(r2.status, 0, `run2 stderr: ${r2.stderr}`);
+
+    // Config must be identical — second run must not overwrite it
+    const cfg2 = readFileSync(join(tmpCfg3, "clawsub.json"), "utf8");
+    assert.equal(cfg2, cfg1, "config must not be rewritten on restart");
+    assert.equal(JSON.parse(cfg2).mode, parsed1.mode, "config mode must be unchanged on restart");
+
+    // Credential file must be intact and unmodified
+    const credAfter = readFileSync(join(tmpHome3, ".claude", ".credentials.json"), "utf8");
+    assert.equal(credAfter, credContent, "credential file must not be modified by entrypoint");
+
+    // Credential contents must not appear in stdout or stderr
+    const combined2 = r2.stdout + r2.stderr;
+    assert.ok(!combined2.includes("persistent-stub"), "credential token must not be echoed to output");
   });
 });
 

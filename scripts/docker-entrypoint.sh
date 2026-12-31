@@ -32,10 +32,10 @@ resolve_ollama_model_auto() {
   fi
 }
 
-has_subscription_auth() {
-  [ -d "${HOME:-/home/node}/.claude" ] || \
+has_credential_files() {
+  [ -f "${HOME:-/home/node}/.claude/.credentials.json" ] || \
   [ -f "${HOME:-/home/node}/.config/anthropic/credentials.json" ] || \
-  [ -d "${HOME:-/home/node}/.config/codex" ]
+  [ -f "${HOME:-/home/node}/.config/codex/auth.json" ]
 }
 
 warn_metered_api() {
@@ -66,8 +66,8 @@ if first_run; then
     export CLAWSUB_ONBOARDING_MODE=local-openai
     echo "Local OpenAI-compatible mode: url=$CLAWSUB_LOCAL_OPENAI_URL"
   elif [ -n "${OLLAMA_HOST:-}" ] || [ "${CLAWSUB_DEFAULT_LOCAL:-0}" = "1" ]; then
-    if has_subscription_auth; then
-      echo "Subscription auth detected — using subscription CLI mode."
+    if has_credential_files; then
+      echo "Subscription credential files found — using subscription CLI mode."
       write_config "subscription"
       export CLAWSUB_ONBOARDING_MODE=subscription
     else
