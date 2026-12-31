@@ -6622,17 +6622,18 @@ test("README Agentic Orchestration: Mermaid diagram and cadence table exist with
     assert.ok(block.includes(keyword), `Orchestration diagram must mention: ${keyword}`);
   }
 
-  // Node labels with parentheses/colons must use ["quoted"] syntax
+  // Node labels with any special punctuation must use ["quoted"] syntax
   const badNodes = [...block.matchAll(/\w+\[([^\]"[]+)\]/g)]
     .map(m => m[1])
-    .filter(l => /[():]/.test(l));
+    .filter(l => /[^a-zA-Z0-9 _-]/.test(l));
   assert.deepStrictEqual(badNodes, [],
-    `Node labels with parentheses/colons must be quoted with ["..."]: ${JSON.stringify(badNodes)}`);
+    `Node labels with special chars must be quoted with ["..."]: ${JSON.stringify(badNodes)}`);
 
-  // Edge labels with parentheses/colons must be quoted
+  // Edge labels with any special punctuation must be quoted
   const edgeLabels = [...block.matchAll(/--?>?\s*\|([^|]+)\|/g)].map(m => m[1]);
   for (const label of edgeLabels) {
-    if (/[():]/.test(label)) {
+    const inner = label.replace(/^"|"$/g, '');
+    if (/[^a-zA-Z0-9 _-]/.test(inner)) {
       assert.ok(
         label.startsWith('"') && label.endsWith('"'),
         `Mermaid edge label with special chars must be quoted: |${label}|`
@@ -6640,9 +6641,20 @@ test("README Agentic Orchestration: Mermaid diagram and cadence table exist with
     }
   }
 
-  // Cadence table must list all required roles
+  // Cadence table: extract table rows and verify header + 8 role data rows independently
+  const tableSectionMatch = aoSection.match(/### Roles[\s\S]*?(?=\n##|$)/);
+  assert.ok(tableSectionMatch, "Agentic Orchestration section must have a Roles/Cadence subsection");
+  const tableSection = tableSectionMatch[0];
+  const tableLines = tableSection.split('\n').filter(l => l.trim().startsWith('|'));
+  assert.ok(tableLines.length >= 2, "Cadence table must have at least a header row and separator");
+  const headerRow = tableLines[0];
+  for (const col of ["Role / Loop", "Core Tasks", "Ownership Boundary", "Cadence"]) {
+    assert.ok(headerRow.includes(col), `Cadence table header must include column: ${col}`);
+  }
+  const dataRows = tableLines.slice(1).filter(l => !/^\s*\|[\s|:-]+\|\s*$/.test(l));
+  assert.equal(dataRows.length, 8, `Cadence table must have exactly 8 role rows, found: ${dataRows.length}`);
   for (const role of ["Orchestrator", "Work Loop", "Blind Reviewer", "Fix Worker", "Heartbeat", "Dogfood Soak", "Daily Standup", "Nightly Research"]) {
-    assert.ok(aoSection.includes(role), `Cadence table must include role: ${role}`);
+    assert.ok(dataRows.some(r => r.includes(role)), `Cadence table data rows must include role: ${role}`);
   }
 });
 
