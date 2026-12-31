@@ -369,3 +369,83 @@ describe("scripts/docker-entrypoint.sh behavioral", { skip: process.platform ===
   });
 });
 
+describe("Dockerfile npm/apt cache cleanup", () => {
+  it("cleans npm cache in the same RUN layer as npm install", () => {
+    const df = read("Dockerfile");
+    const lines = df.split("\n");
+    const runBlocks = [];
+    let block = null;
+    for (const line of lines) {
+      if (/^RUN /.test(line)) {
+        block = line;
+      } else if (block !== null) {
+        block += "\n" + line;
+      }
+      if (block !== null && !line.trimEnd().endsWith("\\")) {
+        runBlocks.push(block);
+        block = null;
+      }
+    }
+    const installBlock = runBlocks.find((b) => b.includes("npm install"));
+    assert.ok(installBlock, "RUN block with npm install must exist");
+    assert.ok(installBlock.includes("npm cache clean"), "npm cache clean must be in the same RUN block as npm install");
+    assert.ok(installBlock.includes("/root/.npm"), "rm /root/.npm must be in the same RUN block as npm install");
+  });
+
+  it("removes /var/lib/apt/lists in the same RUN layer as npm install", () => {
+    const df = read("Dockerfile");
+    const lines = df.split("\n");
+    let block = null;
+    let installBlock = null;
+    for (const line of lines) {
+      if (/^RUN /.test(line)) {
+        block = line;
+      } else if (block !== null) {
+        block += "\n" + line;
+      }
+      if (block !== null && !line.trimEnd().endsWith("\\")) {
+        if (block.includes("npm install")) installBlock = block;
+        block = null;
+      }
+    }
+    assert.ok(installBlock && installBlock.includes("/var/lib/apt/lists"), "rm /var/lib/apt/lists must be in the same RUN block as npm install");
+  });
+});
+
+describe("cd.yml publish-docker version stamping", () => {
+  it("stamps package.json with release version before building the Docker image", () => {
+    const cd = read(".github/workflows/cd.yml");
+    const jobIdx = cd.indexOf("publish-docker:");
+    assert.ok(jobIdx >= 0, "publish-docker job must exist");
+    const jobSection = cd.slice(jobIdx);
+    assert.ok(
+      jobSection.includes("npm version") && jobSection.includes("--no-git-tag-version"),
+      "publish-docker job must stamp package.json with release version using npm version --no-git-tag-version"
+    );
+  });
+
+  it("version stamp step appears before build-push-action in publish-docker", () => {
+    const cd = read(".github/workflows/cd.yml");
+    const jobIdx = cd.indexOf("publish-docker:");
+    const jobSection = cd.slice(jobIdx);
+    const stampIdx = jobSection.indexOf("npm version");
+    const buildPushIdx = jobSection.indexOf("build-push-action");
+    assert.ok(stampIdx >= 0, "npm version stamp must exist in publish-docker");
+    assert.ok(buildPushIdx >= 0, "build-push-action must exist in publish-docker");
+    assert.ok(stampIdx < buildPushIdx, "version stamp step must appear before build-push-action");
+  });
+
+  it("docker-image-qa verifies clawsub --version matches package.json version", () => {
+    const cd = read(".github/workflows/cd.yml");
+    const qaIdx = cd.indexOf("docker-image-qa:");
+    assert.ok(qaIdx >= 0, "docker-image-qa job must exist");
+    const qaSection = cd.slice(qaIdx);
+    const versionCheckEnd = qaSection.indexOf("Smoke test - no baked secrets");
+    const versionCheckSection = qaSection.slice(0, versionCheckEnd > 0 ? versionCheckEnd : undefined);
+    assert.ok(
+      versionCheckSection.includes("EXPECTED") || versionCheckSection.includes("grep -qF"),
+      "docker-image-qa must verify clawsub --version matches expected version"
+    );
+  });
+});
+
