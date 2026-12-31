@@ -2143,13 +2143,34 @@ async function callLocalOpenaiProvider(model, prompt, signal) {
   return json.choices?.[0]?.message?.content ?? "";
 }
 
-async function callCliBenchProvider(binary, modelArg, prompt) {
-  const { spawnSync: spawnS } = await import("node:child_process");
-  const args = modelArg ? ["--model", modelArg, "-p", prompt] : ["-p", prompt];
-  const r = spawnS(binary, args, { encoding: "utf8", timeout: 120000 });
-  if (r.error) throw new Error(`${binary} not installed: ${r.error.message}`);
-  if (r.status !== 0) throw new Error(`${binary} exited ${r.status}: ${(r.stderr ?? "").slice(0, 200)}`);
-  return (r.stdout ?? "").trim();
+function getCliBenchArgs(provider, modelPart, prompt) {
+  if (provider === "codex") {
+    // codex uses exec subcommand; -q for quiet/noninteractive; -m for model
+    return modelPart ? ["exec", "-m", modelPart, "-q", prompt] : ["exec", "-q", prompt];
+  }
+  // claude, agy, gemini: -p <prompt> with optional --model
+  return modelPart ? ["--model", modelPart, "-p", prompt] : ["-p", prompt];
+}
+
+async function callCliBenchProvider(binary, provider, modelPart, prompt, signal) {
+  const { spawn } = await import("node:child_process");
+  const args = getCliBenchArgs(provider, modelPart, prompt);
+  return new Promise((resolve, reject) => {
+    const proc = spawn(binary, args, { stdio: ["ignore", "pipe", "pipe"] });
+    if (signal?.aborted) { proc.kill(); reject(new Error(`${binary} unavailable: aborted`)); return; }
+    const onAbort = () => { proc.kill(); reject(new Error(`${binary} unavailable: aborted`)); };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    let out = "";
+    let err = "";
+    proc.stdout.on("data", (d) => { out += d; });
+    proc.stderr.on("data", (d) => { err += d; });
+    proc.on("error", (e) => { signal?.removeEventListener("abort", onAbort); reject(new Error(`${binary} not installed: ${e.message}`)); });
+    proc.on("close", (code) => {
+      signal?.removeEventListener("abort", onAbort);
+      if (code !== 0) reject(new Error(`${binary} exited ${code}: ${err.slice(0, 200)}`));
+      else resolve(out.trim());
+    });
+  });
 }
 
 function makeBenchCliProvider() {
@@ -2168,17 +2189,17 @@ function makeBenchCliProvider() {
       });
     }
     if (provider === "claude") {
-      return callCliBenchProvider("claude", modelPart || null, prompt).catch((e) => {
+      return callCliBenchProvider("claude", "claude", modelPart, prompt, signal).catch((e) => {
         throw new Error(`claude provider unavailable for "${modelId}": ${e.message}`);
       });
     }
     if (provider === "codex") {
-      return callCliBenchProvider("codex", modelPart || null, prompt).catch((e) => {
+      return callCliBenchProvider("codex", "codex", modelPart, prompt, signal).catch((e) => {
         throw new Error(`codex provider unavailable for "${modelId}": ${e.message}`);
       });
     }
     if (provider === "agy" || provider === "gemini") {
-      return callCliBenchProvider(provider, modelPart || null, prompt).catch((e) => {
+      return callCliBenchProvider(provider, provider, modelPart, prompt, signal).catch((e) => {
         throw new Error(`${provider} provider unavailable for "${modelId}": ${e.message}`);
       });
     }

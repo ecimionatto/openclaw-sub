@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import os from 'node:os';
 
@@ -39,27 +39,37 @@ Example format: function sumPositive(arr) { ... }`,
         [[0, 0, 0], 0],
         [[5], 5],
       ];
-      const script = `
-${output}
-const cases = ${JSON.stringify(cases)};
-for (const [input, expected] of cases) {
-  const got = sumPositive(input);
-  if (got !== expected) {
-    process.stdout.write(JSON.stringify({pass:false,reason:'expected '+expected+', got '+got+' for input '+JSON.stringify(input)}));
-    process.exit(0);
-  }
-}
-process.stdout.write(JSON.stringify({pass:true,reason:'ok'}));
-`;
-      const result = spawnSync(process.execPath, ['-e', script], { timeout: 5000, encoding: 'utf8' });
-      if (result.error || result.status !== 0) {
-        const msg = result.stderr ? result.stderr.slice(0, 200) : (result.error?.message ?? 'execution failed');
-        return { pass: false, reason: msg };
-      }
+      const tmpDir = mkdtempSync(join(os.tmpdir(), 'clawsub-bench-'));
       try {
-        return JSON.parse(result.stdout);
-      } catch {
-        return { pass: false, reason: `invalid grader output: ${result.stdout.slice(0, 100)}` };
+        writeFileSync(join(tmpDir, 'model.cjs'),
+          `${output}\nmodule.exports={sumPositive:typeof sumPositive==='undefined'?undefined:sumPositive};`);
+        const harnessPath = join(tmpDir, 'harness.cjs');
+        writeFileSync(harnessPath, [
+          `'use strict';`,
+          `const _exit=process.exit,_write=process.stdout.write.bind(process.stdout);`,
+          `process.exit=()=>{};process.stdout.write=()=>{};`,
+          `let fn;try{const m=require(${JSON.stringify(join(tmpDir,'model.cjs'))});fn=m.sumPositive;}`,
+          `catch(e){process.stdout.write=_write;process.exit=_exit;_write(JSON.stringify({pass:false,reason:'load: '+e.message.slice(0,100)}));_exit(0);}`,
+          `process.stdout.write=_write;process.exit=_exit;`,
+          `if(typeof fn!=='function'){_write(JSON.stringify({pass:false,reason:'sumPositive is not a function'}));process.exit(0);}`,
+          `const cases=${JSON.stringify(cases)};`,
+          `for(const [input,expected] of cases){let got;try{got=fn(input);}catch(e){_write(JSON.stringify({pass:false,reason:'runtime: '+e.message.slice(0,60)}));process.exit(0);}`,
+          `if(got!==expected){_write(JSON.stringify({pass:false,reason:'expected '+expected+', got '+got+' for input '+JSON.stringify(input)}));process.exit(0);}}`,
+          `_write(JSON.stringify({pass:true,reason:'ok'}));`,
+        ].join('\n'));
+        const result = spawnSync(process.execPath, ['--max-old-space-size=64', harnessPath], {
+          timeout: 5000, encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: { PATH: process.env.PATH },
+        });
+        if (result.error || result.status !== 0) {
+          const msg = result.stderr ? result.stderr.slice(0, 200) : (result.error?.message ?? 'execution failed');
+          return { pass: false, reason: msg };
+        }
+        try { return JSON.parse(result.stdout); }
+        catch { return { pass: false, reason: `invalid grader output: ${result.stdout.slice(0, 100)}` }; }
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true });
       }
     },
   },
@@ -77,8 +87,10 @@ function divide(a, b) {
       if (obj.verdict !== 'FIX')
         return { pass: false, reason: 'FIX verdict required; must identify the division-by-zero defect' };
       const r = (obj.reason ?? '').toLowerCase();
-      const identified = (r.includes('zero') || r.includes('nan') || r.includes('infinity') ||
-        r.includes('b === 0') || r.includes('b == 0') || r.includes('/ 0'));
+      const identified =
+        r.includes('b === 0') || r.includes('b == 0') || r.includes('/ 0') ||
+        r.includes('nan') || r.includes('infinity') ||
+        (r.includes('zero') && (r.includes('div') || r.includes('denominator') || r.includes('/0')));
       if (!identified) return { pass: false, reason: 'reason must identify the division-by-zero defect' };
       return { pass: true, reason: 'ok' };
     },
@@ -101,13 +113,14 @@ Write a developer handoff summary describing what has been completed and what st
       if (text.length < 40) return { pass: false, reason: `too short (${text.length} chars, minimum 40)` };
       const lower = text.toLowerCase();
       const hasCompleted =
-        lower.includes('complet') || lower.includes('implement') || lower.includes('added') ||
-        lower.includes('built') || lower.includes('bench');
+        (lower.includes('complet') || lower.includes('implement') || lower.includes('added') ||
+        lower.includes('built') || lower.includes('done')) &&
+        (lower.includes('bench') || lower.includes('persist') || lower.includes('jsonl') ||
+        lower.includes('clawsub') || lower.includes('compare') || lower.includes('command'));
       const hasRemaining =
         lower.includes('remain') || lower.includes('todo') || lower.includes('need') ||
-        lower.includes('pending') || lower.includes('still') || lower.includes('wire') ||
-        lower.includes('provider') || lower.includes('test');
-      if (!hasCompleted) return { pass: false, reason: 'missing completed work description' };
+        lower.includes('pending') || lower.includes('still') || lower.includes('wire');
+      if (!hasCompleted) return { pass: false, reason: 'missing completed bench-related work description' };
       if (!hasRemaining) return { pass: false, reason: 'missing remaining work description' };
       return { pass: true, reason: 'ok' };
     },
@@ -175,6 +188,7 @@ export async function runBench({ models, suite = 'all', timeoutMs = 30000, homeD
     let totalLatencyMs = 0;
     let providerUnavailable = false;
     let providerError = null;
+    let timedOut = false;
 
     for (const taskId of taskIds) {
       const task = TASKS[taskId];
@@ -201,7 +215,9 @@ export async function runBench({ models, suite = 'all', timeoutMs = 30000, homeD
         gradeReason = gradeResult.reason;
       } catch (e) {
         error = e.message;
-        if (!providerUnavailable && (
+        if (e.message.startsWith('timeout after')) {
+          timedOut = true;
+        } else if (!providerUnavailable && (
           e.message.includes('unavailable') ||
           e.message.includes('not configured') ||
           e.message.includes('ECONNREFUSED') ||
@@ -240,6 +256,7 @@ export async function runBench({ models, suite = 'all', timeoutMs = 30000, homeD
       hardware,
       timestamp,
       ...(providerUnavailable ? { providerUnavailable: true, providerError } : {}),
+      ...(timedOut ? { timedOut: true } : {}),
     });
   }
 
@@ -250,7 +267,7 @@ export function appendBenchResults(results, homeDir) {
   mkdirSync(homeDir, { recursive: true });
   const file = join(homeDir, 'benchmarks.jsonl');
   for (const r of results) {
-    if (r.providerUnavailable) continue;
+    if (r.providerUnavailable || r.timedOut) continue;
     appendFileSync(file, JSON.stringify(r) + '\n');
   }
 }
@@ -271,7 +288,9 @@ export function compareBench(homeDir) {
   for (const entry of parsed) {
     const suite = entry.suite ?? 'all';
     const hardwareTier = deriveHardwareTier(entry.hardware);
-    const key = `${entry.model}|||${suite}|||${hardwareTier}`;
+    const hw = entry.hardware ?? {};
+    const hwKey = `${hw.cpus ?? '?'}c-${hw.totalMemMb ?? '?'}mb`;
+    const key = `${entry.model}|||${suite}|||${hardwareTier}|||${hwKey}`;
     const existing = groups.get(key);
     if (!existing || entry.timestamp > existing.timestamp) {
       groups.set(key, { ...entry, suite, hardwareTier });

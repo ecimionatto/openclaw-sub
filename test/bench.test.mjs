@@ -141,7 +141,7 @@ test("blind-review grader — invalid JSON fails", () => {
 // ── Summary grader ─────────────────────────────────────────────────────────────
 
 test("baton-summary grader — good summary passes", () => {
-  const output = "JWT auth done, refresh complete. Remaining: rate limit /login, integration tests.";
+  const output = "Bench command implemented with JSONL persistence. Remaining: wire cloud providers, add CLI tests.";
   assert.ok(TASKS["baton-summary"].grade(output).pass);
 });
 
@@ -165,9 +165,14 @@ test("baton-summary grader — missing key terms fails", () => {
 });
 
 test("baton-summary grader — only completed terms fails", () => {
-  const r = TASKS["baton-summary"].grade("Authentication implemented and completed.");
+  const r = TASKS["baton-summary"].grade("Bench command implemented and completed successfully.");
   assert.ok(!r.pass);
   assert.ok(r.reason.includes("missing remaining"));
+});
+
+test("baton-summary grader — unrelated implementation text fails", () => {
+  const r = TASKS["baton-summary"].grade("Implemented the benchmark provider tests successfully.");
+  assert.ok(!r.pass);
 });
 
 // ── runBench ───────────────────────────────────────────────────────────────────
@@ -208,7 +213,7 @@ test("runBench — stub provider, all tasks pass", async () => {
         return Promise.resolve("function sumPositive(arr) { return arr.reduce((a, x) => x > 0 ? a + x : a, 0); }");
       if (prompt.includes("divide(a, b)"))
         return Promise.resolve(JSON.stringify({ verdict: "FIX", reason: "division by zero when b is 0" }));
-      return Promise.resolve("Auth and rate limiting completed. Integration tests and deploy still need to be done.");
+      return Promise.resolve("Bench command and compare table completed. Cloud provider wiring and CLI tests still need to be done.");
     };
     const results = await runBench({ models: ["stub-model"], suite: "all", homeDir: home, provider });
     assert.equal(results.length, 1);
@@ -288,7 +293,7 @@ test("appendBenchResults / loadBenchResults — round-trip", async () => {
         return Promise.resolve("function sumPositive(arr) { return arr.reduce((a,x)=>x>0?a+x:a,0); }");
       if (prompt.includes("divide(a, b)"))
         return Promise.resolve(JSON.stringify({ verdict: "FIX", reason: "div zero" }));
-      return Promise.resolve("JWT done, rate limit /login, add tests.");
+      return Promise.resolve("Bench command done with JSONL persist. Still need: wire providers, add tests.");
     };
     const results = await runBench({ models: ["m1"], suite: "all", homeDir: home, provider });
     appendBenchResults(results, home);
@@ -478,53 +483,110 @@ test("bench compare --json — empty when no benchmarks file", () => {
   }
 });
 
-// ── CLI bench --json subprocess tests ─────────────────────────────────────────
+// ── CLI bench --json subprocess tests (deterministic stubs) ───────────────────
 
-test("bench --json — CLI output is valid JSON or reports provider error", () => {
+function makeStubBin(dir, name, exitCode, stdout) {
+  const bin = path.join(dir, name);
+  fs.writeFileSync(bin, `#!/bin/sh\nprintf '%s' ${JSON.stringify(stdout)}\nexit ${exitCode}\n`);
+  fs.chmodSync(bin, 0o755);
+  return bin;
+}
+
+test("bench --json — stub provider succeeds, persists scores, JSON is valid", () => {
   const home = tmpHome();
+  const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stub-"));
   try {
-    const result = spawnSync("node", [BIN_PATH, "bench", "--models", "ollama/stub", "--suite", "triage", "--json"], {
-      env: { ...process.env, CLAWSUB_HOME: home },
-      encoding: "utf8",
-      timeout: 15000,
+    fs.mkdirSync(home, { recursive: true });
+    // A stub `claude` binary that returns a valid triage-json response
+    const triageResp = JSON.stringify({
+      error: "Cannot read properties of undefined (reading 'id')",
+      file: "src/processor.mjs", line: 42, type: "TypeError",
     });
-    if (result.status === 0) {
-      let arr;
-      assert.doesNotThrow(() => { arr = JSON.parse(result.stdout); }, "stdout must be valid JSON on success");
-      assert.ok(Array.isArray(arr), "output must be an array");
-      if (arr.length > 0) {
-        assert.equal(arr[0].model, "ollama/stub");
-        assert.equal(arr[0].suite, "triage");
-        assert.ok(typeof arr[0].passRate === "number", "passRate must be a number");
-        assert.ok(Array.isArray(arr[0].tasks), "tasks must be an array");
+    makeStubBin(stubDir, "claude", 0, triageResp);
+    const result = spawnSync(
+      "node",
+      [BIN_PATH, "bench", "--models", "claude/stub-model", "--suite", "triage", "--json"],
+      {
+        env: { ...process.env, CLAWSUB_HOME: home, PATH: `${stubDir}:${process.env.PATH}` },
+        encoding: "utf8",
+        timeout: 15000,
       }
-    } else {
-      assert.ok(
-        result.stderr.includes("unavailable") || result.stderr.includes("Error") || result.stderr.includes("ECONNREFUSED"),
-        `expected provider-error message in stderr, got: ${result.stderr}`
-      );
-    }
+    );
+    assert.equal(result.status, 0, `CLI exited ${result.status}: ${result.stderr}`);
+    let arr;
+    assert.doesNotThrow(() => { arr = JSON.parse(result.stdout); }, "stdout must be valid JSON");
+    assert.ok(Array.isArray(arr) && arr.length === 1, "output must be array with one entry");
+    assert.equal(arr[0].model, "claude/stub-model");
+    assert.equal(arr[0].suite, "triage");
+    assert.ok(typeof arr[0].passRate === "number", "passRate must be a number");
+    assert.ok(Array.isArray(arr[0].tasks), "tasks must be an array");
+    // Scores must be persisted
+    const persisted = fs.existsSync(path.join(home, "benchmarks.jsonl"));
+    assert.ok(persisted, "benchmarks.jsonl must be written after a successful run");
+    const lines = fs.readFileSync(path.join(home, "benchmarks.jsonl"), "utf8").trim().split("\n").filter(Boolean);
+    assert.equal(lines.length, 1, "one entry should be persisted");
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(stubDir, { recursive: true, force: true });
   }
 });
 
-test("bench --json — unavailable provider reports actionable error", () => {
+test("bench --json — failing stub provider reports error, persists no scores", () => {
   const home = tmpHome();
+  const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stub-"));
   try {
-    const result = spawnSync("node", [BIN_PATH, "bench", "--models", "ollama/no-such-model-xyzzy-99999", "--suite", "triage", "--json"], {
-      env: { ...process.env, CLAWSUB_HOME: home },
-      encoding: "utf8",
-      timeout: 15000,
-    });
-    if (result.status !== 0) {
-      assert.ok(
-        result.stderr.includes("unavailable") || result.stderr.includes("Error") || result.stderr.includes("ECONNREFUSED"),
-        `expected provider-error in stderr, got: ${result.stderr}`
-      );
+    fs.mkdirSync(home, { recursive: true });
+    makeStubBin(stubDir, "claude", 1, "");
+    const result = spawnSync(
+      "node",
+      [BIN_PATH, "bench", "--models", "claude/bad-model", "--suite", "triage", "--json"],
+      {
+        env: { ...process.env, CLAWSUB_HOME: home, PATH: `${stubDir}:${process.env.PATH}` },
+        encoding: "utf8",
+        timeout: 15000,
+      }
+    );
+    assert.notEqual(result.status, 0, "CLI should exit non-zero when provider fails");
+    assert.ok(
+      result.stderr.includes("unavailable") || result.stderr.includes("Error"),
+      `expected provider-error message in stderr, got: ${result.stderr}`
+    );
+    const benchFile = path.join(home, "benchmarks.jsonl");
+    if (fs.existsSync(benchFile)) {
+      const lines = fs.readFileSync(benchFile, "utf8").trim().split("\n").filter(Boolean);
+      assert.equal(lines.length, 0, "no scores should be persisted when provider fails");
     }
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(stubDir, { recursive: true, force: true });
+  }
+});
+
+test("bench (human-readable) — stub provider displays task result lines", () => {
+  const home = tmpHome();
+  const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-stub-"));
+  try {
+    fs.mkdirSync(home, { recursive: true });
+    const triageResp = JSON.stringify({
+      error: "Cannot read properties of undefined (reading 'id')",
+      file: "src/processor.mjs", line: 42, type: "TypeError",
+    });
+    makeStubBin(stubDir, "claude", 0, triageResp);
+    const result = spawnSync(
+      "node",
+      [BIN_PATH, "bench", "--models", "claude/stub-model", "--suite", "triage"],
+      {
+        env: { ...process.env, CLAWSUB_HOME: home, PATH: `${stubDir}:${process.env.PATH}` },
+        encoding: "utf8",
+        timeout: 15000,
+      }
+    );
+    assert.equal(result.status, 0, `CLI exited ${result.status}: ${result.stderr}`);
+    assert.ok(result.stdout.includes("claude/stub-model"), "output should include model name");
+    assert.ok(result.stdout.includes("triage-json"), "output should include task id");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(stubDir, { recursive: true, force: true });
   }
 });
 
