@@ -2130,17 +2130,60 @@ async function callOllamaProvider(model, prompt, signal) {
   return json.response ?? "";
 }
 
+async function callLocalOpenaiProvider(model, prompt, signal) {
+  const base = process.env.CLAWSUB_LOCAL_OPENAI_URL ?? "http://127.0.0.1:1234";
+  const res = await fetch(`${base}/v1/chat/completions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], stream: false }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`local-openai HTTP ${res.status}: ${await res.text().catch(() => "")}`);
+  const json = await res.json();
+  return json.choices?.[0]?.message?.content ?? "";
+}
+
+async function callCliBenchProvider(binary, modelArg, prompt) {
+  const { spawnSync: spawnS } = await import("node:child_process");
+  const args = modelArg ? ["--model", modelArg, "-p", prompt] : ["-p", prompt];
+  const r = spawnS(binary, args, { encoding: "utf8", timeout: 120000 });
+  if (r.error) throw new Error(`${binary} not installed: ${r.error.message}`);
+  if (r.status !== 0) throw new Error(`${binary} exited ${r.status}: ${(r.stderr ?? "").slice(0, 200)}`);
+  return (r.stdout ?? "").trim();
+}
+
 function makeBenchCliProvider() {
   return async (modelId, prompt, signal) => {
-    const provider = modelId.split("/")[0];
+    const slash = modelId.indexOf("/");
+    const provider = slash !== -1 ? modelId.slice(0, slash) : modelId;
+    const modelPart = slash !== -1 ? modelId.slice(slash + 1) : "";
     if (provider === "ollama") {
-      const model = modelId.slice("ollama/".length);
-      return callOllamaProvider(model, prompt, signal).catch((e) => {
+      return callOllamaProvider(modelPart, prompt, signal).catch((e) => {
         throw new Error(`Ollama provider unavailable for "${modelId}": ${e.message}`);
       });
     }
+    if (provider === "local-openai") {
+      return callLocalOpenaiProvider(modelPart, prompt, signal).catch((e) => {
+        throw new Error(`local-openai provider unavailable for "${modelId}": ${e.message}`);
+      });
+    }
+    if (provider === "claude") {
+      return callCliBenchProvider("claude", modelPart || null, prompt).catch((e) => {
+        throw new Error(`claude provider unavailable for "${modelId}": ${e.message}`);
+      });
+    }
+    if (provider === "codex") {
+      return callCliBenchProvider("codex", modelPart || null, prompt).catch((e) => {
+        throw new Error(`codex provider unavailable for "${modelId}": ${e.message}`);
+      });
+    }
+    if (provider === "agy" || provider === "gemini") {
+      return callCliBenchProvider(provider, modelPart || null, prompt).catch((e) => {
+        throw new Error(`${provider} provider unavailable for "${modelId}": ${e.message}`);
+      });
+    }
     throw new Error(
-      `Provider "${provider}" is not configured. Use an ollama/<model> identifier or configure a subscription.`
+      `Provider "${provider}" is not configured for benchmarking. Supported: ollama, local-openai, claude, codex, agy, gemini.`
     );
   };
 }
@@ -2160,38 +2203,74 @@ async function cmdBench(flags, benchSubcmd, homeDir) {
       return;
     }
     console.log("clawsub bench compare\n");
-    console.log("Rank  Model                            Pass      Latency    Tier");
-    console.log("----  -------------------------------  --------  ---------  --------------");
+    console.log("Rank  Suite      Model                            Pass      Latency    Tier");
+    console.log("----  ---------  -------------------------------  --------  ---------  --------------");
     for (const r of rows) {
       const tier = r.isLocal ? `local/${r.hardwareTier ?? "unknown"}` : "cloud";
       const passStr = `${r.passCount}/${r.totalTasks} (${Math.round(r.passRate * 100)}%)`;
       console.log(
-        `${String(r.rank).padStart(4)}  ${r.model.slice(0, 31).padEnd(31)}  ${passStr.padEnd(8)}  ${(r.totalLatencyMs + "ms").padEnd(9)}  ${tier}`
+        `${String(r.rank).padStart(4)}  ${(r.suite ?? "").slice(0, 9).padEnd(9)}  ${r.model.slice(0, 31).padEnd(31)}  ${passStr.padEnd(8)}  ${(r.totalLatencyMs + "ms").padEnd(9)}  ${tier}`
       );
     }
     return;
   }
 
   const modelsArg = typeof flags.models === "string" ? flags.models : "";
-  const models = modelsArg ? modelsArg.split(",").map((m) => m.trim()).filter(Boolean) : ["ollama/llama3.2"];
-  const suite = typeof flags.suite === "string" ? flags.suite : "all";
-  const timeoutMs = typeof flags.timeout === "string" ? parseInt(flags.timeout, 10) || 30000 : 30000;
+  const rawModels = modelsArg ? modelsArg.split(",").map((m) => m.trim()).filter(Boolean) : ["ollama/llama3.2"];
 
+  for (const m of rawModels) {
+    const slash = m.indexOf("/");
+    if (slash === -1 || slash === 0 || slash === m.length - 1) {
+      console.error(`Error: invalid model identifier "${m}". Must be provider/model (e.g. ollama/llama3.2).`);
+      process.exit(1);
+    }
+  }
+
+  const suite = typeof flags.suite === "string" ? flags.suite : "all";
+
+  let timeoutMs = 30000;
+  if (flags.timeout !== undefined) {
+    const raw = String(flags.timeout);
+    if (!/^\d+$/.test(raw)) {
+      console.error(`Error: --timeout must be a positive integer (milliseconds), got "${raw}".`);
+      process.exit(1);
+    }
+    timeoutMs = parseInt(raw, 10);
+    if (timeoutMs <= 0) {
+      console.error(`Error: --timeout must be greater than 0, got ${timeoutMs}.`);
+      process.exit(1);
+    }
+  }
+
+  const models = rawModels;
   const provider = makeBenchCliProvider();
 
   if (!json) console.log(`Running bench: suite=${suite} models=${models.join(",")} timeout=${timeoutMs}ms\n`);
 
   const results = await runBench({ models, suite, timeoutMs, homeDir, provider });
-  appendBenchResults(results, homeDir);
+
+  const unavailable = results.filter((r) => r.providerUnavailable);
+  const scored = results.filter((r) => !r.providerUnavailable);
+
+  if (unavailable.length > 0) {
+    for (const r of unavailable) {
+      console.error(`Error: provider unavailable for "${r.model}": ${r.providerError ?? "unreachable"}`);
+    }
+    if (scored.length === 0) {
+      process.exit(1);
+    }
+  }
+
+  appendBenchResults(scored, homeDir);
 
   if (json) {
-    console.log(JSON.stringify(results, null, 2));
+    console.log(JSON.stringify(scored, null, 2));
   } else {
-    for (const r of results) {
+    for (const r of scored) {
       console.log(`Model: ${r.model}  ${r.passCount}/${r.totalTasks} passed (${Math.round(r.passRate * 100)}%)  latency=${r.totalLatencyMs}ms`);
       for (const t of r.tasks) {
-        const icon = t.pass ? "✓" : "✗";
-        const detail = t.pass ? "" : ` (${t.reason ?? t.error ?? "fail"})`;
+        const icon = t.passed ? "✓" : "✗";
+        const detail = t.passed ? "" : ` (${t.reason ?? t.error ?? "fail"})`;
         console.log(`  ${icon} ${t.taskId} ${t.latencyMs}ms${detail}`);
       }
     }

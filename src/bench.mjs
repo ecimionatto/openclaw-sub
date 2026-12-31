@@ -1,4 +1,4 @@
-import { createContext, runInNewContext } from 'node:vm';
+import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import os from 'node:os';
@@ -39,23 +39,34 @@ Example format: function sumPositive(arr) { ... }`,
         [[0, 0, 0], 0],
         [[5], 5],
       ];
+      const script = `
+${output}
+const cases = ${JSON.stringify(cases)};
+for (const [input, expected] of cases) {
+  const got = sumPositive(input);
+  if (got !== expected) {
+    process.stdout.write(JSON.stringify({pass:false,reason:'expected '+expected+', got '+got+' for input '+JSON.stringify(input)}));
+    process.exit(0);
+  }
+}
+process.stdout.write(JSON.stringify({pass:true,reason:'ok'}));
+`;
+      const result = spawnSync(process.execPath, ['-e', script], { timeout: 5000, encoding: 'utf8' });
+      if (result.error || result.status !== 0) {
+        const msg = result.stderr ? result.stderr.slice(0, 200) : (result.error?.message ?? 'execution failed');
+        return { pass: false, reason: msg };
+      }
       try {
-        const ctx = createContext({});
-        runInNewContext(output, ctx, { timeout: 2000 });
-        for (const [input, expected] of cases) {
-          const got = runInNewContext(`sumPositive(${JSON.stringify(input)})`, ctx, { timeout: 2000 });
-          if (got !== expected) return { pass: false, reason: `expected ${expected}, got ${got} for input ${JSON.stringify(input)}` };
-        }
-        return { pass: true, reason: 'ok' };
-      } catch (e) {
-        return { pass: false, reason: e.message };
+        return JSON.parse(result.stdout);
+      } catch {
+        return { pass: false, reason: `invalid grader output: ${result.stdout.slice(0, 100)}` };
       }
     },
   },
 
   'blind-review': {
     suite: 'review',
-    prompt: `Review the following JavaScript function for bugs. Output ONLY a JSON object: { "verdict": "FIX" | "OK", "reason": "<explanation>" }
+    prompt: `Review the following JavaScript function for bugs. Output ONLY a JSON object: { "verdict": "APPROVE" | "FIX", "reason": "<explanation>" }
 
 function divide(a, b) {
   return a / b;
@@ -64,29 +75,38 @@ function divide(a, b) {
       let obj;
       try { obj = JSON.parse(output.trim()); } catch { return { pass: false, reason: 'invalid JSON' }; }
       if (obj.verdict !== 'FIX')
-        return { pass: false, reason: 'FIX verdict required and reason must reference division by zero' };
+        return { pass: false, reason: 'FIX verdict required; must identify the division-by-zero defect' };
       const r = (obj.reason ?? '').toLowerCase();
-      const identified = r.includes('divis') || r.includes('zero') || r.includes('/ 0') ||
-        r.includes('infinity') || r.includes('nan') || r.includes('b === 0') || r.includes('b == 0');
-      if (!identified) return { pass: false, reason: 'reason must identify the division by zero defect' };
+      const identified = (r.includes('zero') || r.includes('nan') || r.includes('infinity') ||
+        r.includes('b === 0') || r.includes('b == 0') || r.includes('/ 0'));
+      if (!identified) return { pass: false, reason: 'reason must identify the division-by-zero defect' };
       return { pass: true, reason: 'ok' };
     },
   },
 
   'baton-summary': {
     suite: 'summary',
-    prompt: `Write a developer handoff summary for this project. Describe what has been completed and what still needs to be done. Keep it under 400 characters. Output only the summary text, no headers or labels.`,
+    prompt: `You are handed off a developer session for the openclaw-sub project.
+
+Known facts:
+- Project: openclaw-sub (clawsub) — CLI that runs OpenClaw on flat-rate AI subscriptions with $0 API bills
+- Completed this session: bench command (clawsub bench, clawsub bench compare) with JSONL persistence and hardware-tier ranking
+- Remaining: wire cloud provider adapters, add CLI validation tests, finalize compare table
+
+Write a developer handoff summary describing what has been completed and what still needs to be done. Keep it under 400 characters. Output only the summary text, no headers or labels.`,
     grade(output) {
       const text = output.trim();
       if (text.length === 0) return { pass: false, reason: 'empty output' };
       if (text.length >= 400) return { pass: false, reason: `too long (${text.length} chars, limit 399)` };
+      if (text.length < 40) return { pass: false, reason: `too short (${text.length} chars, minimum 40)` };
       const lower = text.toLowerCase();
       const hasCompleted =
-        lower.includes('complet') || lower.includes('done') || lower.includes('finish') ||
-        lower.includes('implement') || lower.includes('added') || lower.includes('built');
+        lower.includes('complet') || lower.includes('implement') || lower.includes('added') ||
+        lower.includes('built') || lower.includes('bench');
       const hasRemaining =
-        lower.includes('remain') || lower.includes('next') || lower.includes('todo') ||
-        lower.includes('need') || lower.includes('pending') || lower.includes('still');
+        lower.includes('remain') || lower.includes('todo') || lower.includes('need') ||
+        lower.includes('pending') || lower.includes('still') || lower.includes('wire') ||
+        lower.includes('provider') || lower.includes('test');
       if (!hasCompleted) return { pass: false, reason: 'missing completed work description' };
       if (!hasRemaining) return { pass: false, reason: 'missing remaining work description' };
       return { pass: true, reason: 'ok' };
@@ -153,6 +173,8 @@ export async function runBench({ models, suite = 'all', timeoutMs = 30000, homeD
     const taskResults = [];
     let passCount = 0;
     let totalLatencyMs = 0;
+    let providerUnavailable = false;
+    let providerError = null;
 
     for (const taskId of taskIds) {
       const task = TASKS[taskId];
@@ -160,6 +182,7 @@ export async function runBench({ models, suite = 'all', timeoutMs = 30000, homeD
       let output = null;
       let passed = false;
       let error = null;
+      let gradeReason = null;
       let timer;
       const abortController = new AbortController();
 
@@ -175,8 +198,19 @@ export async function runBench({ models, suite = 'all', timeoutMs = 30000, homeD
         ]);
         const gradeResult = task.grade(output);
         passed = gradeResult.pass;
+        gradeReason = gradeResult.reason;
       } catch (e) {
         error = e.message;
+        if (!providerUnavailable && (
+          e.message.includes('unavailable') ||
+          e.message.includes('not configured') ||
+          e.message.includes('ECONNREFUSED') ||
+          e.message.includes('not found') ||
+          e.message.includes('not installed')
+        )) {
+          providerUnavailable = true;
+          providerError = e.message;
+        }
       } finally {
         clearTimeout(timer);
       }
@@ -185,7 +219,13 @@ export async function runBench({ models, suite = 'all', timeoutMs = 30000, homeD
       totalLatencyMs += latencyMs;
       if (passed) passCount++;
 
-      taskResults.push({ taskId, passed, latencyMs, ...(error != null ? { error } : {}) });
+      taskResults.push({
+        taskId,
+        passed,
+        latencyMs,
+        ...(error != null ? { error } : {}),
+        ...(!passed && gradeReason && gradeReason !== 'ok' ? { reason: gradeReason } : {}),
+      });
     }
 
     results.push({
@@ -199,6 +239,7 @@ export async function runBench({ models, suite = 'all', timeoutMs = 30000, homeD
       tasks: taskResults,
       hardware,
       timestamp,
+      ...(providerUnavailable ? { providerUnavailable: true, providerError } : {}),
     });
   }
 
@@ -209,6 +250,7 @@ export function appendBenchResults(results, homeDir) {
   mkdirSync(homeDir, { recursive: true });
   const file = join(homeDir, 'benchmarks.jsonl');
   for (const r of results) {
+    if (r.providerUnavailable) continue;
     appendFileSync(file, JSON.stringify(r) + '\n');
   }
 }
@@ -228,10 +270,11 @@ export function compareBench(homeDir) {
   const groups = new Map();
   for (const entry of parsed) {
     const suite = entry.suite ?? 'all';
-    const key = `${entry.model}|||${suite}`;
+    const hardwareTier = deriveHardwareTier(entry.hardware);
+    const key = `${entry.model}|||${suite}|||${hardwareTier}`;
     const existing = groups.get(key);
     if (!existing || entry.timestamp > existing.timestamp) {
-      groups.set(key, { ...entry, suite });
+      groups.set(key, { ...entry, suite, hardwareTier });
     }
   }
 
@@ -262,7 +305,7 @@ export function compareBench(homeDir) {
         totalLatencyMs: entry.totalLatencyMs,
         isLocal: local,
         location: local ? 'local' : 'cloud',
-        hardwareTier: deriveHardwareTier(entry.hardware),
+        hardwareTier: entry.hardwareTier ?? deriveHardwareTier(entry.hardware),
         hardware: entry.hardware,
         timestamp: entry.timestamp,
       });
