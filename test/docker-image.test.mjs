@@ -389,7 +389,7 @@ describe("Dockerfile npm/apt cache cleanup", () => {
     const installBlock = runBlocks.find((b) => b.includes("npm install"));
     assert.ok(installBlock, "RUN block with npm install must exist");
     assert.ok(installBlock.includes("npm cache clean --force"), "npm cache clean --force must be in the same RUN block as npm install");
-    assert.ok(/rm\s+-rf\s+[^\n]*\/root\/\.npm/.test(installBlock), "rm -rf /root/.npm must be in the same RUN block as npm install");
+    assert.ok(/(?:^|\s)\/root\/\.npm(?:\s|;|&|$)/.test(installBlock), "rm -rf /root/.npm (exact path, not a prefix like /root/.npm-old) must be in the same RUN block as npm install");
   });
 
   it("npm install layer removes /tmp/* in the same RUN block", () => {
@@ -409,7 +409,7 @@ describe("Dockerfile npm/apt cache cleanup", () => {
       }
     }
     assert.ok(installBlock, "RUN block with npm install must exist");
-    assert.ok(/rm\s+-rf\s+[^\n]*\/tmp\//.test(installBlock), "rm -rf /tmp/* must be in the same RUN block as npm install");
+    assert.ok(/(?:^|\s)\/tmp\/\*(?:\s|;|&|$)/.test(installBlock), "rm -rf /tmp/* (exact glob, not a prefix like /tmp/foo) must be in the same RUN block as npm install");
   });
 
   it("every apt-get install layer removes /var/lib/apt/lists in the same RUN block", () => {
@@ -448,8 +448,8 @@ describe("cd.yml publish-docker version stamping", () => {
       "publish-docker job must have a step that stamps package.json using npm version --no-git-tag-version"
     );
     assert.ok(
-      /npm version\s+[^\n]*needs\.release\.outputs\.version/.test(stampStep),
-      "npm version must receive needs.release.outputs.version as its version argument, not a hardcoded value"
+      /npm\s+version\s+"?\$\{\{\s*needs\.release\.outputs\.version\s*\}\}"?[^\n]*--no-git-tag-version/.test(stampStep),
+      "npm version must receive ${{ needs.release.outputs.version }} directly as its version argument (not a comment or elsewhere)"
     );
   });
 
@@ -457,11 +457,11 @@ describe("cd.yml publish-docker version stamping", () => {
     const cd = read(".github/workflows/cd.yml");
     const jobIdx = cd.indexOf("publish-docker:");
     const jobSection = cd.slice(jobIdx);
-    const stampIdx = jobSection.indexOf("npm version");
+    const stampMatch = /npm\s+version\s+"?\$\{\{\s*needs\.release\.outputs\.version\s*\}\}"?[^\n]*--no-git-tag-version/.exec(jobSection);
     const buildPushIdx = jobSection.indexOf("build-push-action");
-    assert.ok(stampIdx >= 0, "npm version stamp must exist in publish-docker");
+    assert.ok(stampMatch, "npm version must receive ${{ needs.release.outputs.version }} as version argument in publish-docker");
     assert.ok(buildPushIdx >= 0, "build-push-action must exist in publish-docker");
-    assert.ok(stampIdx < buildPushIdx, "version stamp step must appear before build-push-action");
+    assert.ok(stampMatch.index < buildPushIdx, "version stamp step must appear before build-push-action");
   });
 
   it("docker-image-qa verifies clawsub --version matches package.json version", () => {
@@ -492,8 +492,8 @@ describe("cd.yml publish-docker version stamping", () => {
       "docker-image-qa must capture clawsub --version docker output into OUTPUT variable"
     );
     assert.ok(
-      /\$OUTPUT[^\n]*\$EXPECTED|\$EXPECTED[^\n]*\$OUTPUT/.test(versionCheckSection),
-      "docker-image-qa must compare the captured $OUTPUT against $EXPECTED (not a self-comparison)"
+      /\[\s+[^\]]*\$OUTPUT[^\]]*\s!?=\s[^\]]*\$EXPECTED|\[\s+[^\]]*\$EXPECTED[^\]]*\s!?=\s[^\]]*\$OUTPUT/.test(versionCheckSection),
+      "docker-image-qa must compare $OUTPUT against $EXPECTED inside a [ ] test with = or != (not just an echo)"
     );
   });
 });
