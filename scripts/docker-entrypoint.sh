@@ -33,9 +33,9 @@ resolve_ollama_model_auto() {
 }
 
 has_subscription_auth() {
-  [ -d "${HOME:-/home/node}/.claude" ] || \
+  [ -f "${HOME:-/home/node}/.claude/.credentials.json" ] || \
   [ -f "${HOME:-/home/node}/.config/anthropic/credentials.json" ] || \
-  [ -d "${HOME:-/home/node}/.config/codex" ]
+  [ -f "${HOME:-/home/node}/.config/codex/auth.json" ]
 }
 
 warn_metered_api() {
