@@ -6606,6 +6606,58 @@ test("README Architecture Mermaid: both cooldown edges present and special-char 
   }
 });
 
+test("README Agentic Orchestration: Mermaid diagram and cadence table exist with quoted labels", () => {
+  const readme = fs.readFileSync(
+    fileURLToPath(new URL("../README.md", import.meta.url)),
+    "utf8"
+  );
+  const aoSection = readme.match(/^## Agentic Orchestration[^\n]*\n[\s\S]*?(?=\n## |\n# |$(?![\r\n]))/m)?.[0] ?? '';
+  assert.ok(aoSection, "README must have an ## Agentic Orchestration section");
+
+  const mermaidMatch = aoSection.match(/```mermaid\r?\n([\s\S]*?)```/);
+  assert.ok(mermaidMatch, "Agentic Orchestration section must contain a mermaid block");
+  const block = mermaidMatch[1];
+
+  for (const keyword of ["BACKLOG", "Work Loop", "Blind Reviewer", "Heartbeat", "Standup", "clawsub"]) {
+    assert.ok(block.includes(keyword), `Orchestration diagram must mention: ${keyword}`);
+  }
+
+  // Node labels with any special punctuation must use ["quoted"] syntax
+  const badNodes = [...block.matchAll(/\w+\[([^\]"[]+)\]/g)]
+    .map(m => m[1])
+    .filter(l => /[^a-zA-Z0-9 ]/.test(l));
+  assert.deepStrictEqual(badNodes, [],
+    `Node labels with special chars must be quoted with ["..."]: ${JSON.stringify(badNodes)}`);
+
+  // Edge labels with any special punctuation must be quoted
+  const edgeLabels = [...block.matchAll(/--?>?\s*\|([^|]+)\|/g)].map(m => m[1]);
+  for (const label of edgeLabels) {
+    const inner = label.replace(/^"|"$/g, '');
+    if (/[^a-zA-Z0-9 ]/.test(inner)) {
+      assert.ok(
+        label.startsWith('"') && label.endsWith('"'),
+        `Mermaid edge label with special chars must be quoted: |${label}|`
+      );
+    }
+  }
+
+  // Cadence table: extract table rows and verify header + 8 role data rows independently
+  const tableSectionMatch = aoSection.match(/### Roles[\s\S]*?(?=\n##|$)/);
+  assert.ok(tableSectionMatch, "Agentic Orchestration section must have a Roles/Cadence subsection");
+  const tableSection = tableSectionMatch[0];
+  const tableLines = tableSection.split('\n').filter(l => l.trim().startsWith('|'));
+  assert.ok(tableLines.length >= 2, "Cadence table must have at least a header row and separator");
+  const headerRow = tableLines[0];
+  for (const col of ["Role / Loop", "Core Tasks", "Ownership Boundary", "Cadence"]) {
+    assert.ok(headerRow.includes(col), `Cadence table header must include column: ${col}`);
+  }
+  const dataRows = tableLines.slice(1).filter(l => !/^\s*\|[\s|:-]+\|\s*$/.test(l));
+  assert.equal(dataRows.length, 8, `Cadence table must have exactly 8 role rows, found: ${dataRows.length}`);
+  for (const role of ["Orchestrator", "Work Loop", "Blind Reviewer", "Fix Worker", "Heartbeat", "Dogfood Soak", "Daily Standup", "Nightly Research"]) {
+    assert.ok(dataRows.some(r => r.includes(role)), `Cadence table data rows must include role: ${role}`);
+  }
+});
+
 test("compactBatonSession: condenses older turns into summary, keeps maxTurns verbatim", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-"));
   const store = { sessions: {} };
