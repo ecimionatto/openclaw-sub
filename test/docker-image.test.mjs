@@ -388,7 +388,7 @@ describe("Dockerfile npm/apt cache cleanup", () => {
     }
     const installBlock = runBlocks.find((b) => b.includes("npm install"));
     assert.ok(installBlock, "RUN block with npm install must exist");
-    assert.ok(installBlock.includes("npm cache clean"), "npm cache clean must be in the same RUN block as npm install");
+    assert.ok(installBlock.includes("npm cache clean --force"), "npm cache clean --force must be in the same RUN block as npm install");
     assert.ok(installBlock.includes("/root/.npm"), "rm /root/.npm must be in the same RUN block as npm install");
   });
 
@@ -441,13 +441,15 @@ describe("cd.yml publish-docker version stamping", () => {
     const jobIdx = cd.indexOf("publish-docker:");
     assert.ok(jobIdx >= 0, "publish-docker job must exist");
     const jobSection = cd.slice(jobIdx);
+    const steps = jobSection.split(/\n\s*- name:/);
+    const stampStep = steps.find((s) => s.includes("npm version") && s.includes("--no-git-tag-version"));
     assert.ok(
-      jobSection.includes("npm version") && jobSection.includes("--no-git-tag-version"),
-      "publish-docker job must stamp package.json with release version using npm version --no-git-tag-version"
+      stampStep,
+      "publish-docker job must have a step that stamps package.json using npm version --no-git-tag-version"
     );
     assert.ok(
-      jobSection.includes("needs.release.outputs.version"),
-      "publish-docker version stamp must use needs.release.outputs.version, not a hardcoded value"
+      stampStep.includes("needs.release.outputs.version"),
+      "the npm version stamp step must reference needs.release.outputs.version, not a hardcoded value"
     );
   });
 
@@ -480,6 +482,14 @@ describe("cd.yml publish-docker version stamping", () => {
     assert.ok(
       !versionCheckSection.includes("grep -qF"),
       "docker-image-qa must use exact version comparison, not grep -qF substring matching"
+    );
+    assert.ok(
+      versionCheckSection.includes("package.json"),
+      "docker-image-qa must derive expected version from package.json, not a hardcoded value"
+    );
+    assert.ok(
+      versionCheckSection.includes('"$EXPECTED"') || versionCheckSection.includes("= $EXPECTED"),
+      "docker-image-qa must compare docker output against EXPECTED variable using equality"
     );
   });
 });
