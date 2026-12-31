@@ -389,7 +389,7 @@ describe("Dockerfile npm/apt cache cleanup", () => {
     const installBlock = runBlocks.find((b) => b.includes("npm install"));
     assert.ok(installBlock, "RUN block with npm install must exist");
     assert.ok(installBlock.includes("npm cache clean --force"), "npm cache clean --force must be in the same RUN block as npm install");
-    assert.ok(installBlock.includes("/root/.npm"), "rm /root/.npm must be in the same RUN block as npm install");
+    assert.ok(/rm\s+-rf\s+[^\n]*\/root\/\.npm/.test(installBlock), "rm -rf /root/.npm must be in the same RUN block as npm install");
   });
 
   it("npm install layer removes /tmp/* in the same RUN block", () => {
@@ -409,7 +409,7 @@ describe("Dockerfile npm/apt cache cleanup", () => {
       }
     }
     assert.ok(installBlock, "RUN block with npm install must exist");
-    assert.ok(installBlock.includes("/tmp/"), "rm /tmp/* must be in the same RUN block as npm install");
+    assert.ok(/rm\s+-rf\s+[^\n]*\/tmp\//.test(installBlock), "rm -rf /tmp/* must be in the same RUN block as npm install");
   });
 
   it("every apt-get install layer removes /var/lib/apt/lists in the same RUN block", () => {
@@ -448,8 +448,8 @@ describe("cd.yml publish-docker version stamping", () => {
       "publish-docker job must have a step that stamps package.json using npm version --no-git-tag-version"
     );
     assert.ok(
-      stampStep.includes("needs.release.outputs.version"),
-      "the npm version stamp step must reference needs.release.outputs.version, not a hardcoded value"
+      /npm version\s+[^\n]*needs\.release\.outputs\.version/.test(stampStep),
+      "npm version must receive needs.release.outputs.version as its version argument, not a hardcoded value"
     );
   });
 
@@ -488,8 +488,12 @@ describe("cd.yml publish-docker version stamping", () => {
       "docker-image-qa must derive expected version from package.json, not a hardcoded value"
     );
     assert.ok(
-      versionCheckSection.includes('"$EXPECTED"') || versionCheckSection.includes("= $EXPECTED"),
-      "docker-image-qa must compare docker output against EXPECTED variable using equality"
+      /OUTPUT\s*=\s*\$\(docker[^\)]*clawsub --version/.test(versionCheckSection),
+      "docker-image-qa must capture clawsub --version docker output into OUTPUT variable"
+    );
+    assert.ok(
+      /\$OUTPUT[^\n]*\$EXPECTED|\$EXPECTED[^\n]*\$OUTPUT/.test(versionCheckSection),
+      "docker-image-qa must compare the captured $OUTPUT against $EXPECTED (not a self-comparison)"
     );
   });
 });
