@@ -484,16 +484,18 @@ describe("cd.yml publish-docker version stamping", () => {
       "docker-image-qa must use exact version comparison, not grep -qF substring matching"
     );
     assert.ok(
-      versionCheckSection.includes("package.json"),
-      "docker-image-qa must derive expected version from package.json, not a hardcoded value"
-    );
-    assert.ok(
       /OUTPUT\s*=\s*\$\(docker[^\)]*clawsub --version/.test(versionCheckSection),
       "docker-image-qa must capture clawsub --version docker output into OUTPUT variable"
     );
     assert.ok(
-      /\[\s+[^\]]*\$OUTPUT[^\]]*\s!?=\s[^\]]*\$EXPECTED|\[\s+[^\]]*\$EXPECTED[^\]]*\s!?=\s[^\]]*\$OUTPUT/.test(versionCheckSection),
-      "docker-image-qa must compare $OUTPUT against $EXPECTED inside a [ ] test with = or != (not just an echo)"
+      /EXPECTED=\$\(node\s+-p\s+[^\n]*package\.json[^\n]*\.version/.test(versionCheckSection) &&
+      (
+        /\$EXPECTED[^\n]*\]\s*\|\|/.test(versionCheckSection) ||
+        /!=\s*["']?\$EXPECTED/.test(versionCheckSection) ||
+        /["']?\$EXPECTED["']?[^\n]*!=/.test(versionCheckSection)
+      ) &&
+      versionCheckSection.includes("exit 1"),
+      "docker-image-qa must assign EXPECTED from package.json via node -p AND compare against captured output with mismatch triggering exit 1 (not an inverted [ ... = ... ] && { exit 1; })"
     );
   });
 });
