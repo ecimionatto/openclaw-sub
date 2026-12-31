@@ -33,6 +33,23 @@ export const OLLAMA_RAM_TIERS = [
   { minRamGb: 48, maxGb: Infinity, label: "large",        models: ["qwen3", "gemma4:26b", "llama3.1:70b"] },
 ];
 
+// RAM tiers for the local-open-weights zero-login preset.
+// Primary model (index 0) is selected by resolveOllamaModelAuto; secondary is a fallback for small-disk hosts.
+// CI/smoke default: smollm2:135m (always fits in any host).
+export const LOCAL_OPENWEIGHTS_RAM_TIERS = [
+  { maxGb: 8,        models: ["smollm2:135m", "qwen2.5-coder:1.5b"] },
+  { maxGb: 24,       models: ["qwen2.5-coder:7b", "gemma4:e4b"] },
+  { maxGb: 64,       models: ["qwen2.5-coder:14b", "gemma4:26b"] },
+  { maxGb: Infinity, models: ["qwen2.5-coder:32b"] },
+];
+
+// Picks the primary model for the given host RAM (GB), never exceeding available RAM.
+// Falls back to smollm2:135m as the universal CI/smoke default.
+export function resolveOllamaModelAuto(ramGb) {
+  const tier = LOCAL_OPENWEIGHTS_RAM_TIERS.find((t) => ramGb < t.maxGb);
+  return (tier ?? LOCAL_OPENWEIGHTS_RAM_TIERS[LOCAL_OPENWEIGHTS_RAM_TIERS.length - 1]).models[0];
+}
+
 // Named preset profiles with machine-readable metadata.
 // Each preset yields a chain + per-role config that init --preset can apply.
 export const PRESETS = {
@@ -109,6 +126,38 @@ export const PRESETS = {
           : [{ provider: primary.id, model: primary.strongModel }] },
         fix:          { chain: [...(primary ? [{ provider: primary.id, model: primary.fastModel ?? primary.strongModel }] : []), ...fallbackChain] },
         standup:      { chain: [...fallbackChain, ...(primary ? [{ provider: primary.id, model: primary.fastModel ?? primary.strongModel }] : [])] },
+      };
+    },
+  },
+
+  "local-open-weights": {
+    name: "local-open-weights",
+    description: "100% local, $0/month open-weights starter. No login required. Auto-selects the best Ollama or OpenAI-compatible local model for host RAM. Privacy-first.",
+    supportedProviders: ["ollama", "local-openai"],
+    minProviders: 1,
+    independentQuotaPools: false,
+    localFallback: true,
+    buildRoles(providers, ollamaModel, opts = {}) {
+      const ollama = providers.find(p => p.id === "ollama");
+      const localOpenAI = providers.find(p => p.id === "local-openai");
+      const local = ollama ?? localOpenAI;
+      if (!local) return {};
+      let model;
+      if (local.id === "ollama") {
+        const envModel = process.env.CLAWSUB_OLLAMA_MODEL;
+        const isExplicitAuto = envModel === "auto";
+        const autoResolved = isExplicitAuto ? resolveOllamaModelAuto(effectiveLocalRamBudget(opts)) : (envModel || null);
+        model = isExplicitAuto ? autoResolved : (ollamaModel ?? autoResolved ?? local.strongModel ?? local.fastModel ?? "smollm2:135m");
+      } else {
+        model = local.strongModel ?? local.fastModel ?? "default";
+      }
+      const chain = [{ provider: local.id, model }];
+      return {
+        orchestrator: { chain },
+        worker:       { chain },
+        reviewer:     { chain },
+        fix:          { chain },
+        standup:      { chain },
       };
     },
   },

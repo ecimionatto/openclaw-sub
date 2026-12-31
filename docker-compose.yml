@@ -14,10 +14,14 @@ services:
       - "host.docker.internal:host-gateway"
     environment:
       CLAWSUB_HOME: /home/node/.clawsub
-      # Local Ollama: set CLAWSUB_DEFAULT_LOCAL=1 and run --profile local
+      # Local open-weights: set CLAWSUB_DEFAULT_LOCAL=1 and run --profile local (Ollama)
+      # or set CLAWSUB_LOCAL_OPENAI_URL for any OpenAI-compatible local server.
       OLLAMA_HOST: ${OLLAMA_HOST:-}
       CLAWSUB_DEFAULT_LOCAL: ${CLAWSUB_DEFAULT_LOCAL:-0}
+      # CLAWSUB_OLLAMA_MODEL=auto selects best model for host RAM automatically.
       CLAWSUB_OLLAMA_MODEL: ${CLAWSUB_OLLAMA_MODEL:-smollm2:135m}
+      CLAWSUB_LOCAL_OPENAI_URL: ${CLAWSUB_LOCAL_OPENAI_URL:-}
+      CLAWSUB_LOCAL_OPENAI_ALLOW_REMOTE: ${CLAWSUB_LOCAL_OPENAI_ALLOW_REMOTE:-0}
       # Telegram notifications (optional) — see: clawsub telegram setup
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
