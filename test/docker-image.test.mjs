@@ -490,12 +490,10 @@ describe("cd.yml publish-docker version stamping", () => {
     assert.ok(
       /EXPECTED=\$\(node\s+-p\s+[^\n]*package\.json[^\n]*\.version/.test(versionCheckSection) &&
       (
-        /\$EXPECTED[^\n]*\]\s*\|\|/.test(versionCheckSection) ||
-        /!=\s*["']?\$EXPECTED/.test(versionCheckSection) ||
-        /["']?\$EXPECTED["']?[^\n]*!=/.test(versionCheckSection)
-      ) &&
-      versionCheckSection.includes("exit 1"),
-      "docker-image-qa must assign EXPECTED from package.json via node -p AND compare against captured output with mismatch triggering exit 1 (not an inverted [ ... = ... ] && { exit 1; })"
+        /\[[^\]]*\$OUTPUT[^\]]*(?<!=)=(?!=)[^\]]*\$EXPECTED[^\]]*\]\s*\|\|[^\n]*exit\s+1/.test(versionCheckSection) ||
+        /if\s+\[[^\]]*\$OUTPUT[^\]]*!=\s*"?\$EXPECTED[^\]]*\][^;]*;\s*then[\s\S]*?exit\s+1[\s\S]*?fi/.test(versionCheckSection)
+      ),
+      "docker-image-qa must assign EXPECTED from package.json AND compare OUTPUT=EXPECTED with || exit 1, or OUTPUT!=EXPECTED with then...exit 1...fi (rejecting inverted operators)"
     );
   });
 });
