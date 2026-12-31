@@ -2152,11 +2152,24 @@ function getCliBenchArgs(provider, modelPart, prompt) {
   return modelPart ? ["--model", modelPart, "-p", prompt] : ["-p", prompt];
 }
 
+function resolveWindowsBinary(name) {
+  const pathDirs = (process.env.PATH || "").split(path.delimiter);
+  const exts = (process.env.PATHEXT || ".EXE;.CMD;.BAT;.COM").toUpperCase().split(";");
+  for (const dir of pathDirs) {
+    for (const ext of exts) {
+      const full = path.join(dir.trim(), name + ext.toLowerCase());
+      try { fs.accessSync(full); return full; } catch {}
+    }
+  }
+  return name;
+}
+
 async function callCliBenchProvider(binary, provider, modelPart, prompt, signal) {
   const { spawn } = await import("node:child_process");
+  const resolved = process.platform === "win32" ? resolveWindowsBinary(binary) : binary;
   const args = getCliBenchArgs(provider, modelPart, prompt);
   return new Promise((resolve, reject) => {
-    const proc = spawn(binary, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const proc = spawn(resolved, args, { stdio: ["ignore", "pipe", "pipe"] });
     if (signal?.aborted) { proc.kill(); reject(new Error(`${binary} unavailable: aborted`)); return; }
     const onAbort = () => { proc.kill(); reject(new Error(`${binary} unavailable: aborted`)); };
     signal?.addEventListener("abort", onAbort, { once: true });

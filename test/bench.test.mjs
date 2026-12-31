@@ -486,6 +486,16 @@ test("bench compare --json — empty when no benchmarks file", () => {
 // ── CLI bench --json subprocess tests (deterministic stubs) ───────────────────
 
 function makeStubBin(dir, name, exitCode, stdout) {
+  if (process.platform === 'win32') {
+    const dataFile = path.join(dir, name + '.data.txt');
+    fs.writeFileSync(dataFile, stdout, 'utf8');
+    const cmdBin = path.join(dir, name + '.cmd');
+    fs.writeFileSync(
+      cmdBin,
+      `@echo off\nnode -e "process.stdout.write(require('fs').readFileSync(process.argv[1],'utf8'));process.exit(${exitCode});" "%~dp0${name}.data.txt"\n`
+    );
+    return cmdBin;
+  }
   const bin = path.join(dir, name);
   fs.writeFileSync(bin, `#!/bin/sh\nprintf '%s' ${JSON.stringify(stdout)}\nexit ${exitCode}\n`);
   fs.chmodSync(bin, 0o755);
@@ -507,7 +517,7 @@ test("bench --json — stub provider succeeds, persists scores, JSON is valid", 
       "node",
       [BIN_PATH, "bench", "--models", "claude/stub-model", "--suite", "triage", "--json"],
       {
-        env: { ...process.env, CLAWSUB_HOME: home, PATH: `${stubDir}:${process.env.PATH}` },
+        env: { ...process.env, CLAWSUB_HOME: home, PATH: `${stubDir}${path.delimiter}${process.env.PATH}` },
         encoding: "utf8",
         timeout: 15000,
       }
@@ -541,7 +551,7 @@ test("bench --json — failing stub provider reports error, persists no scores",
       "node",
       [BIN_PATH, "bench", "--models", "claude/bad-model", "--suite", "triage", "--json"],
       {
-        env: { ...process.env, CLAWSUB_HOME: home, PATH: `${stubDir}:${process.env.PATH}` },
+        env: { ...process.env, CLAWSUB_HOME: home, PATH: `${stubDir}${path.delimiter}${process.env.PATH}` },
         encoding: "utf8",
         timeout: 15000,
       }
@@ -576,7 +586,7 @@ test("bench (human-readable) — stub provider displays task result lines", () =
       "node",
       [BIN_PATH, "bench", "--models", "claude/stub-model", "--suite", "triage"],
       {
-        env: { ...process.env, CLAWSUB_HOME: home, PATH: `${stubDir}:${process.env.PATH}` },
+        env: { ...process.env, CLAWSUB_HOME: home, PATH: `${stubDir}${path.delimiter}${process.env.PATH}` },
         encoding: "utf8",
         timeout: 15000,
       }
