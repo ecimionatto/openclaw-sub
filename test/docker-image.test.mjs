@@ -392,7 +392,7 @@ describe("Dockerfile npm/apt cache cleanup", () => {
     assert.ok(installBlock.includes("/root/.npm"), "rm /root/.npm must be in the same RUN block as npm install");
   });
 
-  it("removes /var/lib/apt/lists in the same RUN layer as npm install", () => {
+  it("npm install layer removes /tmp/* in the same RUN block", () => {
     const df = read("Dockerfile");
     const lines = df.split("\n");
     let block = null;
@@ -408,7 +408,30 @@ describe("Dockerfile npm/apt cache cleanup", () => {
         block = null;
       }
     }
-    assert.ok(installBlock && installBlock.includes("/var/lib/apt/lists"), "rm /var/lib/apt/lists must be in the same RUN block as npm install");
+    assert.ok(installBlock, "RUN block with npm install must exist");
+    assert.ok(installBlock.includes("/tmp/"), "rm /tmp/* must be in the same RUN block as npm install");
+  });
+
+  it("every apt-get install layer removes /var/lib/apt/lists in the same RUN block", () => {
+    const df = read("Dockerfile");
+    const lines = df.split("\n");
+    const runBlocks = [];
+    let block = null;
+    for (const line of lines) {
+      if (/^RUN /.test(line)) {
+        block = line;
+      } else if (block !== null) {
+        block += "\n" + line;
+      }
+      if (block !== null && !line.trimEnd().endsWith("\\")) {
+        runBlocks.push(block);
+        block = null;
+      }
+    }
+    const aptBlocks = runBlocks.filter((b) => b.includes("apt-get install"));
+    for (const b of aptBlocks) {
+      assert.ok(b.includes("/var/lib/apt/lists"), "every apt-get install RUN block must also rm /var/lib/apt/lists/");
+    }
   });
 });
 
@@ -421,6 +444,10 @@ describe("cd.yml publish-docker version stamping", () => {
     assert.ok(
       jobSection.includes("npm version") && jobSection.includes("--no-git-tag-version"),
       "publish-docker job must stamp package.json with release version using npm version --no-git-tag-version"
+    );
+    assert.ok(
+      jobSection.includes("needs.release.outputs.version"),
+      "publish-docker version stamp must use needs.release.outputs.version, not a hardcoded value"
     );
   });
 
@@ -443,8 +470,16 @@ describe("cd.yml publish-docker version stamping", () => {
     const versionCheckEnd = qaSection.indexOf("Smoke test - no baked secrets");
     const versionCheckSection = qaSection.slice(0, versionCheckEnd > 0 ? versionCheckEnd : undefined);
     assert.ok(
-      versionCheckSection.includes("EXPECTED") || versionCheckSection.includes("grep -qF"),
-      "docker-image-qa must verify clawsub --version matches expected version"
+      versionCheckSection.includes("clawsub --version"),
+      "docker-image-qa must run clawsub --version to retrieve the actual version"
+    );
+    assert.ok(
+      versionCheckSection.includes("exit 1"),
+      "docker-image-qa version check must exit 1 on mismatch"
+    );
+    assert.ok(
+      !versionCheckSection.includes("grep -qF"),
+      "docker-image-qa must use exact version comparison, not grep -qF substring matching"
     );
   });
 });
