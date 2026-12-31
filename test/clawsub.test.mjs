@@ -6625,7 +6625,7 @@ test("README Agentic Orchestration: Mermaid diagram and cadence table exist with
   // Node labels with any special punctuation must use ["quoted"] syntax
   const badNodes = [...block.matchAll(/\w+\[([^\]"[]+)\]/g)]
     .map(m => m[1])
-    .filter(l => /[^a-zA-Z0-9 _-]/.test(l));
+    .filter(l => /[^a-zA-Z0-9 ]/.test(l));
   assert.deepStrictEqual(badNodes, [],
     `Node labels with special chars must be quoted with ["..."]: ${JSON.stringify(badNodes)}`);
 
@@ -6633,7 +6633,7 @@ test("README Agentic Orchestration: Mermaid diagram and cadence table exist with
   const edgeLabels = [...block.matchAll(/--?>?\s*\|([^|]+)\|/g)].map(m => m[1]);
   for (const label of edgeLabels) {
     const inner = label.replace(/^"|"$/g, '');
-    if (/[^a-zA-Z0-9 _-]/.test(inner)) {
+    if (/[^a-zA-Z0-9 ]/.test(inner)) {
       assert.ok(
         label.startsWith('"') && label.endsWith('"'),
         `Mermaid edge label with special chars must be quoted: |${label}|`
