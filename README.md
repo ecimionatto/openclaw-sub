@@ -151,6 +151,44 @@ flowchart TD
 
 ---
 
+## Agentic Orchestration & Loops
+
+```mermaid
+flowchart TD
+    H["Human / Orchestrator"] -->|"priorities"| B["BACKLOG.md"]
+    B -->|"every 20 min"| WL["Work Loop"]
+    WL --> W["Worker (isolated worktree)"]
+    W --> PR["Pull Request"]
+    PR --> QG["Quality & Merge Gate"]
+    QG --> CI["CI / CD"]
+    CI -->|"pass"| BR["Blind Reviewer (cross-family)"]
+    BR -->|"APPROVE"| SM["Squash-merge & Release"]
+    BR -->|"FIX"| FW["Fix Worker (bounded loop)"]
+    FW -->|"revised PR"| QG
+    BR -->|"BLOCK"| H
+    CS["clawsub (failover & quota guardrails)"] -.->|"guards"| WL
+    CS -.->|"guards"| FW
+    HB["Heartbeat (every 30 min)"] -.-> CS
+    SOK["Dogfood Soak (4x / day)"] -.-> CS
+    STD["Daily Standup (08:30)"] -.-> H
+    NR["Nightly Research (21:00)"] -.-> B
+```
+
+### Roles, Tasks & Cadence
+
+| Role / Loop | Core Tasks | Ownership Boundary | Cadence |
+| :--- | :--- | :--- | :--- |
+| **Orchestrator** | Set priorities, triage backlog, approve BLOCKs | Writes to `BACKLOG.md`; final escalation authority | On demand |
+| **Work Loop / Worker** | Pick next task, open isolated worktree, implement, open PR | From backlog task pick to PR open; no merge authority | Every 20 min |
+| **Blind Reviewer** | Cross-family code review — APPROVE / FIX / BLOCK | Reviews only; never the same provider family as Worker | Per PR |
+| **Fix Worker** | Apply reviewer FIX notes in bounded retry loop | Same worktree as Worker; exits after max fix iterations | Per FIX cycle |
+| **Heartbeat** | Probe subscription health, rotate `clawsub` chain if needed | Subscription CLI layer; no code changes | Every 30 min |
+| **Dogfood Soak** | Run `clawsub` end-to-end against real tasks | Integration test; writes pass/fail to `BACKLOG.md` | 4× / day |
+| **Daily Standup** | Summarise overnight activity, surface blockers | Read-only report to Orchestrator | Daily 08:30 |
+| **Nightly Research** | Scrape release notes, benchmark new models, propose backlog items | Writes proposals to `BACKLOG.md`; no auto-merge | Daily 21:00 |
+
+---
+
 ## Context Baton
 
 **What the context baton provides:** a bounded text recap of the most recent turns across providers,

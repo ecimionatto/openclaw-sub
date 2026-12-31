@@ -6606,6 +6606,46 @@ test("README Architecture Mermaid: both cooldown edges present and special-char 
   }
 });
 
+test("README Agentic Orchestration: Mermaid diagram and cadence table exist with quoted labels", () => {
+  const readme = fs.readFileSync(
+    fileURLToPath(new URL("../README.md", import.meta.url)),
+    "utf8"
+  );
+  const aoSection = readme.match(/^## Agentic Orchestration[^\n]*\n[\s\S]*?(?=\n## |\n# |$(?![\r\n]))/m)?.[0] ?? '';
+  assert.ok(aoSection, "README must have an ## Agentic Orchestration section");
+
+  const mermaidMatch = aoSection.match(/```mermaid\r?\n([\s\S]*?)```/);
+  assert.ok(mermaidMatch, "Agentic Orchestration section must contain a mermaid block");
+  const block = mermaidMatch[1];
+
+  for (const keyword of ["BACKLOG", "Work Loop", "Blind Reviewer", "Heartbeat", "Standup", "clawsub"]) {
+    assert.ok(block.includes(keyword), `Orchestration diagram must mention: ${keyword}`);
+  }
+
+  // Node labels with parentheses/colons must use ["quoted"] syntax
+  const badNodes = [...block.matchAll(/\w+\[([^\]"[]+)\]/g)]
+    .map(m => m[1])
+    .filter(l => /[():]/.test(l));
+  assert.deepStrictEqual(badNodes, [],
+    `Node labels with parentheses/colons must be quoted with ["..."]: ${JSON.stringify(badNodes)}`);
+
+  // Edge labels with parentheses/colons must be quoted
+  const edgeLabels = [...block.matchAll(/--?>?\s*\|([^|]+)\|/g)].map(m => m[1]);
+  for (const label of edgeLabels) {
+    if (/[():]/.test(label)) {
+      assert.ok(
+        label.startsWith('"') && label.endsWith('"'),
+        `Mermaid edge label with special chars must be quoted: |${label}|`
+      );
+    }
+  }
+
+  // Cadence table must list all required roles
+  for (const role of ["Orchestrator", "Work Loop", "Blind Reviewer", "Fix Worker", "Heartbeat", "Dogfood Soak", "Daily Standup", "Nightly Research"]) {
+    assert.ok(aoSection.includes(role), `Cadence table must include role: ${role}`);
+  }
+});
+
 test("compactBatonSession: condenses older turns into summary, keeps maxTurns verbatim", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-compact-"));
   const store = { sessions: {} };
