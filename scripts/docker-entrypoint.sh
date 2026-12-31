@@ -6,6 +6,32 @@ CONFIG="$CLAWSUB_HOME/clawsub.json"
 
 first_run() { [ ! -f "$CONFIG" ]; }
 
+resolve_ollama_model_auto() {
+  local mem_avail_kb cg_max cg_current cg_avail_kb ram_kb
+  mem_avail_kb=$(grep -i 'MemAvailable' /proc/meminfo 2>/dev/null | awk '{print $2}' || echo "")
+  cg_max=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo "max")
+  cg_current=$(cat /sys/fs/cgroup/memory.current 2>/dev/null || echo "0")
+
+  if [ "$cg_max" != "max" ] && [ -n "$cg_max" ] && [ "$cg_max" -gt 0 ] 2>/dev/null; then
+    cg_avail_kb=$(( (cg_max - ${cg_current:-0}) / 1024 ))
+    if [ -n "${mem_avail_kb:-}" ] && [ "${mem_avail_kb:-0}" -gt 0 ] 2>/dev/null; then
+      ram_kb=$(( mem_avail_kb < cg_avail_kb ? mem_avail_kb : cg_avail_kb ))
+    else
+      ram_kb=$cg_avail_kb
+    fi
+  elif [ -n "${mem_avail_kb:-}" ] && [ "${mem_avail_kb:-0}" -gt 0 ] 2>/dev/null; then
+    ram_kb=$mem_avail_kb
+  else
+    ram_kb=4194304
+  fi
+  local ram_gb=$(( ram_kb / 1048576 ))
+  if   [ "$ram_gb" -ge 64 ]; then echo "qwen2.5-coder:32b"
+  elif [ "$ram_gb" -ge 24 ]; then echo "qwen2.5-coder:14b"
+  elif [ "$ram_gb" -ge 8  ]; then echo "qwen2.5-coder:7b"
+  else                             echo "smollm2:135m"
+  fi
+}
+
 has_subscription_auth() {
   [ -d "${HOME:-/home/node}/.claude" ] || \
   [ -f "${HOME:-/home/node}/.config/anthropic/credentials.json" ] || \
@@ -35,6 +61,10 @@ if first_run; then
     warn_metered_api
     write_config "api-keys"
     export CLAWSUB_ONBOARDING_MODE=api-keys
+  elif [ -n "${CLAWSUB_LOCAL_OPENAI_URL:-}" ]; then
+    write_config "local-openai"
+    export CLAWSUB_ONBOARDING_MODE=local-openai
+    echo "Local OpenAI-compatible mode: url=$CLAWSUB_LOCAL_OPENAI_URL"
   elif [ -n "${OLLAMA_HOST:-}" ] || [ "${CLAWSUB_DEFAULT_LOCAL:-0}" = "1" ]; then
     if has_subscription_auth; then
       echo "Subscription auth detected — using subscription CLI mode."
@@ -42,7 +72,12 @@ if first_run; then
       export CLAWSUB_ONBOARDING_MODE=subscription
     else
       export OLLAMA_HOST="${OLLAMA_HOST:-http://ollama:11434}"
-      export CLAWSUB_OLLAMA_MODEL="${CLAWSUB_OLLAMA_MODEL:-smollm2:135m}"
+      if [ "${CLAWSUB_OLLAMA_MODEL:-}" = "auto" ]; then
+        export CLAWSUB_OLLAMA_MODEL="$(resolve_ollama_model_auto)"
+        echo "CLAWSUB_OLLAMA_MODEL=auto → resolved to $CLAWSUB_OLLAMA_MODEL"
+      else
+        export CLAWSUB_OLLAMA_MODEL="${CLAWSUB_OLLAMA_MODEL:-smollm2:135m}"
+      fi
       write_config "local-ollama"
       export CLAWSUB_ONBOARDING_MODE=local-ollama
       echo "Local Ollama mode: host=$OLLAMA_HOST model=$CLAWSUB_OLLAMA_MODEL"
