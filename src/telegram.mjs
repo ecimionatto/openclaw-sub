@@ -68,28 +68,57 @@ async function fetchWithTimeout(url, opts, timeoutMs) {
   const tid = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...opts, signal: ctrl.signal });
-    const data = await res.json();
-    return { res, data };
+    let data, parseError;
+    try {
+      data = await res.json();
+    } catch (jsonErr) {
+      if (jsonErr.name === "AbortError") throw jsonErr;
+      parseError = true;
+    }
+    return { res, data, parseError };
   } finally {
     clearTimeout(tid);
   }
 }
 
-async function telegramRequest(method, body, { token, baseUrl = DEFAULT_BASE_URL, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+// sideEffecting=true: no retry; ambiguous transport failures return deliveryUnknown:true.
+// sideEffecting=false (default): retries up to MAX_RETRIES (safe for read-only methods).
+async function telegramRequest(method, body, { token, baseUrl = DEFAULT_BASE_URL, timeoutMs = DEFAULT_TIMEOUT_MS, sideEffecting = false }) {
   const url = `${baseUrl}/bot${token}/${method}`;
   let lastErr;
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+  const maxAttempts = sideEffecting ? 1 : MAX_RETRIES + 1;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      const { res, data } = await fetchWithTimeout(url, {
+      const { res, data, parseError } = await fetchWithTimeout(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        ...(sideEffecting ? { redirect: "error" } : {}),
       }, timeoutMs);
+      if (parseError) {
+        if (sideEffecting) return { ok: false, deliveryUnknown: true, description: "malformed server response" };
+        lastErr = new Error("malformed server response");
+        continue;
+      }
+      if (sideEffecting && typeof data?.ok !== "boolean") {
+        return { ok: false, deliveryUnknown: true, description: "ambiguous server response: missing ok field" };
+      }
+      if (sideEffecting && data.ok === true && (
+        data.result == null ||
+        typeof data.result !== "object" ||
+        !Number.isSafeInteger(data.result.message_id) ||
+        data.result.message_id <= 0
+      )) {
+        return { ok: false, deliveryUnknown: true, description: "ambiguous server response: ok:true without valid message_id" };
+      }
       if (!res.ok || !data.ok) {
         return { ok: false, status: res.status, description: redactText(data.description ?? "unknown error") };
       }
       return { ok: true, result: data.result };
     } catch (err) {
+      if (sideEffecting) {
+        return { ok: false, deliveryUnknown: true, description: redactText(err?.message ?? "fetch failed") };
+      }
       lastErr = err;
     }
   }
@@ -128,8 +157,12 @@ export async function sendTelegramMessage(token, chatId, text, {
   const body = { chat_id: chatId, text: safeText };
   if (parseMode) body.parse_mode = parseMode;
 
-  const res = await telegramRequest("sendMessage", body, { token, baseUrl, timeoutMs });
-  if (!res.ok) return { ok: false, description: res.description };
+  const res = await telegramRequest("sendMessage", body, { token, baseUrl, timeoutMs, sideEffecting: true });
+  if (!res.ok) {
+    const out = { ok: false, description: res.description };
+    if (res.deliveryUnknown) out.deliveryUnknown = true;
+    return out;
+  }
 
   if (dedupeKey !== undefined) {
     const state = loadState(homeDir);
