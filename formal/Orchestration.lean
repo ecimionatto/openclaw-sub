@@ -1,7 +1,7 @@
 /-!
 # Formal Orchestration & Safety Specification for openclaw-sub
 
-Zero-Mathlib, zero-sorry, zero-custom-axiom machine-verified specification of the
+Zero-Mathlib, fully-proved (no axiom shortcuts), machine-verified specification of the
 deterministic agentic loop control plane.  Designed for clean extraction to a
 standalone `verified-agent-loop` community repo.
 -/
