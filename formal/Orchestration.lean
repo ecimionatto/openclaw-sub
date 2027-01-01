@@ -95,12 +95,12 @@ theorem updateNth_forall {α : Type} (P : α → Prop)
     | zero =>
       simp only [updateNth, List.mem_cons] at hx
       cases hx with
-      | inl h => rw [← h]; exact hf a (List.mem_cons_self _ _)
+      | inl h => rw [h]; exact hf a (List.mem_cons_self _ _)
       | inr h  => exact hall x (List.mem_cons.mpr (Or.inr h))
     | succ n =>
       simp only [updateNth, List.mem_cons] at hx
       cases hx with
-      | inl h => rw [← h]; exact hall a (List.mem_cons_self _ _)
+      | inl h => rw [h]; exact hall a (List.mem_cons_self _ _)
       | inr h  =>
         exact ih n
           (fun y hy => hall y (List.mem_cons.mpr (Or.inr hy)))
@@ -264,7 +264,7 @@ theorem reserveWindowQuota (s : SystemState) (tid : Nat)
 /-- selectProvider with isPaid=true and no opt-in sets health to Cooldown, never Healthy. -/
 theorem noPaidApiFallback (s : SystemState) :
     (step s (Event.selectProvider true false)).provider.health = ProviderHealth.Cooldown := by
-  simp only [step, if_pos (And.intro rfl rfl)]
+  simp [step]
 
 -- ─── Theorem 7: Bounded-RSI Invariant Preservation ───────────────────────────
 
