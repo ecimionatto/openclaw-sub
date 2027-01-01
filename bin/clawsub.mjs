@@ -2111,7 +2111,7 @@ async function cmdTelegramTest(flags) {
 
   const result = await sendTelegramMessage(token, cfg.chatId, "clawsub Telegram test ping");
   if (!result.ok) {
-    if (json) { console.log(JSON.stringify({ ok: false, error: result.description })); } else { console.error(`Error: ${result.description}`); }
+    if (json) { console.log(JSON.stringify({ ok: false, deliveryUnknown: result.deliveryUnknown ?? false, error: result.description })); } else { console.error(`Error: ${result.description}`); }
     process.exit(1);
   }
   if (json) {
@@ -2351,7 +2351,7 @@ async function cmdNotify(flags) {
   const text = `[${event}] ${message}`;
   const result = await sendTelegramMessage(token, cfg.chatId, text, { dedupeKey, homeDir });
   if (!result.ok) {
-    if (json) { console.log(JSON.stringify({ ok: false, deduped: false, error: result.description })); } else { console.error(`Error: ${result.description}`); }
+    if (json) { console.log(JSON.stringify({ ok: false, deduped: false, deliveryUnknown: result.deliveryUnknown ?? false, error: result.description })); } else { console.error(`Error: ${result.description}`); }
     process.exit(1);
   }
   if (json) {

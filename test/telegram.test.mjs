@@ -322,6 +322,114 @@ test("patchOpenClawTelegram — creates openclaw.json and parent dir if missing"
   }
 });
 
+test("sendTelegramMessage — server accepts body then drops connection returns deliveryUnknown", async () => {
+  const homeDir = mkTmp();
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => { body += d; });
+    req.on("end", () => {
+      req.socket.destroy();
+    });
+  });
+  try {
+    const result = await sendTelegramMessage("123:tok", "987", "hello", { baseUrl, homeDir, timeoutMs: 3000 });
+    assert.equal(result.ok, false, "must return ok:false");
+    assert.equal(result.deliveryUnknown, true, "must set deliveryUnknown on dropped connection");
+    assert.ok(result.description, "must include description");
+  } finally {
+    server.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("sendTelegramMessage — timeout returns deliveryUnknown (not confirmed failure)", async () => {
+  const homeDir = mkTmp();
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    // Never send body — stalls until timeout
+  });
+  try {
+    const result = await sendTelegramMessage("123:tok", "987", "hello", { baseUrl, homeDir, timeoutMs: 300 });
+    assert.equal(result.ok, false, "must return ok:false on timeout");
+    assert.equal(result.deliveryUnknown, true, "timeout must be deliveryUnknown");
+  } finally {
+    server.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("sendTelegramMessage — malformed JSON response returns deliveryUnknown", async () => {
+  const homeDir = mkTmp();
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end("not { valid } json [[[");
+  });
+  try {
+    const result = await sendTelegramMessage("123:tok", "987", "hello", { baseUrl, homeDir });
+    assert.equal(result.ok, false, "must return ok:false");
+    assert.equal(result.deliveryUnknown, true, "malformed response must be deliveryUnknown");
+  } finally {
+    server.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("sendTelegramMessage — clean HTTP 400 is definitive failure (not deliveryUnknown)", async () => {
+  const homeDir = mkTmp();
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    res.writeHead(400, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: false, description: "Bad Request: chat not found" }));
+  });
+  try {
+    const result = await sendTelegramMessage("123:tok", "987", "hello", { baseUrl, homeDir });
+    assert.equal(result.ok, false, "must return ok:false");
+    assert.equal(result.deliveryUnknown, undefined, "HTTP 400 is definitive — must not set deliveryUnknown");
+    assert.ok(result.description);
+  } finally {
+    server.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("sendTelegramMessage — deliveryUnknown does not save dedupe state", async () => {
+  const homeDir = mkTmp();
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    // Never send body
+  });
+  try {
+    const result = await sendTelegramMessage("123:tok", "987", "hello", {
+      baseUrl, homeDir, timeoutMs: 300, dedupeKey: "unknown-event", dedupeState: "warning",
+    });
+    assert.equal(result.deliveryUnknown, true);
+    const stateFile = path.join(homeDir, ".clawsub", "telegram-state.json");
+    assert.equal(fs.existsSync(stateFile), false, "state file must NOT be written on unknown delivery");
+  } finally {
+    server.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("verifyTelegramBot — getMe retries on transient network failure", async () => {
+  let callCount = 0;
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    callCount++;
+    if (callCount < 2) {
+      req.socket.destroy();
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, result: { id: 1, username: "bot", is_bot: true } }));
+  });
+  try {
+    const result = await verifyTelegramBot("123456:validtoken", { baseUrl, timeoutMs: 3000 });
+    assert.equal(result.ok, true, "getMe must succeed after retry");
+    assert.ok(callCount >= 2, "must have retried");
+  } finally {
+    server.close();
+  }
+});
+
 test("patchOpenClawTelegram — fails on parse error (not silently empty)", () => {
   const homeDir = mkTmp();
   const openClawHome = path.join(homeDir, ".openclaw");
