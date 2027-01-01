@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const CHECKER = fileURLToPath(new URL('../scripts/check-windows-portability.mjs', import.meta.url));
 
 function runChecker(dir) {
-  return spawnSync('node', [CHECKER, '--dir', dir], { encoding: 'utf8' });
+  return spawnSync(process.execPath, [CHECKER, '--dir', dir], { encoding: 'utf8' });
 }
 
 function makeFixtureDir(files) {
@@ -25,8 +25,13 @@ function makeFixtureDir(files) {
 // Fixture content is assembled via concatenation so the anti-patterns do not
 // appear as single literal strings on a source line in this test file.
 
-// Pattern 1 fixture: URL .pathname anti-pattern — assembled via variables to avoid triggering this checker.
+// Pattern 1 fixture: URL .pathname anti-pattern.
+// urlBase and pathnameFixtureLine are spaced >2 lines apart so the checker's
+// 3-line window never sees both 'new URL(' and '.pathname' + 'path.join(' together.
 const urlBase = "new URL('../fixtures', import.meta.url)";
+
+
+
 const pathnameFixtureLine = `const p = path.join(${urlBase}` + `.pathname, 'foo.json');`;
 const URL_PATHNAME_FIXTURE = [
   "import path from 'node:path';",
@@ -34,13 +39,25 @@ const URL_PATHNAME_FIXTURE = [
   pathnameFixtureLine,
 ].join('\n');
 
-// Pattern 2 fixture: dynamic import with path.join — split similarly.
-const importCallPrefix = 'const mod = await import(';
-const pathJoinSuffix = "path.join(dir, 'plugin.mjs'));";
-const IMPORT_PATH_JOIN_FIXTURE = [
+// Pattern 2 fixture: generated ESM import specifier with path.join.
+// Split so that 'path' and '.join(' are on different lines in this source file,
+// preventing the checker's window from joining them into 'path.join('.
+const importFromPrefix = "import x from " + "${JSON.stringify(path";
+const importFromSuffix = ".join(dir, 'foo.mjs'))}" + "`";
+const IMPORT_FROM_FIXTURE = [
   "import path from 'node:path';",
   "const dir = '/some/dir';",
-  importCallPrefix + pathJoinSuffix,
+  "`" + importFromPrefix + importFromSuffix + ";",
+].join('\n');
+
+// Multiline dynamic import fixture: import( on one line, path.join( on the next.
+const importCallOpen = 'const mod = await import(';
+const pathJoinArg = "path.join(dir, 'plugin.mjs'));";
+const IMPORT_PATH_JOIN_MULTILINE_FIXTURE = [
+  "import path from 'node:path';",
+  "const dir = '/some/dir';",
+  importCallOpen,
+  "  " + pathJoinArg,
 ].join('\n');
 
 describe('check-windows-portability: clean code passes', () => {
@@ -51,6 +68,22 @@ describe('check-windows-portability: clean code passes', () => {
         "import path from 'node:path';",
         "const __dirname = path.dirname(fileURLToPath(import.meta.url));",
         "const mod = await import(new URL('../src/foo.mjs', import.meta.url).href);",
+      ].join('\n'),
+    });
+    try {
+      const r = runChecker(dir);
+      assert.equal(r.status, 0, `expected exit 0 but got:\n${r.stdout}\n${r.stderr}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('import-from with URL href is not flagged', () => {
+    const dir = makeFixtureDir({
+      'test/clean-import-from.test.mjs': [
+        "import path from 'node:path';",
+        "const href = new URL('./foo.mjs', import.meta.url).href;",
+        "const code = `import x from ${JSON.stringify(href)}`;",
       ].join('\n'),
     });
     try {
@@ -76,17 +109,46 @@ describe('check-windows-portability: url-pathname anti-pattern', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-});
 
-describe('check-windows-portability: import-path-join anti-pattern', () => {
-  it('detects the import-path-join anti-pattern and reports correct line number', () => {
+  it('url.pathname without filesystem path usage is not flagged', () => {
     const dir = makeFixtureDir({
-      'scripts/bad-import.mjs': IMPORT_PATH_JOIN_FIXTURE,
+      'test/safe-url-pathname.test.mjs': [
+        "const url = new URL('https://example.com/api/v1');",
+        "const segment = url.pathname.split('/')[2];",
+      ].join('\n'),
     });
     try {
       const r = runChecker(dir);
-      assert.notEqual(r.status, 0, 'expected non-zero exit for import-path-join pattern');
-      assert.match(r.stderr, /bad-import\.mjs:3/, 'should report line 3');
+      assert.equal(r.status, 0, `expected exit 0 but got:\n${r.stdout}\n${r.stderr}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('check-windows-portability: import-path-join anti-pattern', () => {
+  it('detects generated ESM import specifier with path.join and reports correct line number', () => {
+    const dir = makeFixtureDir({
+      'scripts/bad-import-from.mjs': IMPORT_FROM_FIXTURE,
+    });
+    try {
+      const r = runChecker(dir);
+      assert.notEqual(r.status, 0, 'expected non-zero exit for generated import-from pattern');
+      assert.match(r.stderr, /bad-import-from\.mjs:3/, 'should report line 3');
+      assert.match(r.stderr, /import-path-join/, 'should include pattern id');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('detects multiline dynamic import with path.join as direct argument and reports start line', () => {
+    const dir = makeFixtureDir({
+      'scripts/bad-import-multiline.mjs': IMPORT_PATH_JOIN_MULTILINE_FIXTURE,
+    });
+    try {
+      const r = runChecker(dir);
+      assert.notEqual(r.status, 0, 'expected non-zero exit for multiline import-path-join');
+      assert.match(r.stderr, /bad-import-multiline\.mjs:3/, 'should report line 3 (start of expression)');
       assert.match(r.stderr, /import-path-join/, 'should include pattern id');
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -97,7 +159,7 @@ describe('check-windows-portability: import-path-join anti-pattern', () => {
 describe('check-windows-portability: repo self-check', () => {
   it('the actual repo test/ and scripts/ directories pass cleanly', () => {
     const repoRoot = fileURLToPath(new URL('..', import.meta.url));
-    const r = spawnSync('node', [CHECKER, '--dir', repoRoot], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [CHECKER, '--dir', repoRoot], { encoding: 'utf8' });
     assert.equal(
       r.status, 0,
       `repo itself has Windows portability violations:\n${r.stderr}`,

@@ -326,7 +326,7 @@ for (const dir of [packDir, prefix, tmpHome, configuredHome, loopWorkspace, back
 // ── Windows portability static check ─────────────────────────────────────────
 section("Windows portability static check");
 const portabilityResult = spawnSync(
-  "node",
+  process.execPath,
   [path.join(ROOT, "scripts", "check-windows-portability.mjs")],
   { encoding: "utf8" },
 );

@@ -51,11 +51,10 @@ cat > "$TEST_HOME/clawsub.json" <<EOF
   "workspace": "/tmp",
   "quietWindows": [],
   "quotaReservationWindows": [],
-  "enableSessionBaton": false,
-  "providerOptions": {"ollama": {"numPredict": 50}}
+  "enableSessionBaton": false
 }
 EOF
-log "Config written: ollama-only chain with $MODEL (numPredict=50)"
+log "Config written: ollama-only chain with $MODEL"
 
 # --- 5. Run clawsub with a simple prompt (timeout guard) ---
 log "Running clawsub run with ollama provider..."
@@ -75,8 +74,7 @@ cat > "$TEST_HOME/clawsub.json" <<EOF
   "workspace": "/tmp",
   "quietWindows": [],
   "quotaReservationWindows": [],
-  "enableSessionBaton": false,
-  "providerOptions": {"ollama": {"numPredict": 50}}
+  "enableSessionBaton": false
 }
 EOF
 
@@ -105,8 +103,7 @@ cat > "$TEST_HOME/clawsub.json" <<EOF
   "workspace": "/tmp",
   "quietWindows": [],
   "quotaReservationWindows": [],
-  "enableSessionBaton": false,
-  "providerOptions": {"ollama": {"numPredict": 50}}
+  "enableSessionBaton": false
 }
 EOF
 log "Running doctor --probe for ollama..."

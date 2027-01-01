@@ -81,7 +81,7 @@ jobs:
           kill %1 2>/dev/null || true
 
       - name: Run live Ollama QA
-        timeout-minutes: 3
+        timeout-minutes: 2
         run: bash scripts/test-ollama-live.sh
 
   windows-portability:
