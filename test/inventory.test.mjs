@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   MODEL_STATUS,
@@ -884,7 +885,7 @@ test("buildAllInventory — both providers configured, probe count <= MAX_PROBE_
 test("CLI — model B request does not leak model A from prior request or persisted cache", () => {
   if (process.platform === "win32") return;
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clawsub-cli-seq-"));
-  const binPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../bin/clawsub.mjs");
+  const binPath = fileURLToPath(new URL("../bin/clawsub.mjs", import.meta.url));
   const env = { ...process.env, CLAWSUB_HOME: tmpHome, HOME: tmpHome };
   try {
     // First request: --model my-model-A

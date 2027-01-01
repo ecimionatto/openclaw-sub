@@ -84,6 +84,17 @@ jobs:
         timeout-minutes: 2
         run: bash scripts/test-ollama-live.sh
 
+  windows-portability:
+    name: Windows portability static check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node scripts/check-windows-portability.mjs
+      - run: node --test test/windows-portability.test.mjs
+
   cross-os-qa:
     name: Cross-OS QA (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
