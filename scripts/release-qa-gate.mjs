@@ -323,6 +323,19 @@ for (const dir of [packDir, prefix, tmpHome, configuredHome, loopWorkspace, back
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
 }
 
+// ── Windows portability static check ─────────────────────────────────────────
+section("Windows portability static check");
+const portabilityResult = spawnSync(
+  process.execPath,
+  [path.join(ROOT, "scripts", "check-windows-portability.mjs")],
+  { encoding: "utf8" },
+);
+if (portabilityResult.status === 0) {
+  pass("check-windows-portability.mjs: no violations");
+} else {
+  fail(`Windows portability violations found:\n${portabilityResult.stderr}`);
+}
+
 // ── Summary ───────────────────────────────────────────────────────────────────
 console.log("");
 if (failed) {
