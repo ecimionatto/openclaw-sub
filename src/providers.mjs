@@ -158,6 +158,16 @@ export const PROVIDERS = {
     loginHint: "ollama pull llama3.2",
     buildCommand(prompt, opts = {}) {
       const model = opts.model || "llama3.2";
+      const rawPredict = opts.numPredict ?? (process.env.CLAWSUB_OLLAMA_NUM_PREDICT ? Number(process.env.CLAWSUB_OLLAMA_NUM_PREDICT) : undefined);
+      const numPredict = Number.isInteger(rawPredict) && rawPredict > 0 ? rawPredict : undefined;
+      if (numPredict !== undefined) {
+        const host = (process.env.OLLAMA_HOST || "http://127.0.0.1:11434").replace(/\/$/, "");
+        return {
+          command: "node",
+          args: ["-e", buildOllamaRunScript(host, model, numPredict)],
+          input: prompt,
+        };
+      }
       return {
         command: "ollama",
         args: ["run", model, prompt],
@@ -251,6 +261,25 @@ function validateLocalOpenAIUrl(urlStr, allowRemote) {
         `Set allowRemote:true in entry config or CLAWSUB_LOCAL_OPENAI_ALLOW_REMOTE=1 to permit remote endpoints.`
     );
   }
+}
+
+function buildOllamaRunScript(host, model, numPredict) {
+  const generateUrl = JSON.stringify(host + "/api/generate");
+  const modelStr = JSON.stringify(model);
+  const numPredictStr = JSON.stringify(numPredict);
+  return (
+    `let p='';process.stdin.setEncoding('utf8');` +
+    `process.stdin.on('data',d=>p+=d);` +
+    `process.stdin.on('end',async()=>{` +
+    `const body=JSON.stringify({model:${modelStr},prompt:p.trim(),stream:false,options:{num_predict:${numPredictStr}}});` +
+    `try{const r=await fetch(${generateUrl},{method:'POST',headers:{'Content-Type':'application/json'},body,redirect:'error'});` +
+    `if(!r.ok)throw new Error('HTTP '+r.status);` +
+    `const j=await r.json();` +
+    `const txt=j.response||'';` +
+    `await new Promise(res=>process.stdout.write(txt,res));` +
+    `}catch(e){process.stderr.write(String(e));process.exit(1);}` +
+    `});`
+  );
 }
 
 function buildLocalOpenAIRunScript(baseUrl, model) {

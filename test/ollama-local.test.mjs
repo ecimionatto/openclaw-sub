@@ -144,6 +144,33 @@ test("routePrompt: claude quota error triggers ollama fallback and baton handoff
   assert.equal(ollamaAttempt.status, "ok", "ollama attempt status is ok");
 });
 
+test("routePrompt: ollama with numPredict in providerOptions uses node -e API script", () => {
+  const captured = [];
+  const capturingRunner = (spec) => {
+    captured.push(spec);
+    return { exitCode: 0, stdout: "pong", stderr: "", latencyMs: 5, error: null };
+  };
+
+  const result = routePrompt("hello", {
+    config: {
+      ...baseConfig([{ provider: "ollama", model: "smollm2:135m", optional: false }]),
+      providerOptions: { ollama: { numPredict: 50 } },
+    },
+    state: { providers: {} },
+    batonStore: {},
+    runner: capturingRunner,
+    detectBinary: () => ({ installed: true, binary: "ollama" }),
+  });
+
+  assert.equal(captured.length, 1, "exactly one provider invoked");
+  assert.equal(captured[0].command, "node", "numPredict path uses node -e");
+  assert.ok(captured[0].args[0] === "-e", "first arg is -e");
+  assert.ok(captured[0].args[1].includes("num_predict"), "script includes num_predict");
+  assert.ok(captured[0].args[1].includes("smollm2"), "script includes model name");
+  assert.ok(result.ok === true, `expected ok:true, got ${JSON.stringify(result)}`);
+  assert.equal(result.provider, "ollama");
+});
+
 test("probeProvider: ollama with fake runner returns success", () => {
   const fakeRunner = () => ({ exitCode: 0, stdout: "ok", stderr: "", latencyMs: 5, error: null });
   const result = probeProvider("ollama", {
