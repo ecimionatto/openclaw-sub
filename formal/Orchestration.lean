@@ -63,7 +63,7 @@ inductive Event where
 def stepTask (t : TaskState) (e : Event) : TaskState :=
   match e with
   | Event.FixAttempt _ =>
-    if t.fixAttempts < t.maxFix_placeholder then
+    if t.fixAttempts < maxFix_placeholder then
       { t with fixAttempts := t.fixAttempts + 1 }
     else
       { t with status := TaskStatus.Rescope }
@@ -209,11 +209,9 @@ theorem rsiInductivePreservation
     (s : SystemState)
     (hs : Invariant s) :
     Invariant (steps.foldl (· |> ·) s) := by
-  induction steps generalizing s with
+  induction steps generalizing s hallPreserving with
   | nil => exact hs
   | cons f rest ih =>
-    simp [List.foldl]
-    apply ih
-    · intro g hg
-      exact hallPreserving g (List.mem_cons_of_mem f hg)
-    · exact hallPreserving f (List.mem_cons_self f rest) s hs
+    exact ih (fun g hg => hallPreserving g (List.mem_cons.mpr (Or.inr hg)))
+             (f s)
+             (hallPreserving f (List.mem_cons.mpr (Or.inl rfl)) s hs)
