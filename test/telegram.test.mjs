@@ -422,6 +422,52 @@ test("sendTelegramMessage — deliveryUnknown does not save dedupe state", async
   }
 });
 
+test("sendTelegramMessage — ok:true with empty object result returns deliveryUnknown without advancing dedupe", async () => {
+  const homeDir = mkTmp();
+  let requestCount = 0;
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    requestCount++;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, result: {} }));
+  });
+  try {
+    const result = await sendTelegramMessage("123:tok", "987", "hello", {
+      baseUrl, homeDir, dedupeKey: "empty-obj-event", dedupeState: "warning",
+    });
+    assert.equal(result.ok, false, "ok:true with empty result must not be confirmed");
+    assert.equal(result.deliveryUnknown, true, "must set deliveryUnknown for missing message_id");
+    assert.equal(requestCount, 1, "must make exactly one request");
+    const stateFile = path.join(homeDir, ".clawsub", "telegram-state.json");
+    assert.equal(fs.existsSync(stateFile), false, "dedupe state must NOT be saved on deliveryUnknown");
+  } finally {
+    server.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("sendTelegramMessage — ok:true with array result returns deliveryUnknown without advancing dedupe", async () => {
+  const homeDir = mkTmp();
+  let requestCount = 0;
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    requestCount++;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, result: [] }));
+  });
+  try {
+    const result = await sendTelegramMessage("123:tok", "987", "hello", {
+      baseUrl, homeDir, dedupeKey: "array-result-event", dedupeState: "warning",
+    });
+    assert.equal(result.ok, false, "ok:true with array result must not be confirmed");
+    assert.equal(result.deliveryUnknown, true, "must set deliveryUnknown for array without message_id");
+    assert.equal(requestCount, 1, "must make exactly one request");
+    const stateFile = path.join(homeDir, ".clawsub", "telegram-state.json");
+    assert.equal(fs.existsSync(stateFile), false, "dedupe state must NOT be saved on deliveryUnknown");
+  } finally {
+    server.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
 test("sendTelegramMessage — 307 redirect does not replay POST", async () => {
   let requestCount = 0;
   const homeDir = mkTmp();
