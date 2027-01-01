@@ -2348,10 +2348,11 @@ async function cmdNotify(flags) {
     return;
   }
 
+  const baseUrl = process.env.TELEGRAM_BASE_URL || undefined;
   const text = `[${event}] ${message}`;
-  const result = await sendTelegramMessage(token, cfg.chatId, text, { dedupeKey, homeDir });
+  const result = await sendTelegramMessage(token, cfg.chatId, text, { dedupeKey, homeDir, baseUrl });
   if (!result.ok) {
-    if (json) { console.log(JSON.stringify({ ok: false, deduped: false, deliveryUnknown: result.deliveryUnknown ?? false, error: result.description })); } else { console.error(`Error: ${result.description}`); }
+    if (json) { console.log(JSON.stringify({ ok: false, deduped: false, deliveryUnknown: result.deliveryUnknown ?? false, error: result.description })); } else if (result.deliveryUnknown) { console.error(`Error: delivery unknown — message may already have been delivered: ${result.description}`); } else { console.error(`Error: ${result.description}`); }
     process.exit(1);
   }
   if (json) {

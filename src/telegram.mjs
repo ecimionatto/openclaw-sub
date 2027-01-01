@@ -93,11 +93,18 @@ async function telegramRequest(method, body, { token, baseUrl = DEFAULT_BASE_URL
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        ...(sideEffecting ? { redirect: "error" } : {}),
       }, timeoutMs);
       if (parseError) {
         if (sideEffecting) return { ok: false, deliveryUnknown: true, description: "malformed server response" };
         lastErr = new Error("malformed server response");
         continue;
+      }
+      if (sideEffecting && typeof data?.ok !== "boolean") {
+        return { ok: false, deliveryUnknown: true, description: "ambiguous server response: missing ok field" };
+      }
+      if (sideEffecting && data.ok === true && (data.result == null || typeof data.result !== "object")) {
+        return { ok: false, deliveryUnknown: true, description: "ambiguous server response: ok:true without result" };
       }
       if (!res.ok || !data.ok) {
         return { ok: false, status: res.status, description: redactText(data.description ?? "unknown error") };
