@@ -1,0 +1,52 @@
+name: Lean 4 Formal Verification
+
+on:
+  push:
+    paths:
+      - 'formal/**'
+      - '.github/workflows/formal.yml'
+  pull_request:
+    paths:
+      - 'formal/**'
+      - '.github/workflows/formal.yml'
+
+jobs:
+  lean-verify:
+    name: lake build (zero sorry/axiom)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --no-modify-path
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Lean toolchain and packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan
+            formal/.lake
+          key: lean-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}
+          restore-keys: lean-
+
+      - name: Build and verify proofs
+        working-directory: formal
+        run: lake build
+
+      - name: Assert zero sorry occurrences
+        run: |
+          if grep -rn '\bsorry\b' formal/Orchestration.lean; then
+            echo "ERROR: sorry found in Orchestration.lean" >&2
+            exit 1
+          fi
+          echo "OK: no sorry found"
+
+      - name: Assert zero custom axiom declarations
+        run: |
+          if grep -rn '^axiom ' formal/Orchestration.lean; then
+            echo "ERROR: custom axiom found in Orchestration.lean" >&2
+            exit 1
+          fi
+          echo "OK: no custom axiom found"
