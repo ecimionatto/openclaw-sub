@@ -322,6 +322,7 @@ export function compareBench(homeDir) {
         totalTasks: entry.totalTasks,
         passRate: entry.passRate,
         totalLatencyMs: entry.totalLatencyMs,
+        medianLatencyMs: medianLatencyMs(entry.tasks),
         isLocal: local,
         location: local ? 'local' : 'cloud',
         hardwareTier: entry.hardwareTier ?? deriveHardwareTier(entry.hardware),
@@ -332,4 +333,44 @@ export function compareBench(homeDir) {
   }
 
   return rows.sort((a, b) => a.suite.localeCompare(b.suite) || a.rank - b.rank);
+}
+
+
+function medianLatencyMs(tasks) {
+  if (!Array.isArray(tasks)) return null;
+  const latencies = tasks
+    .map((task) => task?.latencyMs)
+    .filter((value) => typeof value === 'number' && Number.isFinite(value))
+    .sort((a, b) => a - b);
+  if (latencies.length === 0) return null;
+  const middle = Math.floor(latencies.length / 2);
+  return latencies.length % 2 === 1
+    ? latencies[middle]
+    : (latencies[middle - 1] + latencies[middle]) / 2;
+}
+
+function markdownCell(value) {
+  return String(value ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
+}
+
+/**
+ * Render compareBench rows as a GitHub-flavoured Markdown table that can be
+ * pasted into an issue, discussion or pull request. Values come only from
+ * the recorded rows; an unknown median latency is shown as an em dash.
+ */
+export function formatBenchCompareMarkdown(rows) {
+  const lines = [
+    '| Rank | Suite | Model | Provider | Location | Hardware tier | Pass rate | Median latency |',
+    '| ---: | --- | --- | --- | --- | --- | --- | ---: |',
+  ];
+  for (const row of rows) {
+    const passRate = `${row.passCount}/${row.totalTasks} (${Math.round(row.passRate * 100)}%)`;
+    const median = row.medianLatencyMs == null ? '—' : `${row.medianLatencyMs} ms`;
+    lines.push(
+      `| ${row.rank} | ${markdownCell(row.suite)} | ${markdownCell(row.model)} | ` +
+      `${markdownCell(row.provider)} | ${markdownCell(row.location)} | ` +
+      `${markdownCell(row.hardwareTier ?? 'unknown')} | ${passRate} | ${median} |`
+    );
+  }
+  return lines.join('\n');
 }
