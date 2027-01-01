@@ -209,7 +209,7 @@ theorem rsiInductivePreservation
     (s : SystemState)
     (hs : Invariant s) :
     Invariant (steps.foldl (· |> ·) s) := by
-  induction steps generalizing s hallPreserving with
+  induction steps generalizing s with
   | nil => exact hs
   | cons f rest ih =>
     exact ih (fun g hg => hallPreserving g (List.mem_cons.mpr (Or.inr hg)))
