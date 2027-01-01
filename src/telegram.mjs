@@ -103,7 +103,12 @@ async function telegramRequest(method, body, { token, baseUrl = DEFAULT_BASE_URL
       if (sideEffecting && typeof data?.ok !== "boolean") {
         return { ok: false, deliveryUnknown: true, description: "ambiguous server response: missing ok field" };
       }
-      if (sideEffecting && data.ok === true && (data.result == null || typeof data.result !== "object" || !data.result.message_id)) {
+      if (sideEffecting && data.ok === true && (
+        data.result == null ||
+        typeof data.result !== "object" ||
+        !Number.isSafeInteger(data.result.message_id) ||
+        data.result.message_id <= 0
+      )) {
         return { ok: false, deliveryUnknown: true, description: "ambiguous server response: ok:true without valid message_id" };
       }
       if (!res.ok || !data.ok) {

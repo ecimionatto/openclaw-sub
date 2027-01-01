@@ -527,6 +527,69 @@ test("sendTelegramMessage — {ok:true} without result is deliveryUnknown and do
   }
 });
 
+test("sendTelegramMessage — ok:true with string message_id returns deliveryUnknown without advancing dedupe", async () => {
+  const homeDir = mkTmp();
+  let requestCount = 0;
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    requestCount++;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, result: { message_id: "invalid" } }));
+  });
+  try {
+    const result = await sendTelegramMessage("123:tok", "987", "hello", { baseUrl, homeDir, dedupeKey: "str-msgid-event", dedupeState: "warning" });
+    assert.equal(result.ok, false, "must return ok:false for string message_id");
+    assert.equal(result.deliveryUnknown, true, "string message_id must be deliveryUnknown");
+    assert.equal(requestCount, 1, "must make exactly one sendMessage request");
+    const stateFile = path.join(homeDir, ".clawsub", "telegram-state.json");
+    assert.equal(fs.existsSync(stateFile), false, "dedupe state must NOT be saved on deliveryUnknown");
+  } finally {
+    server.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("sendTelegramMessage — ok:true with zero message_id returns deliveryUnknown without advancing dedupe", async () => {
+  const homeDir = mkTmp();
+  let requestCount = 0;
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    requestCount++;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, result: { message_id: 0 } }));
+  });
+  try {
+    const result = await sendTelegramMessage("123:tok", "987", "hello", { baseUrl, homeDir, dedupeKey: "zero-msgid-event", dedupeState: "warning" });
+    assert.equal(result.ok, false, "must return ok:false for zero message_id");
+    assert.equal(result.deliveryUnknown, true, "zero message_id must be deliveryUnknown");
+    assert.equal(requestCount, 1, "must make exactly one sendMessage request");
+    const stateFile = path.join(homeDir, ".clawsub", "telegram-state.json");
+    assert.equal(fs.existsSync(stateFile), false, "dedupe state must NOT be saved on deliveryUnknown");
+  } finally {
+    server.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("sendTelegramMessage — ok:true with negative message_id returns deliveryUnknown without advancing dedupe", async () => {
+  const homeDir = mkTmp();
+  let requestCount = 0;
+  const { server, baseUrl } = await startMockServer((req, res) => {
+    requestCount++;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, result: { message_id: -1 } }));
+  });
+  try {
+    const result = await sendTelegramMessage("123:tok", "987", "hello", { baseUrl, homeDir, dedupeKey: "neg-msgid-event", dedupeState: "warning" });
+    assert.equal(result.ok, false, "must return ok:false for negative message_id");
+    assert.equal(result.deliveryUnknown, true, "negative message_id must be deliveryUnknown");
+    assert.equal(requestCount, 1, "must make exactly one sendMessage request");
+    const stateFile = path.join(homeDir, ".clawsub", "telegram-state.json");
+    assert.equal(fs.existsSync(stateFile), false, "dedupe state must NOT be saved on deliveryUnknown");
+  } finally {
+    server.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
 test("CLI: clawsub notify — deliveryUnknown human output mentions 'delivery unknown'", async () => {
   const homeDir = mkTmp();
   // Allocate a free port then release it so the subprocess gets connection-refused (deliveryUnknown) instantly.
