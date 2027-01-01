@@ -148,7 +148,7 @@ jobs:
       - name: Smoke test - clawsub --version matches package.json
         run: |
           EXPECTED=$(node -p "require('./package.json').version")
-          OUTPUT=$(docker run --rm openclaw-sub-qa clawsub --version 2>&1)
+          OUTPUT=$(docker run --rm openclaw-sub-qa clawsub --version 2>&1 | tail -n 1)
           echo "Expected: $EXPECTED, Got: $OUTPUT"
           [ "$(echo "$OUTPUT" | xargs)" = "$EXPECTED" ] || { echo "FAIL: version mismatch: expected $EXPECTED, got $OUTPUT"; exit 1; }
       - name: Smoke test - no baked secrets
