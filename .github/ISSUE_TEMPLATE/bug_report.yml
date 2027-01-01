@@ -1,0 +1,33 @@
+name: Bug Report
+description: Report a reproducible bug in clawsub / openclaw-sub
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please redact any API keys, tokens, cookies, or personal credentials before pasting logs or diagnostic output.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands or steps to reproduce the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Diagnostics (`clawsub doctor --json`)
+      description: Paste redacted output if relevant.
+      render: json
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: OS, Node.js version, clawsub version
