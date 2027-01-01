@@ -59,11 +59,9 @@ const PATTERNS = [
     test(window, anchorLine) {
       if (!window.includes(PATH_JOIN_TOKEN)) return false;
       // Dynamic import with path.join as direct argument (possibly multiline).
-      // Requires path.join( immediately after import( with only optional whitespace.
       if (/\bimport\s*\(\s*path\.join\(/.test(window)) return true;
-      // Generated ESM specifier: import...from...path.join must be on the anchor line
-      // so that the reported line number is accurate.
-      if (/\bimport\b/.test(anchorLine) && /\bfrom\b/.test(anchorLine) && anchorLine.includes(PATH_JOIN_TOKEN)) return true;
+      // Generated ESM specifier: import...from on anchor line, path.join anywhere in the expression window.
+      if (/\bimport\b/.test(anchorLine) && /\bfrom\b/.test(anchorLine) && window.includes(PATH_JOIN_TOKEN)) return true;
       return false;
     },
     message:
@@ -71,6 +69,26 @@ const PATTERNS = [
       'path.join() produces backslashes on Windows',
   },
 ];
+
+/**
+ * Collect lines starting at startIdx until parentheses balance (depth returns to 0),
+ * or until maxLines is reached. Only () parens are tracked as a simple expression-extent heuristic.
+ * This handles deeply nested multiline expressions and avoids false positives from adjacent statements.
+ */
+function collectExpressionWindow(lines, startIdx, maxLines = 10) {
+  let depth = 0;
+  const collected = [];
+  for (let i = startIdx; i < Math.min(startIdx + maxLines, lines.length); i++) {
+    const line = lines[i];
+    collected.push(line);
+    for (const ch of line) {
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+    }
+    if (depth <= 0) break;
+  }
+  return collected.join('\n');
+}
 
 function collectMjs(dir) {
   const results = [];
@@ -106,13 +124,12 @@ for (const file of files) {
       // Anchor: only start a multiline scan at lines containing a key token.
       if (!p.shouldCheck(lines[i])) continue;
 
-      // 3-line window handles most multiline expressions while preserving start-line numbers.
-      const win = lines.slice(i, Math.min(i + 3, lines.length)).join('\n');
+      // Collect until parens balance to capture the full expression regardless of nesting depth.
+      const win = collectExpressionWindow(lines, i);
+      const winLineCount = win.split('\n').length;
       if (p.test(win, lines[i])) {
-        // Mark subsequent lines to avoid duplicate reports for one multiline expression.
         reported.add(key);
-        reported.add(`${p.id}:${i + 1}`);
-        reported.add(`${p.id}:${i + 2}`);
+        for (let k = 1; k < winLineCount; k++) reported.add(`${p.id}:${i + k}`);
         const rel = path.relative(scanRoot, file);
         process.stderr.write(`${rel}:${i + 1}: [${p.id}] ${p.message}\n`);
         failures++;
