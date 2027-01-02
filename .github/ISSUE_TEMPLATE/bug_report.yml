@@ -1,0 +1,67 @@
+name: Bug report
+description: Something broke — failover, quota detection, baton handoff, or the bootstrapper
+title: "bug: <short description>"
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Redact before you paste.** Remove tokens, API keys, OAuth credentials, account names and private file paths from every command output and log you include.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Node.js version, `clawsub` version (`node ./bin/clawsub.mjs version`) and the active provider chain.
+      placeholder: |
+        OS: Ubuntu 24.04
+        Node.js: v22.13.0
+        clawsub: 0.3.0
+        Chain: claude,codex
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: A clear description of the unexpected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic output
+      description: Paste the redacted output of `clawsub doctor --json`.
+      render: shell
+    validations:
+      required: false
+  - type: textarea
+    id: error-output
+    attributes:
+      label: Full error output
+      description: Paste the complete stderr and stdout here, with secrets removed.
+      render: shell
+    validations:
+      required: false
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional context
+      description: Any other relevant info, such as the OpenClaw version, subscription plan or quota state at the time.
+    validations:
+      required: false

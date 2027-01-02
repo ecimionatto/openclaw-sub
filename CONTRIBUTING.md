@@ -186,9 +186,15 @@ Use the **New Provider** issue template (`.github/ISSUE_TEMPLATE/new_provider.md
 | Agent skill | `SKILL.md` |
 | Loop-pack templates | `loop-pack/` |
 
-## Filing Bugs
+## Public GitHub Issues Backlog
 
-Use `.github/ISSUE_TEMPLATE/bug_report.md`. Include your OS, Node.js version, `clawsub` version (`node ./bin/clawsub.mjs version`), and the full error output.
+Feature requests, bugs and larger proposals are tracked in the public GitHub Issues backlog so everyone can see what is planned, claimed or done.
+
+- **Bug report** — `.github/ISSUE_TEMPLATE/bug_report.yml`: the form asks for your OS, Node.js version, `clawsub` version (`node ./bin/clawsub.mjs version`), the active provider chain, the steps to reproduce and the redacted output of `clawsub doctor --json`.
+- **Enhancement** — `.github/ISSUE_TEMPLATE/enhancement.yml`: the problem, your proposal and the alternatives you considered.
+- **PRD** — `.github/ISSUE_TEMPLATE/prd.yml`: summary, goals, non-goals, acceptance criteria and risks for a larger change.
+
+**Redact before you post.** Remove tokens, API keys, OAuth credentials, account names and private file paths from every command output, log or diagnostic you paste into an issue or a PR. The issue forms remind you of this on every report.
 
 ## Code of Conduct
 
