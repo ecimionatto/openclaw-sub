@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Troubleshooting guide
+    url: https://github.com/ecimionatto/openclaw-sub/blob/main/TROUBLESHOOTING.md
+    about: Check common problems and fixes before you open an issue
+  - name: Questions and discussions
+    url: https://github.com/ecimionatto/openclaw-sub/issues
+    about: Ask a question or share a small setup problem
