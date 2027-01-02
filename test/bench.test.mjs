@@ -10,6 +10,7 @@ import {
   appendBenchResults,
   loadBenchResults,
   compareBench,
+  formatBenchCompareMarkdown,
   SUITE_TASKS,
   TASKS,
 } from "../src/bench.mjs";
@@ -678,6 +679,85 @@ test("bench compare (human-readable) — suite column present in table header", 
     assert.equal(compareResult.status, 0, `exited ${compareResult.status}: ${compareResult.stderr}`);
     assert.ok(compareResult.stdout.includes("ollama/llama3"), "should include model name");
     assert.ok(compareResult.stdout.toLowerCase().includes("suite"), "should include suite header");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+
+// ── bench compare --markdown ─────────────────────────────────────────────────
+
+test("formatBenchCompareMarkdown — renders model, provider, tier, pass rate and median", () => {
+  const markdown = formatBenchCompareMarkdown([
+    {
+      rank: 1, suite: "all", model: "ollama/llama3", provider: "ollama",
+      location: "local", hardwareTier: "mid", passCount: 3, totalTasks: 4,
+      passRate: 0.75, medianLatencyMs: 250,
+    },
+    {
+      rank: 2, suite: "all", model: "claude/sonnet", provider: "claude",
+      location: "cloud", hardwareTier: "unknown", passCount: 2, totalTasks: 4,
+      passRate: 0.5, medianLatencyMs: null,
+    },
+  ]);
+  const lines = markdown.split("\n");
+  assert.equal(lines.length, 4);
+  assert.ok(lines[0].includes("| Model | Provider | Location | Hardware tier |"));
+  assert.ok(lines[2].includes("| ollama/llama3 | ollama | local | mid | 3/4 (75%) | 250 ms |"));
+  assert.ok(lines[3].includes("| claude/sonnet | claude | cloud | unknown | 2/4 (50%) | — |"));
+});
+
+test("formatBenchCompareMarkdown — escapes pipes in model names", () => {
+  const markdown = formatBenchCompareMarkdown([
+    {
+      rank: 1, suite: "all", model: "odd|model", provider: "odd",
+      location: "cloud", hardwareTier: "unknown", passCount: 1, totalTasks: 1,
+      passRate: 1, medianLatencyMs: 10,
+    },
+  ]);
+  assert.ok(markdown.includes("odd\\|model"));
+});
+
+test("compareBench — medianLatencyMs comes from per-task latencies", () => {
+  const home = tmpHome();
+  try {
+    const entry = {
+      model: "ollama/llama3", provider: "ollama", suite: "all",
+      passRate: 0.75, passCount: 3, totalTasks: 4, totalLatencyMs: 1000,
+      tasks: [
+        { taskId: "a", latencyMs: 400 },
+        { taskId: "b", latencyMs: 100 },
+        { taskId: "c", latencyMs: 300 },
+        { taskId: "d", latencyMs: 200 },
+      ],
+      hardware: { cpus: 8, totalMemMb: 16384 },
+      timestamp: "2024-01-01T00:00:00Z",
+    };
+    fs.writeFileSync(path.join(home, "benchmarks.jsonl"), JSON.stringify(entry) + "\n");
+    assert.equal(compareBench(home)[0].medianLatencyMs, 250);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("bench compare --markdown — Markdown table from fixture", () => {
+  const home = tmpHome();
+  try {
+    const entry = {
+      model: "ollama/llama3", provider: "ollama", suite: "all",
+      passRate: 0.75, passCount: 3, totalTasks: 4, totalLatencyMs: 1200,
+      tasks: [{ taskId: "a", latencyMs: 300 }],
+      hardware: { cpus: 8, totalMemMb: 16384 },
+      timestamp: "2024-01-01T00:00:00Z",
+    };
+    fs.writeFileSync(path.join(home, "benchmarks.jsonl"), JSON.stringify(entry) + "\n");
+    const result = spawnSync("node", [BIN_PATH, "bench", "compare", "--markdown"], {
+      env: { ...process.env, CLAWSUB_HOME: home },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, `CLI exited ${result.status}: ${result.stderr}`);
+    assert.ok(result.stdout.startsWith("| Rank | Suite | Model |"));
+    assert.ok(result.stdout.includes("| ollama/llama3 | ollama | local | mid | 3/4 (75%) | 300 ms |"));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

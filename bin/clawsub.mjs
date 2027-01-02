@@ -48,7 +48,7 @@ import { uninstall } from "../src/uninstall.mjs";
 import { fileURLToPath } from "node:url";
 import { createBackup, planRestore, pruneBackups, readBackupManifest, restoreBackup, scheduleBackup } from "../src/backup.mjs";
 import { verifyTelegramBot, sendTelegramMessage, getTelegramConfig, saveTelegramConfig, patchOpenClawTelegram, saveStoredToken, getStoredToken } from "../src/telegram.mjs";
-import { runBench, appendBenchResults, compareBench } from "../src/bench.mjs";
+import { runBench, appendBenchResults, compareBench, formatBenchCompareMarkdown } from "../src/bench.mjs";
 const __clawsubPath = fileURLToPath(import.meta.url);
 
 function printHelp() {
@@ -84,7 +84,7 @@ Usage:
   clawsub telegram test [--json] [--strict]
   clawsub notify --event <quota-warning|quota-critical|failover|recovery|pr|custom> --message <text> [--dedupe-key <key>] [--json] [--strict]
   clawsub bench [--models <comma-list>] [--suite <all|triage|coding|review|summary>] [--timeout <ms>] [--json]
-  clawsub bench compare [--json]
+  clawsub bench compare [--json|--markdown]
   clawsub uninstall [--dry-run]
   clawsub reset [provider]
   clawsub help
@@ -106,7 +106,7 @@ Examples:
 `);
 }
 
-const BOOLEAN_FLAGS = new Set(["background", "no-cost", "reset-to-recommended"]);
+const BOOLEAN_FLAGS = new Set(["background", "markdown", "no-cost", "reset-to-recommended"]);
 
 function parseFlags(argv) {
   const positional = [];
@@ -2230,7 +2230,18 @@ async function cmdBench(flags, benchSubcmd, homeDir) {
   const json = !!flags.json;
 
   if (benchSubcmd === "compare") {
+    if (json && flags.markdown) {
+      throw new Error("--json and --markdown cannot be combined");
+    }
     const rows = compareBench(homeDir);
+    if (flags.markdown) {
+      if (rows.length === 0) {
+        console.log("No benchmark results found. Run `clawsub bench` first.");
+        return;
+      }
+      console.log(formatBenchCompareMarkdown(rows));
+      return;
+    }
     if (json) {
       console.log(JSON.stringify(rows, null, 2));
       return;
